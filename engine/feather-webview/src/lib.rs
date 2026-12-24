@@ -25,8 +25,10 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// JSON value exchanged with JavaScript (API-SPEC §1/§4).
 pub type JsValue = serde_json::Value;
@@ -226,6 +228,8 @@ pub struct WebView {
     document: feather_dom::Document,
     /// Computed styles from the last load (A3); empty until first load.
     styles: std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+    /// Decoded `<img>` sources keyed by node id (A7, data: URIs).
+    images: HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
 }
 
 impl WebView {
@@ -242,6 +246,7 @@ impl WebView {
             closed: false,
             document: feather_dom::Document::new(),
             styles: std::collections::HashMap::new(),
+            images: HashMap::new(),
         }
     }
 
@@ -318,6 +323,7 @@ impl WebView {
         collect_css(&doc, doc.document_node(), &mut css_text);
         let stylesheet = feather_css::parse_stylesheet(&css_text, self.size.0);
         self.styles = feather_css::compute_styles(&doc, &stylesheet, self.size.0);
+        self.images = collect_images(&doc, &mut self.styles);
         let found_title = doc.title();
         self.document = doc;
         if let Some(title) = &found_title {
@@ -435,7 +441,7 @@ impl WebView {
             return (width, height, vec![0; len]);
         }
         let lay = feather_layout::layout(&self.document, &self.styles, width as f32);
-        let paint = feather_paint::build_paint_list(&lay.root);
+        let paint = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
         let rgba = feather_paint::rasterize_with_background(
             &paint,
             width,
@@ -504,6 +510,103 @@ impl HeadlessWebView {
     pub fn inner(&self) -> &WebView {
         &self.inner
     }
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+fn decode_data_uri(src: &str) -> Option<Vec<u8>> {
+    let trimmed = src.trim();
+    let rest = trimmed.strip_prefix("data:")?;
+    let (header, payload) = rest.split_once(',')?;
+    if !header.to_ascii_lowercase().ends_with(";base64") {
+        return None;
+    }
+    if !header.to_ascii_lowercase().starts_with("image/") {
+        return None;
+    }
+    decode_base64(payload)
+}
+
+fn collect_images(
+    doc: &feather_dom::Document,
+    styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+) -> HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> {
+    fn walk(
+        doc: &feather_dom::Document,
+        id: feather_dom::NodeId,
+        styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+        out: &mut HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
+    ) {
+        if doc.tag_name(id) == "img" {
+            let src = doc.get_attr(id, "src").unwrap_or("");
+            if let Some(bytes) = decode_data_uri(src) {
+                if let Ok(data) = feather_paint::decode_image(&bytes) {
+                    let iw = data.width as f32;
+                    let ih = data.height as f32;
+                    if let Some(style) = styles.get_mut(&id) {
+                        let attr_w = doc
+                            .get_attr(id, "width")
+                            .and_then(|v| v.trim().parse::<f32>().ok())
+                            .filter(|v| v.is_finite() && *v > 0.0);
+                        let attr_h = doc
+                            .get_attr(id, "height")
+                            .and_then(|v| v.trim().parse::<f32>().ok())
+                            .filter(|v| v.is_finite() && *v > 0.0);
+                        let auto_w = matches!(
+                            style.width,
+                            feather_css::Length::Auto | feather_css::Length::NoneKw
+                        );
+                        let auto_h = matches!(
+                            style.height,
+                            feather_css::Length::Auto | feather_css::Length::NoneKw
+                        );
+                        if auto_w {
+                            style.width = feather_css::Length::Px(attr_w.unwrap_or(iw));
+                        }
+                        if auto_h {
+                            let h = match (attr_h, attr_w) {
+                                (Some(h), _) => h,
+                                (None, Some(w)) if iw > 0.0 => w * ih / iw,
+                                (None, _) => ih,
+                            };
+                            style.height = feather_css::Length::Px(h);
+                        }
+                    }
+                    out.insert(id, Arc::new(data));
+                }
+            }
+        }
+        for &child in doc.children_of(id) {
+            walk(doc, child, styles, out);
+        }
+    }
+    let mut out = HashMap::new();
+    walk(doc, doc.document_node(), styles, &mut out);
+    out
 }
 
 #[cfg(test)]
