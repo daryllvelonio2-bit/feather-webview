@@ -18,6 +18,7 @@ use feather_net::{ClientOptions, Error, Loader};
 
 /// One request captured by the fixture server.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 struct CapturedRequest {
     method: String,
     path: String,

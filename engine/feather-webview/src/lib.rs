@@ -253,7 +253,7 @@ impl WebView {
         Self {
             size: builder.size,
             javascript_enabled: builder.javascript_enabled,
-            user_agent: builder.user_agent,
+            user_agent: builder.user_agent.clone(),
             data_dir: builder.data_dir,
             on_event: builder.on_event,
             title: None,
