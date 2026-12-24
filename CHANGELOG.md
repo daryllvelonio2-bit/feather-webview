@@ -6,6 +6,12 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **M1 Android host seam + X3 smoke (feat/p0-m1-x3):** `WebView` gains
+  form-factor viewport cap + density scale, touch scroll, IME
+  composition/commit, pause/resume lifecycle (mobile-first, ADR-006);
+  CI size job records headless cold-start/peak-RSS numbers (22 ms /
+  13.5 MB peak-during-render on run 51609470512; formal idle numbers
+  remain nightly). M1/X3 stay IN_PROGRESS pending emulator + idle proof.
 - **P0 load legs + audit rows (feat/p0-c4-e1-xrows):** `load_url` now
   handles `about:blank`, `data:text/html` (percent + base64), and
   `file://`/bare paths synchronously (C4 file-path leg, FR-C5); relative

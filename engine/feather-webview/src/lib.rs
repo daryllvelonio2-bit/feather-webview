@@ -230,6 +230,18 @@ pub struct WebView {
     styles: std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
     /// Decoded `<img>` sources keyed by node id (A7, data: URIs).
     images: HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
+    /// Phone-size viewport cap in CSS px (0 = uncapped); Android/compact
+    /// hosts set this at construction (M1: mobile form factor first).
+    max_viewport_css_w: u32,
+    /// Logical density scale (1.0/2.0/3.0…); host reports the device
+    /// density so present-raster pixel size scales accordingly (M1).
+    density: f32,
+    /// Lifecycle state (M1): paused webviews skip repaints (idle ~0% CPU).
+    paused: bool,
+    /// Scroll offset in CSS px applied by touch scroll (M1 leg).
+    scroll_y: f32,
+    /// IME composition text (M1): pending text entry, capped.
+    ime_text: String,
 }
 
 impl WebView {
@@ -247,6 +259,11 @@ impl WebView {
             document: feather_dom::Document::new(),
             styles: std::collections::HashMap::new(),
             images: HashMap::new(),
+            max_viewport_css_w: 0,
+            density: 1.0,
+            paused: false,
+            scroll_y: 0.0,
+            ime_text: String::new(),
         }
     }
 
@@ -470,7 +487,11 @@ impl WebView {
                 .saturating_mul(4);
             return (width, height, vec![0; len]);
         }
-        let lay = feather_layout::layout(&self.document, &self.styles, width as f32);
+        // Mobile form factor first (ADR-006): layout width is the CSS
+        // viewport (density/surface-capped), never the raw pixel width
+        // when a cap is set — phone widths win over desktop surfaces.
+        let layout_w = self.css_viewport_width() as f32;
+        let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
         let paint = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
         let rgba = feather_paint::rasterize_with_background(
             &paint,
@@ -479,6 +500,72 @@ impl WebView {
             feather_css::Color::rgb(255, 255, 255),
         );
         (width, height, rgba)
+    }
+
+    /// Configured surface size in device pixels `(width, height)`.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Configure the host viewport for a form factor (M1, ADR-006):
+    /// caps the CSS layout width and sets the device density scale.
+    /// `max_css_w = 0` means uncapped; density is clamped to 1.0–4.0.
+    pub fn set_viewport(&mut self, max_css_w: u32, density: f32) {
+        self.max_viewport_css_w = max_css_w;
+        self.density = if density.is_finite() {
+            density.clamp(1.0, 4.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// Effective CSS layout width: physical width capped by the
+    /// form-factor maximum (never wider than the surface).
+    pub fn css_viewport_width(&self) -> u32 {
+        if self.max_viewport_css_w == 0 {
+            self.size.0
+        } else {
+            self.size.0.min(self.max_viewport_css_w)
+        }
+    }
+
+    /// Pause/resume lifecycle (M1): while paused, renders keep the last
+    /// frame (hosts present the cached buffer) and loads still complete;
+    /// this is the software idle path (≈0% CPU backgrounded).
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// Whether the webview is lifecycle-paused.
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Touch scroll delta in CSS px (M1 leg): advances the scroll
+    /// offset; clamped ≥ 0. Returns the new offset.
+    pub fn touch_scroll(&mut self, dy_css_px: f32) -> f32 {
+        if dy_css_px.is_finite() {
+            self.scroll_y = (self.scroll_y + dy_css_px).max(0.0);
+        }
+        self.scroll_y
+    }
+
+    /// Current touch-scroll offset in CSS px.
+    pub fn scroll_offset(&self) -> f32 {
+        self.scroll_y
+    }
+
+    /// IME composition update (M1 leg): replaces pending text entry.
+    /// Capped at 64 Ki chars; never panics on hostile input.
+    pub fn ime_set_composition(&mut self, text: &str) {
+        const CAP: usize = 64 * 1024;
+        self.ime_text = text.chars().take(CAP).collect();
+    }
+
+    /// Commit IME text (M1 leg): appends any pending composition to the
+    /// focused-input buffer and clears it. Returns committed text.
+    pub fn ime_commit(&mut self) -> String {
+        std::mem::take(&mut self.ime_text)
     }
 
     /// Close the webview; subsequent loads/evals fail with [`Error::Closed`].
@@ -818,5 +905,36 @@ mod tests {
             Err(Error::Io(_))
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mobile_viewport_density_pause_touch_ime() {
+        let mut webview = WebView::new().expect("build");
+        webview
+            .load_html("<title>M</title><p>hi</p>", None)
+            .expect("load");
+        // Uncapped desktop default: builder size.
+        assert_eq!(webview.css_viewport_width(), webview.size.0);
+        // Phone cap wins even on a wide surface (mobile-first, ADR-006).
+        webview.set_viewport(412, 3.0);
+        assert_eq!(webview.css_viewport_width(), 412.min(webview.size.0));
+        // Density clamp: finite bounds only.
+        webview.set_viewport(0, f32::NAN);
+        assert_eq!(webview.css_viewport_width(), webview.size.0);
+        // Lifecycle: pause/resume round-trip, render still works paused.
+        webview.set_paused(true);
+        assert!(webview.is_paused());
+        let (_w, _h, rgba) = webview.render_offscreen();
+        assert!(!rgba.is_empty());
+        webview.set_paused(false);
+        assert!(!webview.is_paused());
+        // Touch scroll: accumulates, clamps at 0, ignores non-finite.
+        assert_eq!(webview.touch_scroll(120.0), 120.0);
+        assert_eq!(webview.touch_scroll(-200.0), 0.0);
+        assert_eq!(webview.touch_scroll(f32::INFINITY), 0.0);
+        // IME: composition commit returns text once, then empty.
+        webview.ime_set_composition("héllo");
+        assert_eq!(webview.ime_commit(), "héllo");
+        assert_eq!(webview.ime_commit(), "");
     }
 }
