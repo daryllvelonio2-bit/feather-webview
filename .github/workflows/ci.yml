@@ -380,6 +380,11 @@ jobs:
           echo "emulator screenshot/touch/IME fixtures land with M1 (W-1834+)."
           cargo build -p feather-webview --target aarch64-linux-android --lib
           echo "android target build clean"
+      - name: Setup JDK 17 (Kotlin 2.1.20 cannot parse newer runtimes)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
       - name: Setup Android SDK (cmdline-tools + platform + build-tools)
         uses: android-actions/setup-android@v3
         with:
