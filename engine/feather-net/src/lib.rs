@@ -684,9 +684,13 @@ fn parse_http_date(input: &str) -> Option<SystemTime> {
         };
         let (h, mi, s) = parse_time(time)?;
         (y, m, d, h, mi, s)
-    } else if body.split_whitespace().count() >= 5 {
+    } else if body
+        .split_whitespace()
+        .next()
+        .is_some_and(|first| month_number(first).is_some())
+    {
         // asctime: Sun Nov  6 08:49:37 1994 (no comma in `body`,
-        // weekday token still present).
+        // weekday token still present, month is the second token).
         let toks: Vec<&str> = body.split_whitespace().collect();
         let m = month_number(toks.get(1)?)?;
         let d: u32 = toks.get(2)?.parse().ok()?;
@@ -907,12 +911,9 @@ mod tests {
             loader.get("ftp://example.test/"),
             Err(Error::InvalidUrl(_))
         ));
-        // `http:///no-host` fails at parse time in some url versions
-        // and at resolution time (empty authority) in others — either
-        // way it must be InvalidUrl before any I/O.
-        assert!(matches!(
-            loader.get("http:///no-host"),
-            Err(Error::InvalidUrl(_))
-        ));
+        // `http:///no-host` is actually valid per WHATWG (special
+        // schemes skip extra slashes → host `no-host`); a scheme-only
+        // URL like `http:` has no host and must be rejected pre-I/O.
+        assert!(matches!(loader.get("http:"), Err(Error::InvalidUrl(_))));
     }
 }
