@@ -36,7 +36,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// JSON value exchanged with JavaScript (API-SPEC §1/§4).
 pub type JsValue = serde_json::Value;
