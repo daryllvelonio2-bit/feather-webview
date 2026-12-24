@@ -763,6 +763,9 @@ impl<'a> TreeBuilder<'a> {
                 }
             }
         }
+        // EOF always yields a full skeleton (spec stop-parsing): imply
+        // html/head/body even for empty or doctype-only inputs.
+        self.ensure_body()?;
         Ok(())
     }
 
