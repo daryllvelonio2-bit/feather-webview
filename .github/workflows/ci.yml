@@ -421,7 +421,12 @@ jobs:
           echo "Foundation stage: the Android target must compile for CI;"
           echo "emulator screenshot/touch/IME fixtures land with M1 (W-1834+)."
           # Link with the NDK clang (host ld cannot link AArch64 objects).
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang"
+          # Each step is a fresh shell: re-export PATH + bare-name symlink
+          # (aws-lc-sys looks up `aarch64-linux-android-clang`).
+          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          ln -sf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-clang" || true
+          export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo build -p feather-webview --target aarch64-linux-android --lib
           echo "android target build clean"
       - name: Build native engine library (arm64-v8a cdylib)
