@@ -44,15 +44,15 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (H1 PASS with CI evidence E-002 — foundation scaffolding merged)
+Last updated: 2026-12-24 (A1/A2 PASS with CI evidence E-003 — HTML parser + DOM merged via PR #2)
 
 | Status | Count |
 |---|---|
 | NOT_STARTED | 62 |
-| IN_PROGRESS | 2 |
+| IN_PROGRESS | 0 |
 | FAIL | 0 |
 | BLOCKED | 0 |
-| PASS | 1 |
+| PASS | 3 |
 | WAIVED | 1 |
 | DEFERRED | 8 |
 | **Total tracked** | **74** |
@@ -70,8 +70,8 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| A1 | HTML tokenizer + tree construction (WHATWG) | M/P0 | FR-A1 | WPT `html/` subset + unit + fuzz (no-panic) | IN_PROGRESS | E-003 (pending CI) | feather-html; WHATWG tokenizer + tree builder (insertion modes, void, rawtext/RCDATA, char refs) landed on feat/a1-html-parser-a2-dom; PASS pending fully-green CI |
-| A2 | DOM (elements, text, attributes, events) | M/P0 | FR-A2* | unit + integration | IN_PROGRESS | E-003 (pending CI) | feather-dom arena landed (Document/Element/Text/Comment/Doctype, attrs, textContent, capture/target/bubble events, dump); PASS pending fully-green CI |
+| A1 | HTML tokenizer + tree construction (WHATWG) | M/P0 | FR-A1 | WPT `html/` subset + unit + fuzz (no-panic) | PASS | E-003 | feather-html WHATWG tokenizer + tree builder (insertion modes, void, rawtext/RCDATA, char refs) merged via PR #2; full CI green run 51578986070 |
+| A2 | DOM (elements, text, attributes, events) | M/P0 | FR-A2* | unit + integration | PASS | E-003 | feather-dom arena (Document/Element/Text/Comment/Doctype, attrs, textContent, capture/target/bubble events, dump) merged via PR #2; full CI green run 51578986070 |
 | A3 | CSS parser, cascade, specificity, inheritance | M/P0 | FR-A2 | unit + WPT css subset + corpus | NOT_STARTED | — | feather-css |
 | A4 | Layout: block, inline, flexbox (grid later) | M/P0 | FR-A3, FR-A4 | screenshot corpus + layout unit | NOT_STARTED | — | grid is post-P0; flex is the P0 gate |
 | A5 | Box model, normal flow, floats basics | M/P0 | FR-A3 | screenshot corpus | NOT_STARTED | — | margin collapsing basic rules P0 |
@@ -233,6 +233,12 @@ the first entry.
 - Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android) — all 10 jobs green
 - Result: workspace builds/tests standalone (browser/ absent), boundary scan clean, shell smoke passes on public API only, size/audit/docs/android legs pass. H1 → PASS (squash-merge to main follows).
 - Follow-up: P0 features next (A1 HTML parser, M1 Android host leg).
+
+### E-003 — 2026-12-24 — A1/A2 — PASS (HTML parser + arena DOM)
+- Commit: ff28b20 (branch feat/a1-html-parser-a2-dom) · Runner: CI run 51578986070 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51578986070
+- Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android) — all 10 jobs green
+- Result: feather-dom arena + feather-html WHATWG parser pass unit/integration tests incl. hostile-input no-panic corpus; load_html wires title + TitleChanged; engine standalone green (browser/ absent). A1/A2 → PASS (squash-merge PR #2 to main follows).
+- Follow-up: A3 CSS cascade next (P0 order), then A4/A8 layout-paint.
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
