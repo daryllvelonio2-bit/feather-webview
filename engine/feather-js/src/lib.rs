@@ -326,6 +326,8 @@ fn install_dom(context: &mut boa_engine::Context) {
             1,
         )
         .build();
+    let set_timeout = native_fn(context, global_set_timeout, "setTimeout");
+    let set_interval = native_fn(context, global_set_timeout, "setInterval");
     let _ = context.register_global_property(
         js_string!("document"),
         JsValue::from(document),
@@ -333,12 +335,12 @@ fn install_dom(context: &mut boa_engine::Context) {
     );
     let _ = context.register_global_property(
         js_string!("setTimeout"),
-        native_fn(context, global_set_timeout, "setTimeout"),
+        set_timeout,
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
     let _ = context.register_global_property(
         js_string!("setInterval"),
-        native_fn(context, global_set_timeout, "setInterval"),
+        set_interval,
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
 }
@@ -772,7 +774,7 @@ mod tests {
         let mut doc = Document::new();
         let body = doc.append_element(0, "body", vec![]).expect("body");
         let div = doc
-            .append_element(body, "div", vec![("id".into(), "main")])
+            .append_element(body, "div", vec![("id".to_owned(), "main".to_owned())])
             .expect("div");
         doc.append_text(div, "Hello").expect("text");
         engine.bridge().lock().expect("lock").set_document(doc);
