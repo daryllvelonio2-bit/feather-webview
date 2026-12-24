@@ -7,7 +7,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import androidx.appcompat.app.AppCompatActivity
+import android.app.Activity
 
 /**
  * M1 Android engine host (ADR-006 mobile-first).
@@ -17,7 +17,7 @@ import androidx.appcompat.app.AppCompatActivity
  * Data dir: application files dir is passed implicitly host-side; the
  * engine treats unset data_dir as in-memory (P0).
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     private var handle: Long = 0L
     private var imageView: ImageView? = null
