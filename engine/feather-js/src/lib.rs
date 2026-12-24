@@ -37,7 +37,7 @@ fn with_bridge<R>(f: impl FnOnce(&DomBridge) -> R) -> Option<R> {
     ACTIVE_BRIDGE.with(|cell| {
         let guard = cell.borrow();
         guard.as_ref().map(|arc| {
-            let bridge = arc.lock().expect("dom mutex poisoned");
+            let bridge = arc.lock().unwrap_or_else(|e| e.into_inner());
             f(&bridge)
         })
     })
@@ -132,7 +132,7 @@ impl DomBridge {
 
     /// Run `f` against the document.
     pub fn with_document<R>(&self, f: impl FnOnce(&mut Document) -> R) -> R {
-        let mut guard = self.document.lock().expect("dom mutex poisoned");
+        let mut guard = self.document.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut guard)
     }
 
@@ -149,7 +149,7 @@ impl DomBridge {
 
     /// Queue a timer (B4). Returns the timer id (1-based).
     pub fn set_timeout(&self, source: String, delay_ms: u64) -> u64 {
-        let mut seq = self.seq.lock().expect("seq mutex poisoned");
+        let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
         *seq = seq.wrapping_add(1).max(1);
         let id = *seq;
         let deadline = Instant::now() + std::time::Duration::from_millis(delay_ms);
@@ -163,7 +163,7 @@ impl DomBridge {
     /// Pop the next due timer source, if any (B4 task queue).
     pub fn next_due_timer(&self) -> Option<String> {
         let now = Instant::now();
-        let mut timers = self.timers.lock().expect("timers mutex poisoned");
+        let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
         let pos = timers
             .iter()
             .position(|(deadline, _, _)| *deadline <= now)?;
@@ -172,7 +172,7 @@ impl DomBridge {
 
     /// Number of pending timers.
     pub fn pending_timers(&self) -> usize {
-        self.timers.lock().expect("timers mutex poisoned").len()
+        self.timers.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
@@ -211,7 +211,7 @@ impl BoaEngine {
         let mut ran = 0usize;
         loop {
             let source = {
-                let mut bridge = self.bridge.lock().expect("dom mutex poisoned");
+                let mut bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
                 bridge.next_due_timer()
             };
             let Some(source) = source else { break };
@@ -604,7 +604,7 @@ fn elem_append_child(
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
     let parent = node_id_of(this, ctx);
-    let child = args.get(0).and_then(|v| node_id_of(v, ctx));
+    let child = args.first().and_then(|v| node_id_of(v, ctx));
     let (Some(parent), Some(child)) = (parent, child) else {
         return Err(JsNativeError::typ()
             .with_message("appendChild needs a node")
@@ -665,7 +665,7 @@ fn set_attr(doc: &mut Document, id: NodeId, name: &str, value: &str) -> bool {
 /// capture/target/bubble machinery (FR-B3). Returns whether the
 /// default action was prevented (`preventDefault()`).
 pub fn dispatch_dom_event(bridge: &Arc<Mutex<DomBridge>>, target: NodeId, kind: &str) -> bool {
-    let mut bridge_guard = bridge.lock().expect("dom mutex poisoned");
+    let mut bridge_guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
     let mut event = feather_dom::Event::new(kind.to_owned(), true);
     let _ = bridge_guard.with_document(|d| d.dispatch_event(target, &mut event));
     event.default_prevented
@@ -777,7 +777,11 @@ mod tests {
             .append_element(body, "div", vec![("id".to_owned(), "main".to_owned())])
             .expect("div");
         doc.append_text(div, "Hello").expect("text");
-        engine.bridge().lock().expect("lock").set_document(doc);
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
         assert_eq!(
             engine
                 .eval("document.querySelector('#main').textContent")
@@ -804,7 +808,11 @@ mod tests {
         let mut doc = Document::new();
         let body = doc.append_element(0, "body", vec![]).expect("body");
         let _div = doc.append_element(body, "div", vec![]).expect("div");
-        engine.bridge().lock().expect("lock").set_document(doc);
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
         // createElement appends under the document node (placeholder
         // parent; real parenting is appendChild's job).
         assert_eq!(
@@ -813,11 +821,19 @@ mod tests {
                 .expect("eval"),
             "\"SPAN\""
         );
-        let v_before = engine.bridge().lock().expect("lock").document_version();
+        let v_before = engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .document_version();
         engine
             .eval("document.querySelector('span').classList.add('hi')")
             .expect("eval");
-        let v_after = engine.bridge().lock().expect("lock").document_version();
+        let v_after = engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .document_version();
         assert!(v_after > v_before, "classList mutation bumps version");
     }
 
@@ -827,7 +843,14 @@ mod tests {
         engine
             .eval("setTimeout('globalThis.__t = 41', 0)")
             .expect("eval");
-        assert_eq!(engine.bridge().lock().expect("lock").pending_timers(), 1);
+        assert_eq!(
+            engine
+                .bridge()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_timers(),
+            1
+        );
         let ran = engine.run_event_loop_turn();
         assert_eq!(ran, 1);
         assert_eq!(engine.eval("globalThis.__t + 1").expect("eval"), "42");
