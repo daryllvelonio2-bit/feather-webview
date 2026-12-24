@@ -281,6 +281,13 @@ e (browser/ absent). A3 → PASS (squash-merge PR #3 to main follows).
 - Result: `load_url` handles `about:blank`, `data:text/html` (percent + base64), `file://`/bare paths synchronously with `Error::Io`/`InvalidUrl` on failure; relative `<img src>` resolves against the file base (64 MB cap, network subresources excluded = P2). C4 (file-path leg) + E1 (load_html leg) PASS. F6 audit leg PASS (cargo audit/deny green; engine scan: no telemetry, no idle network). X1/X6/X7 PASS on this green run; X2/X4 PASS via forbid-unsafe + Result-API + hostile-input corpora. X3 remains NOT_STARTED (no RSS/cold-start numbers yet).
 - Follow-up: X3 measurement leg + M1 Android host leg, then P0 gate W-1749.
 
+### E-010 — 2026-12-24 — M1/X3 — IN_PROGRESS (Android host seam + X3 smoke; CI green)
+- Commit: afc645e (branch feat/p0-m1-x3) · Runner: CI run 51609470512 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51609470512
+- Command: GitHub Actions CI — all 10 jobs green (incl. android target build).
+- Result: M1 host seam landed on the platform-free core: form-factor CSS viewport cap + density (clamped 1.0–4.0), touch scroll, IME composition/commit, pause/resume; `render_offscreen` lays out at CSS width. X3 smoke numbers recorded: headless-render release cold-start wall 22 ms, peak RSS 13552 KB during render (13.5 MB peak, NOT idle — the ≤3 MB claim is an idle-window measurement per PERFORMANCE §3/§4, nightly), feather-browser binary 1,405,696 bytes (<12 MB budget). RSS sanity cap 32 MB gated.
+- Partial: M1 emulator install proof (W-1853) and X3 formal idle-RSS/cold-start/heavy-page numbers remain. Rows stay IN_PROGRESS.
+- Follow-up: Android emulator CI leg (APK install + corpus goldens) for M1 PASS; nightly idle protocol for X3 PASS; then check whether remaining exact gaps justify P0-gate condition notes or keep P0 NOT_STARTED.
+
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
 leg (e.g. "F1 SOP leg", "E1 load_url") only that leg must be PASS at that
