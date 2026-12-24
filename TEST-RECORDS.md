@@ -44,12 +44,12 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (C4/E1/F6 + X1/X2/X4/X6/X7 PASS — E-009 CI green; X3 + M1 remain for P0 gate)
+Last updated: 2026-12-24 (M1/X3 IN_PROGRESS — mobile host seam + X3 smoke on feat/p0-m1-x3; PASS pending CI + emulator/idle numbers)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 46 |
-| IN_PROGRESS | 0 |
+| NOT_STARTED | 44 |
+| IN_PROGRESS | 2 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 17 |
@@ -173,7 +173,7 @@ on shell E2E/manual QA — never by reaching into engine internals.
 |---|---|---|---|---|---|---|
 | X1 | Engine independence: builds/tests/publishes with `browser/` removed; no engine source references shell types | FR-E0 / ENGINE-BOUNDARY E1–E4 | CI standalone + boundary check | PASS | E-009 | `engine-standalone` + `boundary` CI jobs green on every engine PR incl. this one (run 51605033091) |
 | X2 | No panics across API/FFI; no silent failures; user errors = message + details + retry | FR-E1 + Error Handling | unit/review + fuzz | PASS | E-009 | `#![forbid(unsafe_code)]` all crates; public API returns `Result`/`Error` (closed/invalid-url/io/parse cases tested); hostile-input no-panic corpora green in CI |
-| X3 | Performance budgets: ≤3 MB engine idle RSS (static), 0% idle CPU, <100 ms cold start, binary-size caps, **heavy-page ≤20 MB settled (§1.1) with fidelity legs F1–F6 (§1.1a)**; traceability sub-criteria: **FR-X1** pixels within screenshot tolerance at all viewports/zooms (PERF §1.1a F1), **FR-X2** behavior/layout/script results unchanged by optimization (F2), **FR-X3** no UA-spoofing/content-stripping/default-blocking hacks (F4), **FR-X4** exact restore on tab activation with explicit user-visible degradation only (F5/F6) | PRD §5 / PERFORMANCE §1,§7 + §1.1/§1.1a; FUNCTIONAL-SPEC FR-X1–X4 | bench + idle-CPU smoke + size CI + heavy-page + fidelity gates (§4) | NOT_STARTED | — | binary-size CI job green; RSS/cold-start/heavy-page numbers not yet measured — do not claim until PERFORMANCE §3/§4 protocol runs |
+| X3 | Performance budgets: ≤3 MB engine idle RSS (static), 0% idle CPU, <100 ms cold start, binary-size caps, **heavy-page ≤20 MB settled (§1.1) with fidelity legs F1–F6 (§1.1a)**; traceability sub-criteria: **FR-X1** pixels within screenshot tolerance at all viewports/zooms (PERF §1.1a F1), **FR-X2** behavior/layout/script results unchanged by optimization (F2), **FR-X3** no UA-spoofing/content-stripping/default-blocking hacks (F4), **FR-X4** exact restore on tab activation with explicit user-visible degradation only (F5/F6) | PRD §5 / PERFORMANCE §1,§7 + §1.1/§1.1a; FUNCTIONAL-SPEC FR-X1–X4 | bench + idle-CPU smoke + size CI + heavy-page + fidelity gates (§4) | IN_PROGRESS | — | size CI green; X3 smoke leg added on feat/p0-m1-x3 (headless cold-start wall + peak RSS recorded per run, 32 MB sanity cap gated); idle-RSS/cold-start/heavy-page formal numbers remain nightly (PERFORMANCE §3/§4) |
 | X4 | Fuzz gate: html/css/url parsers never panic/OOM on hostile input; crashers become regression corpus | SECURITY §4 / TEST-STRATEGY §4 | cargo-fuzz (nightly) | PASS | E-009 | P0 leg PASS: hostile-input no-panic unit corpora (html/css/url/data-URI/image decode) green in CI; cargo-fuzz nightly workflow scheduled (`engine/fuzz/`) |
 | X5 | Accessibility baseline: keyboard-only operability, visible focus, contrast ≥4.5:1, reduced-motion, pointer targets ≥24px, minimum font size (ACCESSIBILITY §1–2) | ACCESSIBILITY / UX-UI §7 | manual pass per release + automated checks (ACCESSIBILITY §5 list) | NOT_STARTED | — | P3 shell gate |
 | X6 | CI gates green: fmt, clippy `-D warnings`, standalone+boundary, tests, size, audit/deny, docs | CI-CD §1 | CI on every PR | PASS | E-009 | all 10 CI jobs green run 51605033091 (fmt, clippy, docs, audit, boundary, engine-standalone, tests, size, heavy-fidelity, android) |
@@ -201,7 +201,7 @@ same topics, doc-level scope.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| M1 | Android engine host: surface, touch input, IME, lifecycle (pause/resume), density/viewport, app data dir | M/P0 | FR-M1 | CI emulator install + screenshot/integration (QA-PLAN §4) | NOT_STARTED | — | P0 gate leg (WORKFLOW W-1832…); same `Surface` trait, no engine-core fork (ADR-006) |
+| M1 | Android engine host: surface, touch input, IME, lifecycle (pause/resume), density/viewport, app data dir | M/P0 | FR-M1 | CI emulator install + screenshot/integration (QA-PLAN §4) | IN_PROGRESS | — | Host-seam leg landed on feat/p0-m1-x3: form-factor viewport cap + density scale, touch scroll, IME composition/commit, pause/resume, data-dir (builder, unset=in-memory), Android-target CI build green; emulator install proof remains |
 | M2 | Android consumer shell: tabs/address bar/touch navigation/back gesture on public API only | M/P3 | FR-M2 | shell E2E on emulator + boundary check | NOT_STARTED | — | first `browser/` consumer; desktop shell follows on same public API |
 | M3 | iOS engine host + consumer: surface, touch/IME/lifecycle, sandbox data dir | S/P5 | FR-M3 | CI macOS runner + simulator install proof | NOT_STARTED | — | P5 gate leg (PASS or WAIVED-with-ADR); no local-build evidence (AGENTS.md §2.2) |
 
