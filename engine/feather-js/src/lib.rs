@@ -472,6 +472,14 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     .unwrap_or_default();
 
     let class_list = ObjectInitializer::new(ctx)
+        // `this` inside classList methods is the classList object
+        // itself, so it must carry the owner's `__nodeId` marker
+        // (same key as element wrappers; `node_id_of` reads it).
+        .property(
+            js_string!("__nodeId"),
+            JsValue::from(id),
+            Attribute::READONLY,
+        )
         .function(
             NativeFunction::from_fn_ptr(classlist_contains),
             js_string!("contains"),
