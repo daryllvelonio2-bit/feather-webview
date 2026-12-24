@@ -111,9 +111,6 @@ pub struct DomBridge {
     document: Arc<Mutex<Document>>,
     /// Pending timers: (deadline, seq, source). FIFO per deadline.
     timers: Mutex<Vec<(Instant, u64, String)>>,
-    /// Microtask queue (Promise jobs drained by Boa itself; queued
-    /// here only for host-injected jobs such as event handlers).
-    microtasks: Vec<String>,
     seq: Mutex<u64>,
 }
 
@@ -155,7 +152,7 @@ impl DomBridge {
         let deadline = Instant::now() + std::time::Duration::from_millis(delay_ms);
         self.timers
             .lock()
-            .expect("timers mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .push((deadline, id, source));
         id
     }
@@ -211,7 +208,7 @@ impl BoaEngine {
         let mut ran = 0usize;
         loop {
             let source = {
-                let mut bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
+                let bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
                 bridge.next_due_timer()
             };
             let Some(source) = source else { break };
@@ -655,17 +652,13 @@ fn elem_add_event_listener(
     Ok(JsValue::undefined())
 }
 
-fn set_attr(doc: &mut Document, id: NodeId, name: &str, value: &str) -> bool {
-    doc.set_attr(id, name, value)
-}
-
 // ---- event dispatch (B3) ----
 
 /// Dispatch a synthetic event of `kind` at `target` through the
 /// capture/target/bubble machinery (FR-B3). Returns whether the
 /// default action was prevented (`preventDefault()`).
 pub fn dispatch_dom_event(bridge: &Arc<Mutex<DomBridge>>, target: NodeId, kind: &str) -> bool {
-    let mut bridge_guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+    let bridge_guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
     let mut event = feather_dom::Event::new(kind.to_owned(), true);
     let _ = bridge_guard.with_document(|d| d.dispatch_event(target, &mut event));
     event.default_prevented
