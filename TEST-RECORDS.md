@@ -44,12 +44,12 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (A6 P0-LTR PASS — fontdue metrics + glyph masks on feat/a6-text-fontdue-a7-images; E-007 CI green; bidi/complex P4 leg remains scheduled)
+Last updated: 2026-12-24 (A7 IN_PROGRESS — PNG/JPEG decode + data-URI `<img>` paint on feat/a7-images-decode; PASS pending CI E-008)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 56 |
-| IN_PROGRESS | 0 |
+| NOT_STARTED | 55 |
+| IN_PROGRESS | 1 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 8 |
@@ -76,7 +76,7 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 | A4 | Layout: block, inline, flexbox (grid later) | M/P0 | FR-A3, FR-A4 | screenshot corpus + layout unit | PASS | E-006 | feather-layout block/inline + row/column flex, wrap, justify-content, align-items/self, grow/shrink/basis, text-align; corpus flex.html + layout tests; CI green 51593979088 (grid/table remain later) |
 | A5 | Box model, normal flow, floats basics | M/P0 | FR-A3 | screenshot corpus | PASS | E-006 | box-sizing content/border-box, borders in box model, margin collapsing, floats left/right + clear + line shortening, relative offsets; corpus box-floats.html; CI green 51593979088 |
 | A6 | Text shaping/bidi (complex scripts), line breaking | S/P0/P4 | FR-A5 (partial) | unit (simple LTR) → corpus (bidi) P4 | PASS | E-007 | P0-LTR leg PASS: fontdue metrics + cached glyph masks from bundled Open Sans fallback (Apache-2.0), real glyph rasterization, line breaking; bidi/complex shaping remains P4 (R4) |
-| A7 | Images (PNG/JPEG/GIF/WebP/SVG), `<img>` sizing | S/P0 | FR-A6 | corpus + unit (decode) | NOT_STARTED | — | PNG/JPEG in FR-A6; GIF/WebP = P0 stretch; SVG later (STANDARDS) |
+| A7 | Images (PNG/JPEG/GIF/WebP/SVG), `<img>` sizing | S/P0 | FR-A6 | corpus + unit (decode) | IN_PROGRESS | — | PNG/JPEG decode + `<img>` intrinsic/CSS sizing + data-URI paint landed on feat/a7-images-decode; GIF/WebP/SVG remain later |
 | A8 | Painting: backgrounds, borders, shadows, opacity | M/P0 | FR-A3, FR-A7 | screenshot corpus | PASS | E-006 | feather-paint paint list + rasterizer: fills, per-side borders, outer box-shadow with blur, opacity propagation, visibility; corpus paint.html; CI green 51593979088 |
 | A9 | Transforms, animations/transitions | C/P4 | TBD — write before PASS | corpus | NOT_STARTED | — | P4 |
 | A10 | Canvas 2D / WebGL | C/P5 | TBD — write before PASS | unit + corpus | NOT_STARTED | — | P5 research |

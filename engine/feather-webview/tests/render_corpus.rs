@@ -52,6 +52,17 @@ fn text_renders_real_glyph_coverage() {
 }
 
 #[test]
+fn data_uri_png_img_decodes_and_paints_scaled() {
+    let mut headless = HeadlessWebView::new((20, 20));
+    let html = "<style>body{margin:0}</style><img width=\"20\" height=\"20\" src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4zwAE/xkgFAAb8gP91pbyKwAAAABJRU5ErkJggg==\">";
+    let (w, _h, rgba) = headless.load_and_render(html).expect("render");
+    let left = pixel_at(&rgba, w, 4, 10);
+    let right = pixel_at(&rgba, w, 15, 10);
+    assert_eq!(left, [255, 0, 0, 255]);
+    assert_eq!(right, [0, 0, 255, 255]);
+}
+
+#[test]
 fn corpus_border_shadow_and_opacity() {
     let html = include_str!("../../tests/corpus/ordinary/paint.html");
     let (w, rgba) = render(html, 120, 100);

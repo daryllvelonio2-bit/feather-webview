@@ -10,15 +10,24 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod decode;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub use decode::{decode_image, decode_jpeg, decode_png, ImageData, MAX_DECODED_PIXELS};
 use feather_css::Color;
 use feather_layout::{BoxKind, LayoutBox, Rect};
 
-/// Errors returned by presenting to a surface.
+/// Errors returned by presenting/decoding.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The host surface rejected the frame (e.g. surface lost).
     #[error("surface error: {0}")]
     Present(String),
+    /// Image bytes could not be decoded (malformed/unsupported/oversized).
+    #[error("image decode error: {0}")]
+    Decode(String),
 }
 
 /// One paint operation (DATA-MODEL §4).
@@ -54,6 +63,15 @@ pub enum PaintOp {
         spread_radius: f32,
         /// Shadow color (alpha respected).
         color: Color,
+    },
+    /// Decoded image blitted into `rect` (P0 nearest-neighbor scale).
+    Image {
+        /// Destination rectangle.
+        rect: Rect,
+        /// Decoded source image.
+        src: Arc<ImageData>,
+        /// Cumulative ancestor opacity (0..=1).
+        opacity: f32,
     },
     /// Text run at (x, y) top-left, with font size/bold/color.
     TextRun {
@@ -110,8 +128,21 @@ fn with_opacity(mut color: Color, factor: f32) -> Color {
 /// borders, then children; text runs are emitted at text boxes. Opacity
 /// from ancestor boxes multiplies into child paints.
 pub fn build_paint_list(root: &LayoutBox) -> PaintList {
+    build_paint_list_with_images(root, &HashMap::new())
+}
+
+/// Paint list with replaced images keyed by DOM node id (`LayoutBox::node`).
+pub fn build_paint_list_with_images(
+    root: &LayoutBox,
+    images: &HashMap<u32, Arc<ImageData>>,
+) -> PaintList {
     let mut list = PaintList::default();
-    fn walk(b: &LayoutBox, list: &mut PaintList, inherited_opacity: f32) {
+    fn walk(
+        b: &LayoutBox,
+        images: &HashMap<u32, Arc<ImageData>>,
+        list: &mut PaintList,
+        inherited_opacity: f32,
+    ) {
         let opacity = inherited_opacity * b.opacity.clamp(0.0, 1.0);
         if b.visible {
             if let Some(shadow) = b.box_shadow {
@@ -167,6 +198,16 @@ pub fn build_paint_list(root: &LayoutBox) -> PaintList {
                     colors,
                 });
             }
+            if matches!(b.kind, BoxKind::Block | BoxKind::Flex) {
+                if let Some(src) = images.get(&b.node) {
+                    list.damage = union_rect(list.damage, b.rect);
+                    list.ops.push(PaintOp::Image {
+                        rect: b.rect,
+                        src: Arc::clone(src),
+                        opacity,
+                    });
+                }
+            }
             if b.kind == BoxKind::Text && !b.text.is_empty() {
                 let color = with_opacity(b.color, opacity);
                 if color.a > 0 {
@@ -184,11 +225,11 @@ pub fn build_paint_list(root: &LayoutBox) -> PaintList {
         }
         if b.kind != BoxKind::Text {
             for child in &b.children {
-                walk(child, list, opacity);
+                walk(child, images, list, opacity);
             }
         }
     }
-    walk(root, &mut list, 1.0);
+    walk(root, images, &mut list, 1.0);
     list
 }
 
@@ -288,6 +329,9 @@ pub fn rasterize_with_background(
                     *color,
                 );
             }
+            PaintOp::Image { rect, src, opacity } => {
+                draw_image(&mut pixels, w, h, *rect, src, *opacity);
+            }
             PaintOp::TextRun {
                 x,
                 y,
@@ -306,6 +350,62 @@ pub fn rasterize_with_background(
         out.extend_from_slice(&[r, g, b, a]);
     }
     out
+}
+
+/// Blit a decoded image into `rect` with nearest-neighbor scaling and
+/// source-over alpha (P0; opacity multiplies source alpha).
+fn draw_image(
+    pixels: &mut [u32],
+    buffer_w: usize,
+    buffer_h: usize,
+    rect: Rect,
+    src: &ImageData,
+    opacity: f32,
+) {
+    if buffer_w == 0 || buffer_h == 0 || src.width == 0 || src.height == 0 {
+        return;
+    }
+    if rect.width <= 0.0
+        || rect.height <= 0.0
+        || !rect.width.is_finite()
+        || !rect.height.is_finite()
+    {
+        return;
+    }
+    let op = opacity.clamp(0.0, 1.0);
+    let x0 = rect.x.floor().max(0.0) as i64;
+    let y0 = rect.y.floor().max(0.0) as i64;
+    let x1 = (rect.x + rect.width).ceil().min(buffer_w as f32) as i64;
+    let y1 = (rect.y + rect.height).ceil().min(buffer_h as f32) as i64;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for y in y0..y1 {
+        let v = ((y as f32 + 0.5 - rect.y) / rect.height).clamp(0.0, 0.999_999);
+        let sy = ((v * src.height as f32) as usize).min(src.height as usize - 1);
+        for x in x0..x1 {
+            let u = ((x as f32 + 0.5 - rect.x) / rect.width).clamp(0.0, 0.999_999);
+            let sx = ((u * src.width as f32) as usize).min(src.width as usize - 1);
+            let si = (sy * src.width as usize + sx) * 4;
+            let Some(px) = src.rgba.get(si..si + 4) else {
+                continue;
+            };
+            let a = ((px[3] as f32) * op).round().clamp(0.0, 255.0) as u8;
+            if a == 0 {
+                continue;
+            }
+            let color = Color {
+                r: px[0],
+                g: px[1],
+                b: px[2],
+                a,
+            };
+            let idx = (y as usize) * buffer_w + x as usize;
+            if let Some(dst) = pixels.get_mut(idx) {
+                *dst = blend_over(*dst, color);
+            }
+        }
+    }
 }
 
 fn fill_rect(pixels: &mut [u32], buffer_w: usize, buffer_h: usize, rect: Rect, color: Color) {

@@ -890,7 +890,7 @@ fn layout_block_children(
                 }
                 let is_block = matches!(
                     child_style.display,
-                    Display::Block | Display::Flex | Display::InlineFlex
+                    Display::Block | Display::Flex | Display::InlineFlex | Display::InlineBlock
                 );
                 if is_block {
                     flush_inline(
