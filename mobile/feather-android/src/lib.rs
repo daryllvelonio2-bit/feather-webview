@@ -99,6 +99,125 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeLoadHtml(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeLoadUrl(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    url: jstring,
+) -> jint {
+    let Some(url) = jstring_to_string(&mut env, url) else {
+        return -1;
+    };
+    // FR-F3 shell policy seam: the consumer shell blocks dangerous
+    // schemes (javascript:/vbscript:) before they reach the engine;
+    // defense in depth also screens here so no JNI caller can bypass
+    // the address-bar rule.
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .get(..11)
+            .is_some_and(|p| p.eq_ignore_ascii_case("javascript:"))
+        || trimmed
+            .get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case("vbscript:"))
+    {
+        return -6;
+    }
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        match webview.load_url(trimmed) {
+            Ok(_) => 0,
+            Err(_) => -3,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeGoBack(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.go_back();
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeCanGoBack(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_ref() else {
+            return -1;
+        };
+        if webview.can_go_back() {
+            1
+        } else {
+            0
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeCurrentUrl(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw;
+        // the host pairs create/destroy 1:1 and nulls its handle after.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let url = webview.current_url().unwrap_or("");
+        match env.new_string(url) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeTitle(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw;
+        // the host pairs create/destroy 1:1 and nulls its handle after.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let title = webview.title().unwrap_or("");
+        match env.new_string(title) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeRender(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,

@@ -44,12 +44,12 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (M1/X3 IN_PROGRESS — mobile host seam + X3 smoke on feat/p0-m1-x3; PASS pending CI + emulator/idle numbers)
+Last updated: 2026-12-24 (M2/D1/D2/D3 IN_PROGRESS — P3 Android consumer shell minimal leg on feat/p3-android-shell; M1/X3 remain IN_PROGRESS pending emulator proof)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 44 |
-| IN_PROGRESS | 2 |
+| NOT_STARTED | 40 |
+| IN_PROGRESS | 6 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 17 |
@@ -115,9 +115,9 @@ on shell E2E/manual QA — never by reaching into engine internals.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| D1 | Window, back/forward/reload/stop | M/P2/P3 | FR-C4 (engine nav); `target=_blank`/popup gesture rule (SECURITY §6) | shell E2E (incl. popup-gesture fixture) | NOT_STARTED | — | nav state via can_go_back/forward (API-SPEC); tabs are D3/FR-D1 |
-| D2 | Address bar (URL/search), suggestions | M/P3 | FR-F3 (dangerous-URL rule) | shell E2E + manual (dangerous-URL fixture) | NOT_STARTED | — | `javascript:` in address bar confirmation/blocked by default (FUNCTIONAL-SPEC FR-F3) |
-| D3 | Tabs (open/close/reorder/pin/restore) | M/P3 | FR-D1 | shell E2E | NOT_STARTED | — | crash isolation pre-P4 = clear error, not app crash |
+| D1 | Window, back/forward/reload/stop | M/P2/P3 | FR-C4 (engine nav); `target=_blank`/popup gesture rule (SECURITY §6) | shell E2E (incl. popup-gesture fixture) | IN_PROGRESS | — | P3 Android minimal leg (feat/p3-android-shell): Back button + system back via `go_back`/`can_go_back` JNI + per-tab shell URL stack (engine history reload-only FR-C4); forward/reload/stop stay later legs; emulator E2E pending |
+| D2 | Address bar (URL/search), suggestions | M/P3 | FR-F3 (dangerous-URL rule) | shell E2E + manual (dangerous-URL fixture) | IN_PROGRESS | — | P3 Android minimal leg (feat/p3-android-shell): address bar → `load_url` JNI, host→`https://` and query→search normalization, `javascript:`/`vbscript:` blocked by default with notice (FR-F3, also screened at JNI seam); suggestions stay a later leg; emulator E2E pending |
+| D3 | Tabs (open/close/reorder/pin/restore) | M/P3 | FR-D1 | shell E2E | IN_PROGRESS | — | P3 Android minimal leg (feat/p3-android-shell): tab strip open/close/select, one engine handle per tab; reorder/pin/restore are later legs; emulator E2E pending |
 | D4 | History, bookmarks/favorites | S/P3 | FR-D2 | shell E2E (persist across restart) | NOT_STARTED | — | shell-owned stores (DATA-MODEL §5) |
 | D5 | Find-in-page | S/P3 | FR-D3 | shell E2E | NOT_STARTED | — | engine text search + shell find bar (BOUNDARY §4) |
 | D6 | Zoom, fullscreen, new window | S/P3 | FR-D5 | shell E2E + manual | NOT_STARTED | — | zoom 25–500% |
@@ -202,7 +202,7 @@ same topics, doc-level scope.
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
 | M1 | Android engine host: surface, touch input, IME, lifecycle (pause/resume), density/viewport, app data dir | M/P0 | FR-M1 | CI emulator install + screenshot/integration (QA-PLAN §4) | IN_PROGRESS | — | Host-seam leg landed on feat/p0-m1-x3: form-factor viewport cap + density scale, touch scroll, IME composition/commit, pause/resume, data-dir (builder, unset=in-memory), Android-target CI build green; emulator install proof remains |
-| M2 | Android consumer shell: tabs/address bar/touch navigation/back gesture on public API only | M/P3 | FR-M2 | shell E2E on emulator + boundary check | NOT_STARTED | — | first `browser/` consumer; desktop shell follows on same public API |
+| M2 | Android consumer shell: tabs/address bar/touch navigation/back gesture on public API only | M/P3 | FR-M2 | shell E2E on emulator + boundary check | IN_PROGRESS | — | P3 minimal leg (feat/p3-android-shell): Kotlin `MainActivity` (plain `android.app.Activity`, no AppCompat) tabs/address bar/back/touch-scroll wired only through `feather-webview` public API via `mobile/feather-android` JNI (`nativeLoadUrl`/`nativeGoBack`/`nativeCanGoBack`/`nativeCurrentUrl`/`nativeTitle` added); CI APK-assemble leg pending, emulator E2E remains for PASS; desktop shell follows on same public API |
 | M3 | iOS engine host + consumer: surface, touch/IME/lifecycle, sandbox data dir | S/P5 | FR-M3 | CI macOS runner + simulator install proof | NOT_STARTED | — | P5 gate leg (PASS or WAIVED-with-ADR); no local-build evidence (AGENTS.md §2.2) |
 
 ## §E. Evidence Log
