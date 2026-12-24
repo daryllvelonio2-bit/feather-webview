@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to Feather are documented here (Keep a Changelog format).
+Engine (`engine/`) and browser (`browser/`) version independently — see
+RELEASE.md.
+
+## [Unreleased]
+### Changed
+- **Mobile-first platform order (ADR-006, 2026-12-24):** Z4 (mobile ports)
+  un-deferred → WAIVED citing ADR-006; scheduled as **M1 Android engine
+  host (P0) → M2 Android consumer shell (P3) → M3 iOS host+consumer (P5)**,
+  desktop after mobile. PRD NG3 reversed, ROADMAP re-ordered, ARCHITECTURE
+  §8 platform matrix flipped (Android first), FEATURE-LIST §I + FUNCTIONAL-
+  SPEC FR-M1–M3 + TEST-RECORDS §I rows added (74 tracked rows; 65
+  NOT_STARTED · 8 DEFERRED · 1 WAIVED), WORKFLOW-TODO now **1,900 steps**
+  (W-1832..W-1900 mobile track appended; all existing W-numbers unchanged),
+  §F P0/P3/P5 gate packs gain M-legs. Fidelity gate and ≤20 MB total
+  heavy-page budget unchanged on every platform.
+
+### Added
+- `WORKFLOW-TODO.md` — full step-by-step execution workflow (1,900 numbered
+  steps): foundation/scaffolding, every feature (A1–H4 + M1–M3 + X1–X7) decomposed
+  into atoms with edge cases and atom tests, plus the Z1–Z3/Z5–Z7 deferred track
+  (finish-line exclusions tracked as permanent DEFERRED rows; Z4 WAIVED per
+  ADR-006, scheduled as the M1–M3 mobile-first track), phase gates P0–P5, and release.
+  76 CI checkpoints, 73 install+verify checkpoints, and 75 gates (incl. the
+  Z1–Z7 deferred-track close-out gate) — each
+  checkpoint names its visible proof (run URL, artifact, screenshot diff,
+  RSS/CPU/size number); no empty checkpoints.
+- **Hard rule (AGENTS.md §2.2): no local builds, checks, or tests — `cargo fmt`
+  only.** All compile/clippy/test/bench/doc work runs exclusively on GitHub
+  Actions; BUILD.md and CI-CD.md updated to match (no "fast local" exceptions).
+- **Lossless-optimization requirement (binding):** Feather renders websites
+  normally, unchanged — optimization shrinks retention/memory only, never
+  pixels or behavior (PERFORMANCE §1.1a F1–F6; PRD G1; STANDARDS lossless
+  policy; FUNCTIONAL-SPEC FR-X1–X4; TEST-STRATEGY fidelity gate; AGENTS.md
+  invariants). Fidelity wins over budget on any conflict.
+- `AGENTS.md` — binding read-all-docs-before-starting rules for agents and
+  contributors (invariants, TEST-RECORDS protocol, definition of done,
+  document map).
+- `TEST-RECORDS.md` — structured test ledger: every feature (A1–H4 + M1–M3 + X1–X7)
+  recorded with criteria, test type, status, and evidence slot until PASS.
+- Complete documentation set (40 markdown files, ~2,657 lines excl. WORKFLOW-TODO; v0.1 docs phase): PRD, feature list, roadmap,
+  functional/UX specs, architecture, engine∥browser boundary spec, component
+  design, API spec, data model, standards, ADRs 001–005, performance/security/
+  privacy/accessibility/risk/legal, test strategy, QA plan, CI/CD, release,
+  packaging, build/contributing/API/user manuals, glossary. ADRs 001–006
+  (ADR-006: mobile-first platform order).
+- Folder structure: `engine/` (standalone webview crates) ∥ `browser/`
+  (feather-browser app) + `examples/` + `benches/` (planned, not yet created).
+
+### Notes
+- No code yet — Phase 0 (static viewer MVP) is next.

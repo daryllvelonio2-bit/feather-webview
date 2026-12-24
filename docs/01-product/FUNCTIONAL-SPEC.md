@@ -1,0 +1,68 @@
+# Functional Specification — Feather
+
+Acceptance criteria per feature. "Given/When/Then" abbreviated as Criteria.
+IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (security) FR-X (cross-cutting fidelity).
+
+## Rendering (P0)
+- FR-A1 HTML parse: malformed HTML recovers per WHATWG algorithm; no panic on fuzz corpus.
+- FR-A2 CSS cascade: specificity, `!important`, inline style, inheritance correct on test suite.
+- FR-A3 Layout block/inline: nested div/p/span render with correct margins/padding/widths (screenshot diff < 0.5% pixels, per FR-X1).
+- FR-A4 Flexbox: row/column, wrap, justify/align correct on suite.
+- FR-A5 Text: renders system font, wraps at container width, honors `font-size/weight/color`, text-align.
+- FR-A6 Images: PNG/JPEG decode, intrinsic + CSS sizing, broken-image placeholder. **Fidelity (PERF §1.1a F3):** display-scaled retention renders pixel-identical to full-res decode+scale at the rendered size; resize/zoom/retina re-decodes correctly.
+- FR-A7 Repaint: only on invalidation (resize/scroll/DOM/CSS change); idle = 0 redraws.
+
+## JavaScript (P1)
+- FR-B1 Execute `<script>` + inline handlers; errors logged, page continues.
+- FR-B2 DOM mutation APIs reflect in layout/paint within a frame.
+- FR-B3 Events bubble; `preventDefault` stops navigation/default action.
+- FR-B4 Timers/promises run on event loop without blocking input >16 ms/frame budget.
+- FR-B5 JS disabled setting: scripts don't run; noscript content shown.
+
+## Networking (P2)
+- FR-C1 GET https URL with TLS verify; invalid cert → block page with override flow.
+- FR-C2 Redirects (301/302/307) followed ≤20; loop detected → error page.
+- FR-C3 Cookies set/read per RFC 6265; third-party policy configurable.
+- FR-C4 Back/forward restores page state: **reload-only for v1.0** (no bfcache — deferred; bfcache = back/forward page-cache retention, not in v1.0 scope).
+- FR-C5 `file://` relative resources resolve; `data:` URLs render.
+
+## Shell (P3) — `browser/` app only; implemented via engine public API (FR-E/§1.1)
+> Shell acceptance criteria apply to the `feather-browser` app, never to engine
+> crates. The shell must achieve these without engine-internals access.
+- FR-D1 Tabs: open/close/reorder/duplicate/restore; crash of one tab ≠ app crash (P4 isolation) or clear error (pre-P4).
+- FR-D2 History/bookmarks persist across restarts (**SQLite** for history via rusqlite, JSON tree for bookmarks, atomic writes per DATA-MODEL §5).
+- FR-D3 Find-in-page: highlight all, count, next/prev, case-insensitive.
+- FR-D4 Downloads: progress, pause/cancel, open-when-done, save-dialog.
+- FR-D5 Zoom 25–500%, per-origin memory optional.
+
+## Embed API (P0–P2) — the Engine deliverable (`engine/feather-webview`)
+- FR-E0 Engine independence: engine builds/tests/publishes with `browser/`
+  removed; no engine source references shell types (CI boundary check, ADR-005).
+- FR-E1 `load_html`/`load_url`/`eval` return Results; panics across FFI boundary forbidden.
+- FR-E2 Navigation/title/console events delivered to host callbacks.
+- FR-E3 Headless render returns RGBA buffer of viewport.
+
+## Security (cross-cutting)
+- FR-F1 Cross-origin access blocked (DOM/storage/network per SOP).
+- FR-F2 CSP headers enforced (script/style/img/connect sources reported/blocked, per SECURITY §4).
+- FR-F3 Dangerous URLs (`javascript:` in address bar) confirmation/blocked by default.
+- FR-F4 Pages cannot read host filesystem except via explicit embed APIs/host grants.
+
+## Cross-cutting — Lossless Optimization / Normal Rendering (PERF §1.1a)
+- FR-X1 **Pixels:** every corpus page (ordinary + heavy) renders within
+  screenshot tolerance (<0.5% pixels differ) at all tested viewports/zooms.
+- FR-X2 **Behavior:** DOM/layout/scripting/animation match spec behavior;
+  optimization never alters layout, paint, or script results (F2).
+- FR-X3 **No identity/content hacks:** no UA spoofing, content stripping, or
+  default resource blocking used as a memory shortcut (F4).
+- FR-X4 **Exact restore:** inactive-tab shedding restores DOM/scroll/JS state
+  exactly on activation (F5); any degradation is explicit and user-visible (F6).
+
+## Mobile Platforms (P0/P3/P5) — ADR-006 mobile-first (Android → iOS → desktop)
+- FR-M1 Android engine host: corpus renders pixel-identical (FR-X1 tolerance) on the Android surface at 1x/2x/3x density; touch tap/scroll, IME text entry, pause/resume lifecycle, and app-private data dir all work; engine-only ≤3 MB idle / ≤20 MB total heavy-page budgets hold on the CI emulator (PERFORMANCE §1, measured per §3/§4 protocol adapted to Android).
+- FR-M2 Android consumer shell: tabs/address bar/touch navigation/back gesture work using only the `feather-webview` public API (FR-E0 boundary check green with desktop shell removed).
+- FR-M3 iOS engine host + consumer: same criteria as FR-M1/FR-M2 on iOS simulator/device via CI macOS runners; sandbox data dir honored; no local-build evidence accepted (AGENTS.md §2.2).
+
+## Error Handling
+All user-facing errors: human message + details expander + retry where sensible.
+No silent failures; no raw panic text in release builds.

@@ -1,0 +1,239 @@
+# TEST-RECORDS.md — Feather feature test ledger
+
+Single source of truth for "is this feature tested and passing?".
+Maintained per **AGENTS.md §5** — read AGENTS.md first; the rules there are
+binding for this file. Strategy/gates behind these records:
+[TEST-STRATEGY.md](docs/04-quality/TEST-STRATEGY.md) ·
+[QA-PLAN.md](docs/04-quality/QA-PLAN.md) ·
+[FUNCTIONAL-SPEC.md](docs/01-product/FUNCTIONAL-SPEC.md) ·
+[FEATURE-LIST.md](docs/01-product/FEATURE-LIST.md).
+
+**Golden rule: every feature is structurally recorded here and stays here
+until it passes.** A row is never deleted. A feature leaves the ledger only
+by reaching `PASS` (with evidence) or `WAIVED` (ADR link) — failing,
+blocked, and deferred features remain visible rows until then.
+
+## How to read / update this file
+
+- **Status values:** `NOT_STARTED` · `IN_PROGRESS` · `FAIL` · `BLOCKED` ·
+  `PASS` · `WAIVED` (ADR required) · `DEFERRED` (deferred/won't-fix per
+  FEATURE-LIST.md — still tracked, never silently dropped).
+- **Columns:** `ID` (feature + its FR criteria) · `Feature` · `Pri/Phase`
+  (from FEATURE-LIST.md) · `Criteria` (FUNCTIONAL-SPEC.md IDs, or "TBD —
+  write criteria before PASS is possible") · `Test type` (TEST-STRATEGY.md
+  layer) · `Status` · `Evidence` (index into the Evidence Log, §E) ·
+  `Notes`.
+- **Starting work:** set `IN_PROGRESS`. **Failing/blocked:** set
+  `FAIL`/`BLOCKED` and log why — the record stays until it passes.
+  **Passing:** append an Evidence Log entry (§E), then set `PASS` and the
+  evidence index, in the same PR/commit.
+- `PASS` requires evidence: date, commit, exact command or CI run, and the
+  observed result (plus screenshot/bench numbers where relevant).
+  No evidence ⇒ no PASS. `WAIVED` requires an ADR ID in Notes.
+- Update the Dashboard (§D) counts whenever any status changes — in the
+  same commit as the status change.
+- One row per feature ID from FEATURE-LIST.md (A1…H4, M1–M3), plus
+  cross-cutting rows (X1…X7) for FR-E0/FR-F1…4, budgets, and gates that
+  have no single feature ID. A new feature gets its row before/with its
+  first PR.
+- **Deferred tracks (Z1…Z7, §Z below):** every explicitly-deferred topic
+  from the finish-line list has a permanent `DEFERRED` row. A Z-row flips
+  only via ADR (then NEW A–H/M rows are created and the Z-row is WAIVED
+  with the ADR ID) — never by silently starting implementation. Z4 flipped
+  to `WAIVED` by ADR-006 (mobile-first) and is scheduled as M1–M3 (§I).
+
+## Dashboard
+
+Last updated: 2026-12-24 (initial ledger — documentation phase, no code yet)
+
+| Status | Count |
+|---|---|
+| NOT_STARTED | 65 |
+| IN_PROGRESS | 0 |
+| FAIL | 0 |
+| BLOCKED | 0 |
+| PASS | 0 |
+| WAIVED | 1 |
+| DEFERRED | 8 |
+| **Total tracked** | **74** |
+
+Phase cut (rows by primary phase; cross-cutting X-rows counted separately):
+P0: 13 · P1: 10 · P2: 9 · P3: 15 · P4: 8 · P5: 3 · cross-cutting (X): 7 ·
+DEFERRED (no phase): 8 · WAIVED (no phase): 1. Total = 74 (58 active
+feature rows + 7 X-rows + 8 deferred rows (D9, D10 + Z1–Z3, Z5–Z7) + 1
+WAIVED row (Z4, ADR-006); feature rows total 60 = A1–H4 + M1–M3 in
+FEATURE-LIST.md). Deferred D9 is P5+ in FEATURE-LIST; counting it moves one
+row P5: 2 → 3, and D10 is phaseless — so the all-rows primary recount is
+P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
+
+## A. Rendering Engine (P0 unless noted)
+
+| ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
+|---|---|---|---|---|---|---|---|
+| A1 | HTML tokenizer + tree construction (WHATWG) | M/P0 | FR-A1 | WPT `html/` subset + unit + fuzz (no-panic) | NOT_STARTED | — | feather-html; fuzz from P0 |
+| A2 | DOM (elements, text, attributes, events) | M/P0 | FR-A2* | unit + integration | NOT_STARTED | — | *FR-A2 covers cascade; DOM ops proven via A1/criteria in FUNCTIONAL-SPEC — write DOM-specific cases at start |
+| A3 | CSS parser, cascade, specificity, inheritance | M/P0 | FR-A2 | unit + WPT css subset + corpus | NOT_STARTED | — | feather-css |
+| A4 | Layout: block, inline, flexbox (grid later) | M/P0 | FR-A3, FR-A4 | screenshot corpus + layout unit | NOT_STARTED | — | grid is post-P0; flex is the P0 gate |
+| A5 | Box model, normal flow, floats basics | M/P0 | FR-A3 | screenshot corpus | NOT_STARTED | — | margin collapsing basic rules P0 |
+| A6 | Text shaping/bidi (complex scripts), line breaking | S/P0/P4 | FR-A5 (partial) | unit (simple LTR) → corpus (bidi) P4 | NOT_STARTED | — | MVP = LTR Latin only; bidi/complex scripts gate at P4 (R4) |
+| A7 | Images (PNG/JPEG/GIF/WebP/SVG), `<img>` sizing | S/P0 | FR-A6 | corpus + unit (decode) | NOT_STARTED | — | PNG/JPEG in FR-A6; GIF/WebP = P0 stretch; SVG later (STANDARDS) |
+| A8 | Painting: backgrounds, borders, shadows, opacity | M/P0 | FR-A3, FR-A7 | screenshot corpus | NOT_STARTED | — | feather-paint, software rasterizer |
+| A9 | Transforms, animations/transitions | C/P4 | TBD — write before PASS | corpus | NOT_STARTED | — | P4 |
+| A10 | Canvas 2D / WebGL | C/P5 | TBD — write before PASS | unit + corpus | NOT_STARTED | — | P5 research |
+| A11 | Video/audio (`<video>`, `<audio>`) | C/P5 | TBD — write before PASS | unit + corpus | NOT_STARTED | — | P5 research |
+| A12 | Print + PDF export | S/P3 | TBD — write before PASS | integration (PDF bytes) | NOT_STARTED | — | `--print-pdf` CLI (API-SPEC §4) |
+| A13 | Dark mode (`prefers-color-scheme`) | S/P3 | TBD — write before PASS | corpus (both schemes) | NOT_STARTED | — | `@media` P0/P3 split (COMPONENTS) |
+
+## B. JavaScript (P1 unless noted)
+
+| ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
+|---|---|---|---|---|---|---|---|
+| B1 | JS engine execution (Boa behind trait) | M/P1 | FR-B1, FR-B5 (JS-disabled/noscript leg) | integration (script exec + JS-off fixture) + security (resource-exhaustion: fuel/step budget + watchdog fixtures, SECURITY §4) | NOT_STARTED | — | ADR-004; JS crash = page crash only (ROADMAP P1 exit); own-VM track Z5 |
+| B2 | DOM APIs: querySelector, createElement, classList, style | M/P1 | FR-B2 | integration (DOM bindings) | NOT_STARTED | — | feather-js DomBridge subset first |
+| B3 | Events: click/input/key/load, bubbling, preventDefault | M/P1 | FR-B3 | integration (dispatch) | NOT_STARTED | — | capture/target/bubble per COMPONENTS feather-dom |
+| B4 | Timers (setTimeout/Interval), Promise/microtasks | S/P1 | FR-B4 | integration + perf (16 ms frame budget) | NOT_STARTED | — | event-loop task queue |
+| B5 | fetch/XHR via networking layer | S/P2 | FR-C1 (via net) | integration vs local test server | NOT_STARTED | — | depends on C1/C2 |
+| B6 | Modules (ESM), JSON, Intl basics | S/P1 | TBD — write before PASS | unit + integration | NOT_STARTED | — | JSON/Intl basics P1; ESM depth TBD |
+
+| B7 | Web APIs roadmap: Storage, IndexedDB, Workers, WASM | C/P4/P5 | TBD — write before PASS | per-API unit/integration | NOT_STARTED | — | split into sub-rows when a sub-API is scheduled |
+
+## C. Networking (P2 unless noted)
+
+| ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
+|---|---|---|---|---|---|---|---|
+| C1 | HTTP/1.1 client, redirects, cookies | M/P2 | FR-C2, FR-C3 | integration vs local test server | NOT_STARTED | — | feather-net loader state machine |
+| C2 | HTTPS/TLS (rustls), cert errors UX | M/P2 | FR-C1 | integration (local TLS server, bad-cert fixture) | NOT_STARTED | — | invalid cert ⇒ block page (SECURITY) |
+| C3 | HTTP/2, caching (disk/memory), compression | S/P2/P4 | FR-C3 (partial) | integration + bench (cache) | NOT_STARTED | — | memory LRU MVP; HTTP/2 + disk cache P4 |
+| C4 | `file://`, `data:`, `about:` URLs | M/P0/P2 | FR-C5 | integration + corpus | NOT_STARTED | — | file:// P0 viewer path; rest P2 |
+| C5 | Downloads manager | S/P3 | FR-D4 (+ SECURITY drive-by executable-warning leg) | shell E2E (`browser/tests/`, incl. executable-download warning fixture) | NOT_STARTED | — | shell feature; engine stream hooks only |
+| C6 | Proxy support, custom UA | C/P3 | TBD — write before PASS | integration | NOT_STARTED | — | UA via builder option exists in API-SPEC |
+
+## D. Browser Shell — `browser/` app only (P3 unless noted)
+
+Implemented via engine public API only (ENGINE-BOUNDARY §4). Shell rows pass
+on shell E2E/manual QA — never by reaching into engine internals.
+
+| ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
+|---|---|---|---|---|---|---|---|
+| D1 | Window, back/forward/reload/stop | M/P2/P3 | FR-C4 (engine nav); `target=_blank`/popup gesture rule (SECURITY §6) | shell E2E (incl. popup-gesture fixture) | NOT_STARTED | — | nav state via can_go_back/forward (API-SPEC); tabs are D3/FR-D1 |
+| D2 | Address bar (URL/search), suggestions | M/P3 | FR-F3 (dangerous-URL rule) | shell E2E + manual (dangerous-URL fixture) | NOT_STARTED | — | `javascript:` in address bar confirmation/blocked by default (FUNCTIONAL-SPEC FR-F3) |
+| D3 | Tabs (open/close/reorder/pin/restore) | M/P3 | FR-D1 | shell E2E | NOT_STARTED | — | crash isolation pre-P4 = clear error, not app crash |
+| D4 | History, bookmarks/favorites | S/P3 | FR-D2 | shell E2E (persist across restart) | NOT_STARTED | — | shell-owned stores (DATA-MODEL §5) |
+| D5 | Find-in-page | S/P3 | FR-D3 | shell E2E | NOT_STARTED | — | engine text search + shell find bar (BOUNDARY §4) |
+| D6 | Zoom, fullscreen, new window | S/P3 | FR-D5 | shell E2E + manual | NOT_STARTED | — | zoom 25–500% |
+| D7 | Settings, profiles, themes | C/P3/P4 | TBD — write before PASS | shell E2E + manual | NOT_STARTED | — | themes P4 |
+| D8 | Reader mode / text-only mode | C/P4 | TBD — write before PASS | integration + manual | NOT_STARTED | — | P4 |
+| D9 | Extensions (WebExtensions subset) | W/P5+ | TBD — write before PASS | — | DEFERRED | — | Won't-fix initially (FEATURE-LIST); revisit only via ADR; finish-line track Z2 |
+| D10 | Password manager / sync | W/— | — | — | DEFERRED | — | Won't-fix (FEATURE-LIST); no sync ever without ADR + PRIVACY.md change; finish-line track Z3 |
+
+## E. Embeddable Webview API — the Engine (library)
+
+| ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
+|---|---|---|---|---|---|---|---|
+| E1 | `WebView::new()`, `load_url`, `load_html` | M/P0/P2 | FR-E1 | engine integration + examples compile | NOT_STARTED | — | load_html P0; load_url needs C1/C2 (P2) |
+| E2 | `eval`, JS<->Rust IPC (`post_message`/invoke) | M/P1 | FR-E1 | integration (round-trip) + security (allowlist) | NOT_STARTED | — | IPC cap 16 MB; unknown method ⇒ -32601 (API-SPEC §3) |
+| E3 | Lifecycle events (nav, load, title, console) | M/P1 | FR-E2 | integration (event capture) | NOT_STARTED | — | main-thread delivery (API-SPEC §1) |
+| E4 | Headless/offscreen rendering to pixels | S/P2 | FR-E3 | unit/integration (RGBA buffer) | NOT_STARTED | — | `HeadlessWebView` is Send (API-SPEC §6) |
+| E5 | Custom protocol handlers, resource interception | S/P2 | TBD — write before PASS | integration | NOT_STARTED | — | — |
+| E6 | DevTools protocol (CDP subset) / inspector | C/P4 | TBD — write before PASS | integration | NOT_STARTED | — | P4; H3 console is dev-build subset |
+
+## F. Security & Privacy
+
+| ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
+|---|---|---|---|---|---|---|---|
+| F1 | Origin model, same-origin policy, CSP | M/P1/P2 | FR-F1, FR-F2 | security unit/integration (incl. clickjacking framing fixtures: X-Frame-Options/CSP frame-ancestors) | NOT_STARTED | — | origins partition DOM/storage/cookies/cache (SECURITY §4) |
+| F2 | Process/site isolation or capability sandbox | S/P4 | TBD — gate review (SECURITY §8) | security review + tests | NOT_STARTED | — | ADR-002: single-process until P4 gate decides; multi-process finish-line track Z6 |
+| F3 | Cookie controls, third-party cookie blocking | S/P3 | FR-C3 | integration + manual | NOT_STARTED | — | default blocked (SECURITY §6) |
+| F4 | HTTPS-only mode, mixed-content blocking | S/P2/P3 | FR-C1 (TLS leg), FR-F4 (host-FS denial leg) | integration (mixed-content + file-access fixtures) | NOT_STARTED | — | mixed content blocked always; HTTPS-only toggle P3; pages cannot read host FS except via explicit embed APIs/host grants (FR-F4) |
+| F5 | Permissions API (camera/mic/geo — deny by default) | S/P3 | TBD — write before PASS | integration (deny default) + manual prompt | NOT_STARTED | — | `PermissionRequested` hook (API-SPEC §2) |
+| F6 | No telemetry (P0 promise); OS-permissions-protected local storage — encryption at rest is a P4 sub-item, not a P0 crypto claim | M/P0 | audit before PASS (no-telemetry scan + file-permission check) | audit (dep/code scan) + unit | NOT_STARTED | — | zero-network-when-idle evidence doubles as proof; no encryption format/key design exists yet — do not claim encryption until a SECURITY/DATA-MODEL design lands (P4) |
+
+## G. Accessibility & i18n
+
+| ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
+|---|---|---|---|---|---|---|---|
+| G1 | Keyboard navigation, focus ring, tab order | M/P3 | TBD — write before PASS (ACCESSIBILITY §1) | manual keyboard pass + automated focus checks | NOT_STARTED | — | WCAG 2.2 AA shell target |
+| G2 | Screen-reader tree (a11y API) | S/P4 | TBD — write before PASS (ACCESSIBILITY §3) | manual (Orca smoke) + unit | NOT_STARTED | — | AT-SPI/NSAccessibility/UIA P4 |
+| G3 | Zoom/text scaling, high contrast | S/P3 | FR-D5 | shell E2E + manual | NOT_STARTED | — | text zoom 100–200%, page zoom 25–500% |
+| G4 | RTL layout, Unicode/emoji, IME input | S/P4 | TBD — write before PASS | corpus + manual | NOT_STARTED | — | depends on A6 shaping work |
+| G5 | Localized UI strings (i18n framework) | C/P4 | TBD — write before PASS | unit (string externalization) | NOT_STARTED | — | Fluent/gettext-style from P3 (ACCESSIBILITY §5) |
+
+## H. Developer Experience
+
+| ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
+|---|---|---|---|---|---|---|---|
+| H1 | Cargo workspace, examples/, bench/, fuzz targets | M/P0 | FR-E0 (partial) | CI gates (build/test/fuzz scheduled) | NOT_STARTED | — | workspace exists as folders; crates land P0 |
+| H2 | WPT conformance runner + dashboard | S/P1 | TBD — runner exists + WPT-STATUS.md | CI (subset per PR, full nightly) | NOT_STARTED | — | pass-rate regressions block merge (waiver via ADR) |
+| H3 | Console logs, error overlay (dev builds) | S/P1 | FR-B1 (logging part) | integration (console capture) | NOT_STARTED | — | dev builds only; release = no raw panic text |
+| H4 | `cargo install`/release binaries via GitHub Actions | M/P2 | TBD — release pipeline green (CI-CD §3) | CI release job | NOT_STARTED | — | online builds: push → poll CI → install artifacts |
+
+## X. Cross-cutting criteria & gates (no single feature ID)
+
+| ID | Criterion | Source | Test type | Status | Evidence | Notes |
+|---|---|---|---|---|---|---|
+| X1 | Engine independence: builds/tests/publishes with `browser/` removed; no engine source references shell types | FR-E0 / ENGINE-BOUNDARY E1–E4 | CI standalone + boundary check | NOT_STARTED | — | blocking gate; rerun on every engine PR |
+| X2 | No panics across API/FFI; no silent failures; user errors = message + details + retry | FR-E1 + Error Handling | unit/review + fuzz | NOT_STARTED | — | `#[forbid(unsafe_code)]` default (STANDARDS-CODE) |
+| X3 | Performance budgets: ≤3 MB engine idle RSS (static), 0% idle CPU, <100 ms cold start, binary-size caps, **heavy-page ≤20 MB settled (§1.1) with fidelity legs F1–F6 (§1.1a)**; traceability sub-criteria: **FR-X1** pixels within screenshot tolerance at all viewports/zooms (PERF §1.1a F1), **FR-X2** behavior/layout/script results unchanged by optimization (F2), **FR-X3** no UA-spoofing/content-stripping/default-blocking hacks (F4), **FR-X4** exact restore on tab activation with explicit user-visible degradation only (F5/F6) | PRD §5 / PERFORMANCE §1,§7 + §1.1/§1.1a; FUNCTIONAL-SPEC FR-X1–X4 | bench + idle-CPU smoke + size CI + heavy-page + fidelity gates (§4) | NOT_STARTED | — | engine-only 3 MB claim; ≤20 MB is a total claim; shell quoted separately |
+| X4 | Fuzz gate: html/css/url parsers never panic/OOM on hostile input; crashers become regression corpus | SECURITY §4 / TEST-STRATEGY §4 | cargo-fuzz (nightly) | NOT_STARTED | — | crash = S1 (QA-PLAN §3) |
+| X5 | Accessibility baseline: keyboard-only operability, visible focus, contrast ≥4.5:1, reduced-motion, pointer targets ≥24px, minimum font size (ACCESSIBILITY §1–2) | ACCESSIBILITY / UX-UI §7 | manual pass per release + automated checks (ACCESSIBILITY §5 list) | NOT_STARTED | — | P3 shell gate |
+| X6 | CI gates green: fmt, clippy `-D warnings`, standalone+boundary, tests, size, audit/deny, docs | CI-CD §1 | CI on every PR | NOT_STARTED | — | required checks; no direct pushes to main |
+| X7 | Supply-chain: Cargo.lock pinned, `cargo audit`+`cargo deny` (licenses/advisories) clean | SECURITY §4 / LEGAL §2 | CI every PR | NOT_STARTED | — | permissive licenses only (MPL-2.0 file-level only with review, LEGAL §2) |
+
+## Z. Deferred tracks — explicitly NOT in the v1.0 finish line (stay tracked)
+
+Every item below is permanently recorded `DEFERRED` unless noted. It flips
+only when an ADR schedules it (ADR creates new A–H/M feature rows; the Z-row
+then becomes `WAIVED` citing that ADR — done for Z4 by ADR-006). D9/D10 above
+are the feature-level instances; Z-rows are the finish-line-level guarantee —
+same topics, doc-level scope.
+
+| ID | Deferred topic | Scope / source | Status | Evidence | Notes (revisit trigger) |
+|---|---|---|---|---|---|
+| Z1 | Full Chrome parity | FEATURE-LIST §Deferred; AGENTS §7 (no parity claims) | DEFERRED | — | Never a goal; "parity" claims forbidden. Revisit: only via ADR redefining scope |
+| Z2 | Extensions store / marketplace | FEATURE-LIST §Deferred (D9 = engine-side subset) | DEFERRED | — | Store/marketplace out; D9 subset itself needs its own ADR first |
+| Z3 | Sync / accounts (incl. cloud profiles) | FEATURE-LIST §Deferred; D10; PRIVACY §1–2 (no accounts, no phone-home) | DEFERRED | — | Local-only forever unless ADR + PRIVACY.md change; no telemetry implication |
+| Z4 | Mobile ports (Android/iOS) | FEATURE-LIST §I (M1–M3); ROADMAP Phases 0/3/5; PRD NG3 reversed | WAIVED | — | ADR-006 (mobile-first, 2026-12-24): scheduled as M1 Android host (P0), M2 Android consumer (P3), M3 iOS host+consumer (P5); desktop after mobile |
+| Z5 | Own JS VM / engine (replace Boa) | ROADMAP Later/Research; ADR-004 (Boa behind trait; swap needs evaluation) | DEFERRED | — | Trigger: Boa blocks target pages at P1-exit review (ADR-004) |
+| Z6 | Multi-process sandbox / site isolation | ROADMAP Later/Research; ADR-002; SECURITY §5 (single-process until P4 gate) | DEFERRED | — | P4 gate decides; capability model until then; no Chromium-grade claims |
+| Z7 | GPU compositing (wgpu backend as default) | FEATURE-LIST §Deferred ("until software path is solid"); ADR-001/ARCHITECTURE §6 (`wgpu-surface` optional, P5) | DEFERRED | — | Optional backend only after software path is solid; never MVP-default |
+
+## I. Mobile Platforms (mobile-first, ADR-006 — Android → iOS → desktop)
+
+| ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
+|---|---|---|---|---|---|---|---|
+| M1 | Android engine host: surface, touch input, IME, lifecycle (pause/resume), density/viewport, app data dir | M/P0 | FR-M1 | CI emulator install + screenshot/integration (QA-PLAN §4) | NOT_STARTED | — | P0 gate leg (WORKFLOW W-1832…); same `Surface` trait, no engine-core fork (ADR-006) |
+| M2 | Android consumer shell: tabs/address bar/touch navigation/back gesture on public API only | M/P3 | FR-M2 | shell E2E on emulator + boundary check | NOT_STARTED | — | first `browser/` consumer; desktop shell follows on same public API |
+| M3 | iOS engine host + consumer: surface, touch/IME/lifecycle, sandbox data dir | S/P5 | FR-M3 | CI macOS runner + simulator install proof | NOT_STARTED | — | P5 gate leg (PASS or WAIVED-with-ADR); no local-build evidence (AGENTS.md §2.2) |
+
+## §E. Evidence Log
+
+Append-only. One entry per test run that justifies a PASS (or records a
+FAIL/BLOCKED investigation). Format:
+
+```
+### E-001 — 2026-12-24 — A1 — FAIL (initial run)
+- Commit: <sha> · Runner: <local|CI run URL>
+- Command: <exact command>
+- Result: 3/5 corpus cases pass; tree-builder foster-parenting missing (CRASH-free).
+- Follow-up: keep A1 NOT_STARTED→FAIL until E-00x PASS; issue #<n>.
+```
+
+No entries yet — the ledger opens with the full feature set at
+`NOT_STARTED`/`DEFERRED` (2026-12-24). The first code PR (Phase 0) makes
+the first entry.
+
+§F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
+W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
+leg (e.g. "F1 SOP leg", "E1 load_url") only that leg must be PASS at that
+phase — the row flips fully PASS when its latest leg passes.
+
+## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
+
+| Phase | Gate (rows that must be PASS) | Status |
+|---|---|---|
+| P0 Static Viewer (v0.1) | A1–A5, A6 (LTR leg), A7, A8, C4 (file path), E1 (load_html), F6 (audit leg), H1, M1 (Android host leg, ADR-006); X1, X2, X3 (static budget + heavy-page §1.1 static leg), X4, X6, X7 | NOT_STARTED |
+| P1 Scripting (v0.2) | B1–B4, B6, E2, E3, F1 (SOP leg), H2, H3; X3 (JS leg) | NOT_STARTED |
+| P2 Networking & Navigation (v0.3) | B5, C1–C4, E1 (load_url), E4, E5, F1 (CSP leg), F4 (mixed-content leg), H4; X3 (net leg) | NOT_STARTED |
+| P3 Browser Shell (v0.4) | A12, A13, C5, C6, D1–D7, F3, F4 (HTTPS-only toggle leg), F5, G1, G3, M2 (Android consumer leg, ADR-006); X5 (shell leg) | NOT_STARTED |
+| P4 Hardening (v0.5–0.9) | A9, B7 (scheduled sub-APIs), D8, E6, F2 (gate review per SECURITY §8), G2, G4, G5; X3 (perf CI leg), X5 (full) | NOT_STARTED |
+| P5 Ecosystem (v1.0) | A10/A11 *only if ADR-scheduled* (PASS or WAIVED with ADR — WAIVED is the expected path when unscheduled), M3 (iOS host+consumer leg, ADR-006 — PASS or WAIVED-with-ADR), API freeze, optional wgpu-backend evaluation; 1.0 release/signing | NOT_STARTED |
