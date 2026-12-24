@@ -256,6 +256,9 @@ impl BoaEngine {
             *cell.borrow_mut() = Some(Arc::clone(&self.bridge));
         });
         let result = context.eval(boa_engine::Source::from_bytes(script));
+        // Drain microtasks/jobs (Promise `.then`, queueMicrotask)
+        // so effects are visible before the next eval (B4).
+        let _ = context.run_jobs();
         ACTIVE_BRIDGE.with(|cell| {
             *cell.borrow_mut() = None;
         });
@@ -302,6 +305,11 @@ fn value_to_json(value: &boa_engine::JsValue) -> String {
         return if b { "true" } else { "false" }.to_owned();
     }
     if let Some(n) = value.as_number() {
+        // JS numbers are f64; integral values must serialize as
+        // integers ("3", not "3.0") to match JSON/JS semantics.
+        if n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_992.0 {
+            return (n as i64).to_string();
+        }
         return serde_json::Number::from_f64(n)
             .map(|num| num.to_string())
             .unwrap_or_else(|| "null".to_owned());
@@ -841,7 +849,7 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .document_version();
         engine
-            .eval("document.querySelector('span').classList.add('hi')")
+            .eval("document.querySelector('div').classList.add('hi')")
             .expect("eval");
         let v_after = engine
             .bridge()

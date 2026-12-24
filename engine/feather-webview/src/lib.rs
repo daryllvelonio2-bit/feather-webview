@@ -13,7 +13,7 @@
 //! [`WebView`] is `!Send` in P0 (UI-thread affinity on every platform).
 //! [`HeadlessWebView`] is `!Send` since P1: it transitively holds
 //! Boa's `!Send` Context (single-threaded GC internals).
-//! `unsafe impl Send` is forbidden in `engine/**` (boundary job,
+//! An unsafe Send impl is forbidden in `engine/**` (boundary job,
 //! ADR-007), so the P0 `Send` contract is honestly downgraded;
 //! headless CI use is single-threaded per process. Restoring
 //! `Send` needs an `unsafe` impl under ADR-007 with a documented
@@ -988,7 +988,7 @@ mod tests {
     fn headless_renders_buffer() {
         // NOTE: `HeadlessWebView` is `!Send` (not `Send`) since P1:
         // it transitively holds Boa's `!Send` Context (single-
-        // threaded GC). `unsafe impl Send` is forbidden in
+        // threaded GC). An unsafe Send impl is forbidden in
         // `engine/**` (boundary job), so the P0 `Send` contract is
         // honestly downgraded — see API-SPEC §7 note in lib docs.
         let mut headless = HeadlessWebView::new((4, 3));
