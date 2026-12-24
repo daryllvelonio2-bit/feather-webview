@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 /// the harness only — engine crates stay `forbid(unsafe_code)`).
 /// Without this, settled RSS measures allocator retention, not
 /// engine retention.
-#[allow(unsafe_code)]
 fn trim_allocator() {
     extern "C" {
         fn malloc_trim(pad: usize) -> i32;
