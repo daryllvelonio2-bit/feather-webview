@@ -6,6 +6,12 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **A4/A5 layout + A8 paint (IN_PROGRESS, feat/a4-layout-a8-paint):**
+  `feather-text` LTR metrics + greedy wrap; `feather-layout` box tree
+  (block stacking, width solving, basic margin collapsing, inline
+  text, row flex); `feather-paint` paint list + CPU rasterizer
+  (source-over, deterministic glyph approximations until fontdue).
+  `render_offscreen` now lays out + paints + rasterizes for real.
 - **A3 CSS parser + cascade (IN_PROGRESS, feat/a3-css-cascade):**
   `feather-css` — tolerant stylesheet parser (bad decl dropped, bad rule
   skipped), selectors (type/class/id/attr, descendant/child/`+`/`~`,
