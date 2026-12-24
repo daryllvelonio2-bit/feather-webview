@@ -481,10 +481,9 @@ fn draw_box_shadow(
     }
 }
 
-/// Deterministic glyph approximation: each char is an ink block of
-/// advance×0.8 wide, ascender-height tall (0.75× font size), sitting on
-/// the baseline (top + 0.25em above the line bottom). Real fontdue
-/// masks replace this in A6 without changing paint-list shape.
+/// Rasterize real fontdue glyph alpha masks tinted with `color`
+/// (A6-LTR). Baseline sits 0.8em below the line-box top; masks blit with
+/// integer source-over alpha.
 #[allow(clippy::too_many_arguments)]
 fn draw_text_run(
     pixels: &mut [u32],
@@ -497,48 +496,40 @@ fn draw_text_run(
     font_size: f32,
     bold: bool,
 ) {
-    if color.a == 0 || text.is_empty() {
+    if color.a == 0 || text.is_empty() || !font_size.is_finite() || font_size <= 0.0 {
         return;
     }
-    let factor = if bold { 1.04 } else { 1.0 };
-    let ink_h = (font_size * 0.75).max(1.0);
-    let top = y + font_size * 0.25;
+    let baseline = y + font_size * 0.8;
     let mut cursor = x;
     for ch in text.chars() {
-        let adv = feather_text_advance(ch) * font_size * factor;
-        if ch != ' ' {
-            let w = (adv * 0.8).max(1.0);
-            fill_rect(
-                pixels,
-                buffer_w,
-                buffer_h,
-                Rect {
-                    x: cursor + adv * 0.1,
-                    y: top,
-                    width: w,
-                    height: ink_h,
-                },
-                color,
-            );
+        let g = feather_text::glyph(ch, font_size, bold);
+        if g.width > 0 && g.height > 0 {
+            let gx = cursor.round() as i64 + g.xmin as i64;
+            let gy = baseline.round() as i64 - (g.ymin as i64 + g.height as i64);
+            for row in 0..g.height {
+                for col in 0..g.width {
+                    let mask = g.alpha[row * g.width + col];
+                    if mask == 0 {
+                        continue;
+                    }
+                    let px = gx + col as i64;
+                    let py = gy + row as i64;
+                    if px < 0 || py < 0 || px >= buffer_w as i64 || py >= buffer_h as i64 {
+                        continue;
+                    }
+                    let a = ((color.a as u32 * mask as u32 + 127) / 255).min(255) as u8;
+                    if a == 0 {
+                        continue;
+                    }
+                    let src = Color { a, ..color };
+                    let idx = (py as usize) * buffer_w + px as usize;
+                    if let Some(dst) = pixels.get_mut(idx) {
+                        *dst = blend_over(*dst, src);
+                    }
+                }
+            }
         }
-        cursor += adv;
-    }
-}
-
-/// Mirror of feather-text advance table (kept local to avoid a
-/// feather-paint → feather-text dependency cycle in P0 wiring).
-fn feather_text_advance(ch: char) -> f32 {
-    match ch {
-        ' ' => 0.28,
-        '.' | ',' | ':' | ';' | '!' | '?' | '\'' | '"' | '|' => 0.30,
-        'i' | 'l' | 'j' => 0.28,
-        'm' | 'w' => 0.82,
-        'M' | 'W' => 0.92,
-        'I' => 0.32,
-        '-' => 0.36,
-        _ if ch.is_ascii_uppercase() => 0.68,
-        _ if ch.is_ascii_digit() => 0.56,
-        _ => 0.55,
+        cursor += g.advance;
     }
 }
 

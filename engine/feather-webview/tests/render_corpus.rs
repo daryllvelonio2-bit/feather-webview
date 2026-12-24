@@ -2,7 +2,7 @@
 //! Deterministic P0 screenshot-corpus pixel checks (A4/A5/A8, FR-A3/FR-A4/FR-A7).
 //!
 //! Fixtures live in `engine/tests/corpus/ordinary/`; headless rendering is
-//! deterministic (built-in advance table, no network, fixed viewport).
+//! deterministic (bundled fallback font, no network, fixed viewport).
 
 use feather_webview::HeadlessWebView;
 
@@ -39,6 +39,16 @@ fn corpus_floats_clear_and_border_box() {
     assert_eq!(pixel_at(&rgba, w, 2, 62), [255, 0, 0, 255]);
     // Interior keeps the white background inside padding+border.
     assert_eq!(pixel_at(&rgba, w, 50, 75), [255, 255, 255, 255]);
+}
+
+#[test]
+fn text_renders_real_glyph_coverage() {
+    let mut headless = HeadlessWebView::new((64, 32));
+    let (_w, _h, rgba) = headless
+        .load_and_render("<p style='margin:0;font-size:24px;color:#000000'>A</p>")
+        .expect("render");
+    let dark = (0..(64 * 32)).filter(|&i| rgba[i * 4] < 128).count();
+    assert!(dark > 10, "expected real glyph pixels, got {dark}");
 }
 
 #[test]
