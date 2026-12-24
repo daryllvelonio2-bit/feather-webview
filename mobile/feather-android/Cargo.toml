@@ -1,0 +1,30 @@
+[package]
+name = "feather-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Android JNI host seam for the Feather engine (M1, ADR-006)"
+keywords = ["android", "jni", "webview"]
+categories = ["os::android"]
+
+[lib]
+name = "feather_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+feather-webview = { path = "../../engine/feather-webview", version = "0.1" }
+jni = { version = "0.21", default-features = false }
+
+# FFI seam: this crate is the sanctioned unsafe boundary (JNI entry points
+# wrap every call in catch_unwind + null checks). Engine crates keep
+# forbid(unsafe_code); only the host shim crosses.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

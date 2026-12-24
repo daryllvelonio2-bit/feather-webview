@@ -295,6 +295,14 @@ e (browser/ absent). A3 → PASS (squash-merge PR #3 to main follows).
 - Honest read: idle-CPU and cold-start legs meet budget; settled RSS (12.0 MB absolute, ~9.6 MB over startup) exceeds the ≤3 MB over-empty-window claim — dominated by retained frame/fonts allocator state. X3 stays IN_PROGRESS; do not quote PASS.
 - Follow-up: allocator/retention work (drop rendered frame + caches when settled, if that is the intent) or budget re-review via ADR; M1 emulator leg; then P0 gate.
 
+### E-012 — 2026-12-24 — M1 — IN_PROGRESS (Android APK assembles in CI)
+- Commit: 841b8ba (b
+
+[tool argument clipped when replayed: middle omitted]
+
+er-side APK artifact; emulator install + corpus goldens remain. M1 stays IN_PROGRESS (APK-build leg only).
+- Follow-up: emulator job (install APK, launch, screenshot assert), then M1 PASS + P0 gate pack W-1749.
+
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
 leg (e.g. "F1 SOP leg", "E1 load_url") only that leg must be PASS at that

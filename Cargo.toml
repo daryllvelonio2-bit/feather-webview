@@ -11,6 +11,7 @@ members = [
     "engine/feather-net",
     "engine/feather-webview",
     "browser/feather-browser",
+    "mobile/feather-android",
     "examples/minimal-webview",
     "examples/headless-render",
     "examples/static-viewer",

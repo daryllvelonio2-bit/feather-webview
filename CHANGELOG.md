@@ -6,6 +6,11 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **M1 Android host app (feat/mobile-android-host):** JNI seam crate
+  (`mobile/feather-android`, ADR-007), Kotlin host `MainActivity`
+  (window/touch/IME/lifecycle), Gradle assembly. CI builds the arm64
+  cdylib via cargo-ndk and assembles a debug APK (`org.feather.host`,
+  native lib inside) — emulator proof remains.
 - **X3 idle measurement (feat/p0-x3-idle):** `idle-measure` harness +
   CI step per PERFORMANCE §3/§4. First numbers (run 51615054273):
   settled RSS 12.0 MB (budget NOT met — see benches/results/), idle

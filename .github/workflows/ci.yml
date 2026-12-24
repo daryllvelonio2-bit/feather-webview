@@ -186,6 +186,14 @@ jobs:
             exit 1
           fi
           echo "dependency check clean"
+      - name: Unsafe check — only the JNI host seam may use unsafe (ADR-007)
+        run: |
+          set -e
+          if grep -RInE 'unsafe\s*(\{|fn|impl|trait)' engine --include='*.rs'; then
+            echo "::error::engine/** forbids unsafe (STANDARDS-CODE); the sanctioned seam is mobile/feather-android (ADR-007)"
+            exit 1
+          fi
+          echo "unsafe scan clean (engine crates unsafe-free)"
 
   tests:
     name: tests
@@ -372,9 +380,58 @@ jobs:
           echo "emulator screenshot/touch/IME fixtures land with M1 (W-1834+)."
           cargo build -p feather-webview --target aarch64-linux-android --lib
           echo "android target build clean"
+      - name: Setup JDK 17 (Kotlin 2.1.20 cannot parse newer runtimes)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Setup Android SDK (cmdline-tools + platform + build-tools)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "cmdline-tools;latest platform-tools platforms;android-36 build-tools;36.0.0"
+      - name: Install NDK + cargo-ndk
+        run: |
+          set -e
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          yes | sdkmanager --sdk_root="$sdk_root" "ndk;27.2.12479018" >/dev/null
+          echo "NDK installed at $sdk_root/ndk/27.2.12479018"
+          cargo install cargo-ndk --locked
+      - name: Build native engine library (arm64-v8a cdylib)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          set -e
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          cargo ndk -t arm64-v8a -o mobile/android/app/src/main/jniLibs build -p feather-android --release
+          ls -lh mobile/android/app/src/main/jniLibs/arm64-v8a/
+          file mobile/android/app/src/main/jniLibs/arm64-v8a/libfeather_android.so
+      - name: Gradle wrapper (8.11.1)
+        working-directory: mobile/android
+        run: |
+          set -e
+          gradle --version || true
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            gradle wrapper --gradle-version 8.11.1 --distribution-type bin
+          fi
+          ls -lh gradle/wrapper/ || true
+      - name: Assemble debug APK (host app + native lib)
+        working-directory: mobile/android
+        run: |
+          set -e
+          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee assemble.log; test_status=${PIPESTATUS[0]}
+          if [ "$test_status" -ne 0 ]; then
+            echo "--- assemble.log tail ---"; tail -60 assemble.log; exit "$test_status"
+          fi
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -n1)
+          echo "APK: $APK"
+          ls -lh "$APK"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$APK" | head -5
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" list "$APK" | grep -E 'libfeather_android|MainActivity|classes' | head -10
       - name: Upload android artifact
         uses: actions/upload-artifact@v4
         with:
           name: feather-android-lib-${{ github.sha }}
-          path: target/aarch64-linux-android/debug/libfeather_webview.rlib
+          path: |
+            target/aarch64-linux-android/debug/libfeather_webview.rlib
+            mobile/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: warn

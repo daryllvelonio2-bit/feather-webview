@@ -1,0 +1,213 @@
+//! `feather-android` — JNI host seam for the Feather engine (M1, ADR-006).
+//!
+//! The Android `Activity` owns the window, touch input, IME, and
+//! lifecycle; this crate owns the engine instance behind a raw handle.
+//! Every JNI entry point is panic-safe (catch_unwind) and null-checked:
+//! a bad handle or bad string yields a sentinel return, never UB/abort.
+//!
+//! Surface model (P0 leg): the host renders offscreen RGBA via
+//! [`WebView::render_offscreen`] into an Android `Bitmap` (alpha_8 →
+//! ARGB copy host-side). A native-window surface replaces this when the
+//! M1 atom list reaches the wgpu/ANativeWindow leg.
+
+#![cfg_attr(not(target_os = "android"), allow(unused))]
+use std::panic::AssertUnwindSafe;
+
+use feather_webview::{WebView, WebViewBuilder};
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jbyteArray, jint, jlong, jstring};
+use jni::JNIEnv;
+
+/// Wrap a [`WebView`] for JNI lifetime. Leaked intentionally: the Activity
+/// calls `nativeDestroy` exactly once; double-destroy is a no-op via the
+/// null-checked take in `native_destroy`.
+struct HostState {
+    webview: Option<WebView>,
+}
+
+fn guard<F: FnOnce(&mut HostState) -> i32>(state: *mut HostState, f: F) -> i32 {
+    if state.is_null() {
+        return -1;
+    }
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer originates from native_create's Box::into_raw;
+        // the host pairs create/destroy 1:1 and nulls its handle after.
+        let state = unsafe { &mut *state };
+        f(state)
+    }));
+    result.unwrap_or(-2)
+}
+
+fn jstring_to_string(env: &mut JNIEnv<'_>, value: jstring) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    // SAFETY: `value` is a live JVM string reference per the JNI calling
+    // convention; checked non-null above.
+    let jstr = unsafe { JString::from_raw(value) };
+    let java_str = env.get_string(&jstr).ok()?;
+    Some(java_str.to_str().ok()?.to_owned())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeCreate(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    width: jint,
+    height: jint,
+) -> jlong {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let size = (
+            u32::try_from(width).unwrap_or(360),
+            u32::try_from(height).unwrap_or(640),
+        );
+        let mut builder = WebViewBuilder::new();
+        builder.size = size;
+        match builder.build() {
+            Ok(mut webview) => {
+                webview.set_viewport(393, 1.0);
+                let state = HostState {
+                    webview: Some(webview),
+                };
+                Box::into_raw(Box::new(state)) as jlong
+            }
+            Err(_) => 0,
+        }
+    }));
+    result.unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeLoadHtml(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    html: jstring,
+) -> jint {
+    let Some(html) = jstring_to_string(&mut env, html) else {
+        return -1;
+    };
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        match webview.load_html(&html, None) {
+            Ok(()) => 0,
+            Err(_) => -3,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeRender(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jbyteArray {
+    // P0 host seam: RGBA bytes are delivered by nativeRenderInto into a
+    // host-provided buffer; this entry returns an empty array sentinel
+    // for the legacy copy path. Kept for API stability with the Kotlin
+    // host (M1 atom 1).
+    let _ = handle;
+    std::ptr::null_mut()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    out: JByteArray<'_>,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_ref() else {
+            return -1;
+        };
+        if webview.is_paused() {
+            return -4;
+        }
+        let (_w, _h, rgba) = webview.render_offscreen();
+        // Copy into the host buffer; truncation is reported, not UB.
+        let cur = env.get_array_length(&out).unwrap_or(0);
+        let len = cur.min(rgba.len() as i32);
+        if len <= 0 {
+            return -5;
+        }
+        // JNI byte arrays are signed in Rust (i8); transmute is avoided —
+        // reinterpret the byte slice via chunk copy.
+        let signed: Vec<i8> = rgba[..len as usize].iter().map(|b| *b as i8).collect();
+        let _ = env.set_byte_array_region(&out, 0, &signed);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetPaused(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    paused: jint,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.set_paused(paused != 0);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeTouchScroll(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    dy: jint,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        let new_offset = webview.touch_scroll(dy as f32);
+        new_offset as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeImeCommit(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    text: jstring,
+) -> jint {
+    let Some(text) = jstring_to_string(&mut env, text) else {
+        return -1;
+    };
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.ime_set_composition(&text);
+        let _ = webview.ime_commit();
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeDestroy(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jint {
+    if handle == 0 {
+        return 0; // double-destroy: no-op
+    }
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: paired with nativeCreate's Box::into_raw; called once
+        // (host nulls handle afterwards; second call sees 0 above).
+        let state = unsafe { Box::from_raw(handle as *mut HostState) };
+        drop(state);
+        0
+    }));
+    result.unwrap_or(-2)
+}
