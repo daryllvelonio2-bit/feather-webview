@@ -69,7 +69,7 @@ pub fn wrap_text(text: &str, font_size_px: f32, bold: bool, max_width: f32) -> V
     let mut lines: Vec<Line> = Vec::new();
     let mut current = String::new();
     let mut current_w = 0.0f32;
-    let mut push_line = |lines: &mut Vec<Line>, text: &mut String, w: &mut f32| {
+    let push_line = |lines: &mut Vec<Line>, text: &mut String, w: &mut f32| {
         lines.push(Line {
             text: std::mem::take(text),
             width: *w,

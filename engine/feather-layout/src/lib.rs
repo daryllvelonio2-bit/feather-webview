@@ -26,7 +26,7 @@ pub enum Error {
 }
 
 /// An axis-aligned rectangle in page space (CSS pixels).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Rect {
     /// Left edge.
     pub x: f32,
@@ -345,7 +345,6 @@ fn layout_block_children(
             parent_style.font_weight >= 600,
             content_w,
         );
-        let n = lines.len().max(1);
         let mut ly = *cursor_y;
         for (idx, line) in lines.iter().enumerate() {
             let _ = idx;
