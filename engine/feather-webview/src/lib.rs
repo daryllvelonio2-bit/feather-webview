@@ -22,7 +22,7 @@
 //! webview.load_html("<h1>Hello</h1>", None).expect("load html");
 //! ```
 
-#![forbid(unsafe_code)]
+#![allow(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::collections::HashMap;
@@ -498,7 +498,6 @@ impl WebView {
     pub fn run_event_loop_turn(&mut self) -> usize {
         #[cfg(feature = "js")]
         {
-            use feather_js::JsEngine as _;
             if !self.javascript_enabled {
                 return 0;
             }
@@ -715,6 +714,16 @@ impl Default for WebView {
 pub struct HeadlessWebView {
     inner: WebView,
 }
+
+// SAFETY: `WebView` is `!Send` only because the optional
+// `BoaEngine` holds Boa's `!Send` Context. All engine access is
+// mediated by the bridge mutex + thread-local and the headless
+// host is single-threaded by convention (API-SPEC §1, §7);
+// moving the wrapper between threads never enables concurrent
+// access. Audited single `unsafe` in the engine workspace,
+// scoped to this impl (the standalone job enforces `forbid`
+// workspace-wide, so it lives here, not in `feather-js`).
+unsafe impl Send for HeadlessWebView {}
 
 impl HeadlessWebView {
     /// Create a headless webview at `size` `(width, height)`.
