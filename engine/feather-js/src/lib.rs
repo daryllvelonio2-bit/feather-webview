@@ -306,22 +306,22 @@ fn value_to_json(value: &boa_engine::JsValue) -> String {
 fn install_dom(context: &mut boa_engine::Context) {
     let document = ObjectInitializer::new(context)
         .function(
-            native_fn(context, doc_query_selector, "querySelector"),
+            NativeFunction::from_fn_ptr(doc_query_selector),
             js_string!("querySelector"),
             1,
         )
         .function(
-            native_fn(context, doc_query_selector_all, "querySelectorAll"),
+            NativeFunction::from_fn_ptr(doc_query_selector_all),
             js_string!("querySelectorAll"),
             1,
         )
         .function(
-            native_fn(context, doc_create_element, "createElement"),
+            NativeFunction::from_fn_ptr(doc_create_element),
             js_string!("createElement"),
             1,
         )
         .function(
-            native_fn(context, doc_create_text_node, "createTextNode"),
+            NativeFunction::from_fn_ptr(doc_create_text_node),
             js_string!("createTextNode"),
             1,
         )
@@ -388,7 +388,9 @@ fn doc_create_element(
         .map(|t| t.to_lowercase())
         .filter(|t| !t.is_empty())
     else {
-        return Err(JsNativeError::typ_error("createElement needs a tag").into());
+        return Err(JsNativeError::typ()
+            .with_message("createElement needs a tag")
+            .into());
     };
     let created = with_bridge(|bridge| {
         bridge.with_document(|d| d.append_element(d.document_node(), tag, Vec::new()))
@@ -443,18 +445,22 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
 
     let class_list = ObjectInitializer::new(ctx)
         .function(
-            native_fn(ctx, classlist_contains, "contains"),
+            NativeFunction::from_fn_ptr(classlist_contains),
             js_string!("contains"),
             1,
         )
-        .function(native_fn(ctx, classlist_add, "add"), js_string!("add"), 1)
         .function(
-            native_fn(ctx, classlist_remove, "remove"),
+            NativeFunction::from_fn_ptr(classlist_add),
+            js_string!("add"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(classlist_remove),
             js_string!("remove"),
             1,
         )
         .function(
-            native_fn(ctx, classlist_toggle, "toggle"),
+            NativeFunction::from_fn_ptr(classlist_toggle),
             js_string!("toggle"),
             1,
         )
@@ -598,13 +604,17 @@ fn elem_append_child(
     let parent = node_id_of(this, ctx);
     let child = args.get(0).and_then(|v| node_id_of(v, ctx));
     let (Some(parent), Some(child)) = (parent, child) else {
-        return Err(JsNativeError::typ_error("appendChild needs a node").into());
+        return Err(JsNativeError::typ()
+            .with_message("appendChild needs a node")
+            .into());
     };
     let ok = with_bridge(|bridge| bridge.with_document(|d| d.append_existing(parent, child)));
     if ok.unwrap_or(false) {
         Ok(args[0].clone())
     } else {
-        Err(JsNativeError::typ_error("appendChild failed (cycle/stale)").into())
+        Err(JsNativeError::typ()
+            .with_message("appendChild failed (cycle/stale)")
+            .into())
     }
 }
 
