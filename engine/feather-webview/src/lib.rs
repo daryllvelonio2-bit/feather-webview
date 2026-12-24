@@ -221,6 +221,9 @@ pub struct WebView {
     current_url: Option<String>,
     next_load_id: u64,
     closed: bool,
+    /// Parsed document from the last [`WebView::load_html`] (A1/A2).
+    /// Replaced on every load; kept for title + future paint (A8).
+    document: feather_dom::Document,
 }
 
 impl WebView {
@@ -235,6 +238,7 @@ impl WebView {
             current_url: None,
             next_load_id: 1,
             closed: false,
+            document: feather_dom::Document::new(),
         }
     }
 
@@ -279,17 +283,31 @@ impl WebView {
 
     /// Load an HTML string, optionally resolved against `base_url` (P0).
     ///
+    /// Parses with `feather_html` into the arena DOM (A1/A2); the first
+    /// `<title>` text becomes [`WebView::title`] and fires
+    /// [`WebViewEvent::TitleChanged`].
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Closed`] after the webview is closed.
+    /// Returns [`Error::Closed`] after the webview is closed and
+    /// [`Error::Parse`] if the parser reports a fatal encoding error.
     pub fn load_html(&mut self, html: &str, base_url: Option<&str>) -> Result<(), Error> {
         self.ensure_open()?;
         let url = base_url.unwrap_or("about:blank").to_owned();
         self.current_url = Some(url.clone());
-        // Foundation stub: title extraction lands with A1/A2. Emit the
-        // navigation pair so hosts/tests see a well-formed load.
         self.emit(WebViewEvent::StartedLoading { url: url.clone() });
-        let _ = html;
+        let mut doc = feather_dom::Document::new();
+        feather_html::Parser
+            .parse(html, &mut doc)
+            .map_err(|e| Error::Parse(e.to_string()))?;
+        let found_title = doc.title();
+        self.document = doc;
+        if let Some(title) = &found_title {
+            if self.title.as_deref() != Some(title.as_str()) {
+                self.emit(WebViewEvent::TitleChanged(title.clone()));
+            }
+        }
+        self.title = found_title;
         self.emit(WebViewEvent::FinishedLoading { url });
         Ok(())
     }
@@ -357,6 +375,11 @@ impl WebView {
     /// Navigate forward (reload-only history in v1.0, FR-C4).
     pub fn go_forward(&mut self) {
         self.reload();
+    }
+
+    /// The parsed document from the last load (A1/A2).
+    pub fn document(&self) -> &feather_dom::Document {
+        &self.document
     }
 
     /// Current document title, if loaded.
@@ -459,6 +482,15 @@ mod tests {
         assert!(webview.title().is_none());
         assert!(!webview.can_go_back());
         assert!(matches!(webview.load_url(""), Err(Error::InvalidUrl(_))));
+    }
+
+    #[test]
+    fn load_html_sets_title_from_title_element() {
+        let mut webview = WebView::new().expect("build");
+        webview
+            .load_html("<title>Hi</title><p>x</p>", None)
+            .expect("load");
+        assert_eq!(webview.title(), Some("Hi"));
     }
 
     #[test]

@@ -6,6 +6,16 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **A1 HTML parser + A2 arena DOM (IN_PROGRESS, feat/a1-html-parser-a2-dom):**
+  `feather-dom` — `Document` arena (`Vec<Node>`, `NodeId=u32`), `NodeData`
+  (Document/Element/Text/Comment/Doctype), attrs, `textContent`, mutation
+  versioning, capture/target/bubble event dispatch, test `dump()`.
+  `feather-html` — WHATWG tokenizer (data/tag/attr states, char refs
+  named/decimal/hex, comments, doctype, rawtext/RCDATA) + tree builder
+  (initial→before-html→before-head→in-head→after-head→in-body modes,
+  implicit html/head/body, void elements, never panics on hostile input).
+  `feather-webview::load_html` now parses, stores the document, sets
+  `title()` from the first `<title>`, and emits `TitleChanged`.
 - **Foundation scaffolding (W-0007–W-0036, H1 IN_PROGRESS):** Cargo
   workspace (`engine/feather-{html,dom,css,layout,text,paint,js,net,webview}`
   + `browser/feather-browser` public-API-only + `examples/{minimal-webview,

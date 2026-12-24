@@ -12,8 +12,8 @@ fn public_api_loads_html_and_reports_title_none_until_a2() {
     webview
         .load_html("<title>Hi</title><p>x</p>", None)
         .expect("load");
-    // Foundation stub: title extraction lands with A1/A2.
-    assert!(webview.title().is_none() || webview.title() == Some("Hi"));
+    // A1/A2: first <title> text wins; entities decoded (RCDATA).
+    assert_eq!(webview.title(), Some("Hi"));
 }
 
 #[test]
