@@ -269,19 +269,49 @@ impl WebView {
         }
     }
 
-    /// Start loading `url` (P2 networking; stub validates/records).
+    /// Start loading `url`.
+    ///
+    /// P0 legs (C4, FR-C5): `about:blank`, `data:text/html,…`, and
+    /// `file://…` (or a bare filesystem path) load synchronously into
+    /// the document; relative subresources resolve against the file
+    /// base. `http(s)://` full networking is P2 (C1/C2) — the URL is
+    /// recorded and `StartedLoading` fires, content arrives later.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidUrl`] for an empty URL and [`Error::Closed`]
+    /// Returns [`Error::InvalidUrl`] for an empty/unsupported URL,
+    /// [`Error::Io`] when a file cannot be read, and [`Error::Closed`]
     /// after the webview is closed.
     pub fn load_url(&mut self, url: &str) -> Result<LoadHandle, Error> {
         self.ensure_open()?;
-        if url.trim().is_empty() {
+        let url = url.trim();
+        if url.is_empty() {
             return Err(Error::InvalidUrl(url.to_owned()));
         }
         let handle = LoadHandle(self.next_load_id);
         self.next_load_id += 1;
+        let lower = url.to_ascii_lowercase();
+        if lower == "about:blank" {
+            self.load_html("", Some("about:blank"))?;
+            return Ok(handle);
+        }
+        if url.len() >= 5 && url[..5].eq_ignore_ascii_case("data:") {
+            let html =
+                decode_data_text(&url[5..]).ok_or_else(|| Error::InvalidUrl(url.to_owned()))?;
+            let owned = url.to_owned();
+            self.load_html(&html, Some(&owned))?;
+            return Ok(handle);
+        }
+        if lower.starts_with("file://") || !lower.contains("://") && !lower.starts_with("about:") {
+            let path = file_url_to_path(url)?;
+            let html = std::fs::read_to_string(&path).map_err(Error::Io)?;
+            let base = format!("file://{}", path.display());
+            self.load_html(&html, Some(&base))?;
+            return Ok(handle);
+        }
+        if lower.starts_with("about:") {
+            return Err(Error::InvalidUrl(url.to_owned()));
+        }
         self.current_url = Some(url.to_owned());
         self.emit(WebViewEvent::StartedLoading {
             url: url.to_owned(),
@@ -323,7 +353,7 @@ impl WebView {
         collect_css(&doc, doc.document_node(), &mut css_text);
         let stylesheet = feather_css::parse_stylesheet(&css_text, self.size.0);
         self.styles = feather_css::compute_styles(&doc, &stylesheet, self.size.0);
-        self.images = collect_images(&doc, &mut self.styles);
+        self.images = collect_images(&doc, &mut self.styles, &url);
         let found_title = doc.title();
         self.document = doc;
         if let Some(title) = &found_title {
@@ -554,16 +584,19 @@ fn decode_data_uri(src: &str) -> Option<Vec<u8>> {
 fn collect_images(
     doc: &feather_dom::Document,
     styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+    base_url: &str,
 ) -> HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> {
     fn walk(
         doc: &feather_dom::Document,
         id: feather_dom::NodeId,
         styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+        base_url: &str,
         out: &mut HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
     ) {
         if doc.tag_name(id) == "img" {
             let src = doc.get_attr(id, "src").unwrap_or("");
-            if let Some(bytes) = decode_data_uri(src) {
+            let bytes = decode_data_uri(src).or_else(|| resolve_file_resource(src, base_url));
+            if let Some(bytes) = bytes {
                 if let Ok(data) = feather_paint::decode_image(&bytes) {
                     let iw = data.width as f32;
                     let ih = data.height as f32;
@@ -601,12 +634,84 @@ fn collect_images(
             }
         }
         for &child in doc.children_of(id) {
-            walk(doc, child, styles, out);
+            walk(doc, child, styles, base_url, out);
         }
     }
     let mut out = HashMap::new();
-    walk(doc, doc.document_node(), styles, &mut out);
+    walk(doc, doc.document_node(), styles, base_url, &mut out);
     out
+}
+
+/// Percent-decode a `data:` text payload (rest after `data:`, lowercased
+/// copy not usable — this takes the original). Accepts
+/// `text/html;base64,…` and `text/html,…` (percent-encoded).
+fn decode_data_text(rest: &str) -> Option<String> {
+    let (header, payload) = rest.split_once(',')?;
+    let h = header.to_ascii_lowercase();
+    if h.starts_with("text/html") && h.ends_with(";base64") {
+        let bytes = decode_base64(payload)?;
+        return String::from_utf8(bytes).ok();
+    }
+    if h.starts_with("text/html") || h.is_empty() {
+        return Some(percent_decode(payload));
+    }
+    None
+}
+
+fn percent_decode(payload: &str) -> String {
+    let bytes = payload.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `file://` URL (or bare path) → filesystem path. Absolute and
+/// relative (vs. process cwd) forms accepted; fragments stripped.
+fn file_url_to_path(url: &str) -> Result<PathBuf, Error> {
+    let mut path = url.trim();
+    if path.len() >= 7 && path[..7].eq_ignore_ascii_case("file://") {
+        path = &path[7..];
+        if let Some(stripped) = path.strip_prefix("localhost/") {
+            let owned = format!("/{stripped}");
+            return Ok(PathBuf::from(percent_decode(&owned)));
+        }
+    }
+    let no_frag = path.split('#').next().unwrap_or(path);
+    Ok(PathBuf::from(percent_decode(no_frag)))
+}
+
+/// Resolve a relative subresource against a `file://` base URL (FR-C5).
+fn resolve_file_resource(src: &str, base_url: &str) -> Option<Vec<u8>> {
+    let src = src.trim();
+    if src.is_empty() || src.starts_with("data:") {
+        return None;
+    }
+    const MAX: u64 = 64 * 1024 * 1024;
+    if src.to_ascii_lowercase().starts_with("file://") {
+        let p = file_url_to_path(src).ok()?;
+        return std::fs::read(p).ok().filter(|b| (b.len() as u64) <= MAX);
+    }
+    if src.contains("://") {
+        return None; // network subresources are P2
+    }
+    let base_path = file_url_to_path(base_url).ok()?;
+    let dir = base_path.parent()?;
+    let candidate = dir.join(percent_decode(src.split('#').next().unwrap_or(src)));
+    std::fs::read(candidate)
+        .ok()
+        .filter(|b| (b.len() as u64) <= MAX)
 }
 
 #[cfg(test)]
@@ -676,5 +781,42 @@ mod tests {
         let (w, h, rgba) = headless.load_and_render("<p>x</p>").expect("render");
         assert_eq!((w, h), (4, 3));
         assert_eq!(rgba.len(), 4 * 3 * 4);
+    }
+
+    #[test]
+    fn load_url_file_data_about_legs() {
+        let dir = std::env::temp_dir().join(format!("feather-c4-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let page = dir.join("page.html");
+        // 2x2 PNG fixture (red|blue rows) as sibling resource.
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4zwAE/xkgFAAb8gP91pbyKwAAAABJRU5ErkJggg==";
+        let png_bytes = decode_base64(png_b64).expect("png b64");
+        std::fs::write(dir.join("dot.png"), &png_bytes).expect("write png");
+        std::fs::write(&page, "<title>File</title><style>body{margin:0}</style><img src=\"dot.png\" width=\"20\" height=\"20\">").expect("write page");
+
+        let mut webview = WebView::new().expect("build");
+        webview
+            .load_url(&format!("file://{}", page.display()))
+            .expect("file load");
+        assert_eq!(webview.title(), Some("File"));
+        let (vw, _vh, rgba) = webview.render_offscreen();
+        let at = |x: usize, y: usize| rgba[(y * vw as usize + x) * 4] as i32;
+        // Sibling PNG resolved against the file base and painted.
+        assert!(at(2, 10) > 200, "red half expected");
+
+        webview
+            .load_url("data:text/html,<title>Data</title><p>x</p>")
+            .expect("data load");
+        assert_eq!(webview.title(), Some("Data"));
+        webview.load_url("about:blank").expect("about load");
+        assert!(matches!(
+            webview.load_url("about:config"),
+            Err(Error::InvalidUrl(_))
+        ));
+        assert!(matches!(
+            webview.load_url("file:///no-such-feather-page.html"),
+            Err(Error::Io(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
