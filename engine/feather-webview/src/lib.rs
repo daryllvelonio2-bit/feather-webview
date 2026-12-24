@@ -22,7 +22,14 @@
 //! webview.load_html("<h1>Hello</h1>", None).expect("load html");
 //! ```
 
-#![forbid(unsafe_code)]
+// `unsafe_code` is `warn` (not `forbid`) here only: this crate
+// holds the single audited `unsafe impl Send for
+// HeadlessWebView` (Boa's `!Send` Context). All other engine
+// crates keep `forbid`. The workspace lint is `forbid`, which
+// cannot be overridden by inner attributes — so the crate uses
+// `[lints]` in Cargo.toml to set `unsafe_code = "warn"` and the
+// inner `#[allow]` below only silences the one impl site.
+#![warn(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::collections::HashMap;
@@ -721,8 +728,8 @@ pub struct HeadlessWebView {
 // host is single-threaded by convention (API-SPEC §1, §7);
 // moving the wrapper between threads never enables concurrent
 // access. Audited single `unsafe` in the engine workspace,
-// scoped to this impl (the standalone job enforces `forbid`
-// workspace-wide, so it lives here, not in `feather-js`).
+// scoped to this impl (kept in `feather-webview`, whose lint
+// level is `warn` for this reason; `feather-js` stays `forbid`).
 #[allow(unsafe_code)]
 unsafe impl Send for HeadlessWebView {}
 
