@@ -145,8 +145,10 @@ jobs:
           rm -rf /tmp/engine-copy && cp -r engine /tmp/engine-copy
           cp /tmp/engine-standalone/Cargo.toml /tmp/engine-copy/Cargo.toml
           echo "intra-engine deps must carry path+version (publishable):"
-          grep -RHn 'feather-' /tmp/engine-copy/feather-*/Cargo.toml | grep -v '^Binary'
-          if grep -RH 'feather-' /tmp/engine-copy/feather-*/Cargo.toml | grep -v 'version'; then
+          grep -RHnE '^feather-[a-z-]+ = ' /tmp/engine-copy/feather-*/Cargo.toml
+          # Only dependency-table lines count (the `name =` package line
+          # and `dep:feather-*` feature refs are not dependencies).
+          if grep -RHnE '^feather-[a-z-]+ = ' /tmp/engine-copy/feather-*/Cargo.toml | grep -v 'version'; then
             echo "::error::intra-engine dep without version — cargo publish will fail (PACKAGING §2)"
             exit 1
           fi
@@ -286,9 +288,13 @@ jobs:
       # cargo-audit from crates.io and its deps now need a newer rustc than
       # our MSRV (1.88). The audited code still builds at MSRV 1.88 in the
       # other jobs; the lockfile is what gets audited here.
+      # rust-toolchain.toml pins 1.88 inside the repo and would override
+      # the default toolchain, so override it after install.
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
+      - name: Override repo toolchain pin (audit tools need latest)
+        run: rustup override set stable
       - name: Cargo audit (rustsec pre-built action — no local compile)
         uses: rustsec/audit-check@v2
         with:
