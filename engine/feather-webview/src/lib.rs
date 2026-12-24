@@ -22,14 +22,7 @@
 //! webview.load_html("<h1>Hello</h1>", None).expect("load html");
 //! ```
 
-// `unsafe_code` is `warn` (not `forbid`) here only: this crate
-// holds the single audited `unsafe impl Send for
-// HeadlessWebView` (Boa's `!Send` Context). All other engine
-// crates keep `forbid`. The workspace lint is `forbid`, which
-// cannot be overridden by inner attributes — so the crate uses
-// `[lints]` in Cargo.toml to set `unsafe_code = "warn"` and the
-// inner `#[allow]` below only silences the one impl site.
-#![warn(unsafe_code)]
+#![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::collections::HashMap;
@@ -251,8 +244,10 @@ pub struct WebView {
     ime_text: String,
     /// JS engine (B1/P1): created lazily on first script execution so
     /// the static/no-JS path never pays Boa init (X3 static budget).
+    /// `Arc<Mutex<…>>` keeps `HeadlessWebView: Send` without `unsafe`
+    /// (Boa's `Context` is `!Send`; see `feather-js`).
     #[cfg(feature = "js")]
-    js_engine: Option<feather_js::BoaEngine>,
+    js_engine: Option<Arc<Mutex<feather_js::BoaEngine>>>,
     /// Script bodies collected from the page during load (B1):
     /// classic `<script>` blocks in document order; executed on
     /// load when JS is enabled, deferred otherwise (FR-B5).
@@ -428,9 +423,10 @@ impl WebView {
                 // Bridge the freshly parsed document so scripts see
                 // the page (mutation reflects in layout/paint, FR-B2).
                 let bridge_doc = doc.clone_without_listeners();
-                let engine = self
+                let engine_arc = self
                     .js_engine
-                    .get_or_insert_with(feather_js::BoaEngine::new);
+                    .get_or_insert_with(|| Arc::new(Mutex::new(feather_js::BoaEngine::new())));
+                let mut engine = engine_arc.lock().unwrap_or_else(|e| e.into_inner());
                 engine
                     .bridge()
                     .lock()
@@ -483,9 +479,10 @@ impl WebView {
         #[cfg(feature = "js")]
         {
             use feather_js::JsEngine as _;
-            let engine = self
+            let engine_arc = self
                 .js_engine
-                .get_or_insert_with(feather_js::BoaEngine::new);
+                .get_or_insert_with(|| Arc::new(Mutex::new(feather_js::BoaEngine::new())));
+            let mut engine = engine_arc.lock().unwrap_or_else(|e| e.into_inner());
             match engine.eval(script) {
                 Ok(json) => {
                     let value: JsValue = serde_json::from_str(&json).unwrap_or(JsValue::Null);
@@ -508,9 +505,10 @@ impl WebView {
             if !self.javascript_enabled {
                 return 0;
             }
-            let engine = self
+            let engine_arc = self
                 .js_engine
-                .get_or_insert_with(feather_js::BoaEngine::new);
+                .get_or_insert_with(|| Arc::new(Mutex::new(feather_js::BoaEngine::new())));
+            let mut engine = engine_arc.lock().unwrap_or_else(|e| e.into_inner());
             engine.run_event_loop_turn()
         }
         #[cfg(not(feature = "js"))]
@@ -721,17 +719,6 @@ impl Default for WebView {
 pub struct HeadlessWebView {
     inner: WebView,
 }
-
-// SAFETY: `WebView` is `!Send` only because the optional
-// `BoaEngine` holds Boa's `!Send` Context. All engine access is
-// mediated by the bridge mutex + thread-local and the headless
-// host is single-threaded by convention (API-SPEC §1, §7);
-// moving the wrapper between threads never enables concurrent
-// access. Audited single `unsafe` in the engine workspace,
-// scoped to this impl (kept in `feather-webview`, whose lint
-// level is `warn` for this reason; `feather-js` stays `forbid`).
-#[allow(unsafe_code)]
-unsafe impl Send for HeadlessWebView {}
 
 impl HeadlessWebView {
     /// Create a headless webview at `size` `(width, height)`.

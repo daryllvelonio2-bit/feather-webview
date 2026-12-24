@@ -34,14 +34,5 @@ offscreen = []
 # Optional GPU surface (P5 evaluation only, Z7 deferred; never default).
 wgpu-surface = []
 
-[lints.rust]
-# Downgraded from `forbid` for this crate only: it holds the single
-# audited `unsafe impl Send for HeadlessWebView` (Boa's `!Send`
-# Context). All other engine crates keep `forbid`. (Workspace
-# lints cannot be overridden key-by-key, so they are restated.)
-unsafe_code = "warn"
-
-[lints.clippy]
-unwrap_used = "warn"
-expect_used = "warn"
-panic = "warn"
+[lints]
+workspace = true

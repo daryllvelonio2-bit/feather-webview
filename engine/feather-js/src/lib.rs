@@ -179,21 +179,39 @@ impl DomBridge {
 /// classList/style/appendChild/addEventListener`, `setTimeout`,
 /// `setInterval` (one-shot leg), and Promise microtasks (Boa jobs).
 pub struct BoaEngine {
-    context: boa_engine::Context,
+    /// `None` when context construction failed (no Intl provider):
+    /// the engine is inert and evals return `Error::Disabled`.
+    context: Option<boa_engine::Context>,
     bridge: Arc<Mutex<DomBridge>>,
     eval_deadline: Option<Instant>,
 }
 
 impl BoaEngine {
     /// Create an engine with DOM bindings installed.
+    ///
+    /// Context construction goes through `Context::builder()`
+    /// (not `Context::default()`, which panics when the `intl`
+    /// feature has no bundled provider — see the standalone
+    /// workspace). On failure the engine is inert: every eval
+    /// returns [`Error::Disabled`] instead of panicking (FR-B1:
+    /// page errors never crash the host).
     pub fn new() -> Self {
         let bridge = Arc::new(Mutex::new(DomBridge::new()));
-        let mut context = boa_engine::Context::default();
-        install_dom(&mut context);
-        Self {
-            context,
-            bridge,
-            eval_deadline: None,
+        let context = boa_engine::Context::builder().build().ok();
+        if let Some(context) = context {
+            let mut context = context;
+            install_dom(&mut context);
+            Self {
+                context: Some(context),
+                bridge,
+                eval_deadline: None,
+            }
+        } else {
+            Self {
+                context: None,
+                bridge,
+                eval_deadline: None,
+            }
         }
     }
 
@@ -230,11 +248,14 @@ impl BoaEngine {
         // watchdog reaper in the event loop; in-context fuel lands
         // with the P1.1 hardening leg). Native fn-pointers recover
         // the bridge from the thread-local installed here.
+        let Some(context) = self.context.as_mut() else {
+            return Err(Error::Disabled);
+        };
         self.eval_deadline = Some(Instant::now() + DEFAULT_EVAL_BUDGET);
         ACTIVE_BRIDGE.with(|cell| {
             *cell.borrow_mut() = Some(Arc::clone(&self.bridge));
         });
-        let result = self.context.eval(boa_engine::Source::from_bytes(script));
+        let result = context.eval(boa_engine::Source::from_bytes(script));
         ACTIVE_BRIDGE.with(|cell| {
             *cell.borrow_mut() = None;
         });
