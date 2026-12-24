@@ -22,7 +22,7 @@
 //! webview.load_html("<h1>Hello</h1>", None).expect("load html");
 //! ```
 
-#![allow(unsafe_code)]
+#![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::collections::HashMap;
@@ -723,6 +723,7 @@ pub struct HeadlessWebView {
 // access. Audited single `unsafe` in the engine workspace,
 // scoped to this impl (the standalone job enforces `forbid`
 // workspace-wide, so it lives here, not in `feather-js`).
+#[allow(unsafe_code)]
 unsafe impl Send for HeadlessWebView {}
 
 impl HeadlessWebView {
