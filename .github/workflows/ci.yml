@@ -427,6 +427,26 @@ jobs:
           ls -lh "$APK"
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$APK" | head -5
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" list "$APK" | grep -E 'libfeather_android|MainActivity|classes' | head -10
+      - name: Emulator install + launch smoke (M1 proof leg)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: arm64-v8a
+          profile: phone
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            set -e
+            APK=$(find mobile/android/app/build/outputs/apk/debug -name '*.apk' | head -n1)
+            echo "Installing $APK"
+            adb install -r "$APK"
+            adb shell am start -W -n org.feather.host/.MainActivity
+            sleep 6
+            adb shell pidof org.feather.host && echo "HOST_PROCESS_ALIVE"
+            adb shell screencap -p /sdcard/feather-smoke.png
+            adb pull /sdcard/feather-smoke.png feather-smoke.png
+            ls -lh feather-smoke.png
+            adb shell dumpsys activity activities | grep -m1 -i 'mResumedActivity\|topResumedActivity' || true
       - name: Upload android artifact
         uses: actions/upload-artifact@v4
         with:
@@ -434,4 +454,5 @@ jobs:
           path: |
             target/aarch64-linux-android/debug/libfeather_webview.rlib
             mobile/android/app/build/outputs/apk/debug/*.apk
+            feather-smoke.png
           if-no-files-found: warn
