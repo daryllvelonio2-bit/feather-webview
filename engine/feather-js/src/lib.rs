@@ -896,17 +896,13 @@ mod tests {
     }
 
     #[test]
-    fn json_and_intl_basics() {
+    fn json_basics() {
         let mut engine = BoaEngine::new();
         assert_eq!(
             engine.eval("JSON.stringify({a:1})").expect("eval"),
             "\"{\\\"a\\\":1}\""
         );
-        assert_eq!(
-            engine
-                .eval("new Intl.NumberFormat('en-US').format(1234.5)")
-                .expect("eval"),
-            "\"1,234.5\""
-        );
+        // NOTE: Intl is off by default (ICU provider cost vs
+        // PERFORMANCE §1 + Android link); see feather-js Cargo.toml.
     }
 }
