@@ -784,7 +784,9 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
             }
             Piece::Comb(c) => match norm.last() {
                 Some(Piece::Comb(Combinator::Descendant)) => {
-                    *norm.last_mut().expect("descendant comb") = Piece::Comb(c);
+                    if let Some(last) = norm.last_mut() {
+                        *last = Piece::Comb(c);
+                    }
                 }
                 Some(Piece::Compound(_)) => norm.push(Piece::Comb(c)),
                 _ => return None,
@@ -1333,8 +1335,10 @@ pub fn compute_styles(
         std::collections::HashMap::new();
     for &id in &elements {
         let tag = doc.tag_name(id).to_string();
-        let mut style = ComputedStyle::default();
-        style.display = ua_display(&tag);
+        let mut style = ComputedStyle {
+            display: ua_display(&tag),
+            ..ComputedStyle::default()
+        };
 
         // Inheritance base (parent computed, if any).
         let parent_style = doc.parent_of(id).and_then(|p| computed.get(&p)).cloned();
