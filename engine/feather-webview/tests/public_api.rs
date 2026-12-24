@@ -41,7 +41,13 @@ fn events_observe_navigation() {
     }
     .build()
     .expect("build");
-    webview.load_url("https://example.org/").expect("load url");
+    // http(s) load_url fetches for real now (P2 net leg) — the
+    // record-only StartedLoading leg is gone, so a network load
+    // either succeeds-and-finishes or fails as Net; never assert
+    // on external reachability here (no external network in
+    // tests). The FinishedLoading observation below is the
+    // deterministic load_html leg.
+    let _ = webview.load_url("https://example.org/");
     webview
         .load_html("<p>x</p>", Some("https://example.org/a"))
         .expect("load html");

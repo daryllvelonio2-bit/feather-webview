@@ -101,8 +101,8 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| C1 | HTTP/1.1 client, redirects, cookies | M/P2 | FR-C2, FR-C3 | integration vs local test server | NOT_STARTED | — | feather-net loader state machine |
-| C2 | HTTPS/TLS (rustls), cert errors UX | M/P2 | FR-C1 | integration (local TLS server, bad-cert fixture) | NOT_STARTED | — | invalid cert ⇒ block page (SECURITY) |
+| C1 | HTTP/1.1 client, redirects, cookies | M/P2 | FR-C2, FR-C3 | integration vs local test server | IN_PROGRESS | — | feather-net loader state machine; P2 leg on feat/p2-net (ureq manual redirects ≤20 + loop detect, RFC 6265 jar); PASS pending CI (E-013) |
+| C2 | HTTPS/TLS (rustls), cert errors UX | M/P2 | FR-C1 | integration (local TLS server, bad-cert fixture) | IN_PROGRESS | — | invalid cert ⇒ block page (SECURITY); P2 leg on feat/p2-net (ureq+rustls verify-always, CertError block); PASS pending CI (E-013) |
 | C3 | HTTP/2, caching (disk/memory), compression | S/P2/P4 | FR-C3 (partial) | integration + bench (cache) | NOT_STARTED | — | memory LRU MVP; HTTP/2 + disk cache P4 |
 | C4 | `file://`, `data:`, `about:` URLs | M/P0/P2 | FR-C5 | integration + corpus | PASS | E-009 | P0 file leg PASS: `load_url` handles `about:blank`, `data:text/html` (plain+base64), `file://`/bare paths synchronously; relative `<img src>` resolves vs file base (64 MB cap); http(s) networking remains P2 (C1/C2) |
 | C5 | Downloads manager | S/P3 | FR-D4 (+ SECURITY drive-by executable-warning leg) | shell E2E (`browser/tests/`, incl. executable-download warning fixture) | NOT_STARTED | — | shell feature; engine stream hooks only |
@@ -302,6 +302,12 @@ e (browser/ absent). A3 → PASS (squash-merge PR #3 to main follows).
 
 er-side APK artifact; emulator install + corpus goldens remain. M1 stays IN_PROGRESS (APK-build leg only).
 - Follow-up: emulator job (install APK, launch, screenshot assert), then M1 PASS + P0 gate pack W-1749.
+
+### E-013 — 2026-12-24 — C1/C2 — IN_PROGRESS (P2 networking leg; CI pending)
+- Commit: pending (branch feat/p2-net) · Runner: pending GitHub Actions CI on the PR
+- Command: GitHub Actions CI (fmt, clippy -D warnings, engine-standalone, boundary, tests, audit/deny, docs, size, android)
+- Result: implementation complete locally (fmt only, AGENTS.md §2.2 — no local compile evidence). feather-net: ureq 3 + rustls (aws-lc-rs/webpki-roots, ADR-008) HTTPS GET, manual redirects (301/302/303/307/308, ≤20, loop-detected), RFC 6265 cookie-jar subset, cert errors block as `Error::Cert` (FR-C1, no insecure mode), 32 MB body cap, proxy env ignored. WebView: `load_url` http(s) fetches HTML + linked stylesheets + `<img>` subresources against the final URL, https→http mixed content blocked, cert failures emit `CertError` + block page. Tests: `engine/feather-net/tests/http_server.rs` + `engine/feather-webview/tests/net_http.rs` vs local TcpListener fixtures (no external network). Rows stay IN_PROGRESS until CI proves green.
+- Follow-up: poll CI on feat/p2-net; on green, append PASS evidence here and flip C1/C2 (+ E1 http(s) leg) to PASS in the same PR; on red, record FAIL/BLOCKED per AGENTS.md §5.
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a

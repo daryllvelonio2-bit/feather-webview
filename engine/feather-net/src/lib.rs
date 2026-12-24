@@ -2,22 +2,82 @@
 //! (COMPONENTS.md §feather-net).
 //!
 //! Governing specs: Fetch / HTTP semantics / RFC 6265 cookies per
-//! `docs/02-technical/STANDARDS.md`. Foundation stub (W-0011): the loader
-//! lands with features C1–C4 (P2).
+//! `docs/02-technical/STANDARDS.md`; TLS posture per
+//! `docs/03-nonfunctional/SECURITY.md` §4 ("rustls verify; invalid cert →
+//! interstitial block") and ADR-008 (ureq + rustls behind this crate).
+//!
+//! # Design (P2 leg)
+//!
+//! - Blocking GET over HTTP/1.1 via `ureq` 3 (rustls + aws-lc-rs +
+//!   webpki-roots TLS; gzip handled by ureq). Redirects are followed
+//!   **manually** (agent `max_redirects=0`) so this crate enforces the
+//!   FR-C2 rules exactly: statuses 301/302/303/307/308, at most
+//!   [`MAX_REDIRECTS`] hops, and redirect-loop detection. The final URL
+//!   is reported in [`Response::final_url`].
+//! - Cookies: hand-written RFC 6265 subset jar ([`CookieJar`]) —
+//!   `Domain`/`Path`/`Max-Age`/`Expires`/`Secure`/`HttpOnly` handling,
+//!   host-only vs domain cookies, path matching, expiry (incl. deletion
+//!   via `Max-Age=0`). ureq's built-in jar is bypassed; the engine jar is
+//!   applied on every hop, redirects included.
+//! - Certificate errors **block** (FR-C1): there is no insecure mode and
+//!   no verification-off knob anywhere in this crate. Any TLS failure
+//!   maps to [`Error::Cert`] and the load fails; the host override flow
+//!   (`CertError` event + `respond_cert`) lives in `feather-webview`.
+//!
+//! The loader is synchronous (matching the `WebView` UI-thread model in
+//! P0/P2); callers that must not block the UI thread run it on a worker.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use url::Url;
+
 /// Errors returned by the network loader.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
-    /// Transport/TLS failure.
+    /// Transport/TLS failure (DNS, connect, reset, timeout, protocol).
     #[error("network error: {0}")]
     Transport(String),
-    /// URL could not be parsed/resolved.
+    /// URL could not be parsed/resolved, or the scheme is not http/https.
     #[error("invalid url: {0}")]
     InvalidUrl(String),
+    /// Certificate/TLS verification failure — the load is blocked (FR-C1).
+    /// Never retried insecurely; surfacing this to the host is mandatory.
+    #[error("certificate error: {0}")]
+    Cert(String),
+    /// Redirect chain exceeded [`MAX_REDIRECTS`] hops (FR-C2).
+    #[error("too many redirects (>{MAX_REDIRECTS})")]
+    TooManyRedirects,
+    /// A redirect pointed back at a URL already visited in this chain
+    /// (FR-C2 loop detection). Payload is the repeated URL.
+    #[error("redirect loop at {0}")]
+    RedirectLoop(String),
+    /// Response body exceeded the configured size cap.
+    #[error("response body exceeds limit of {0} bytes")]
+    BodyTooLarge(u64),
 }
+
+impl Error {
+    /// Whether this failure is a blocked certificate error (FR-C1).
+    pub fn is_cert_block(&self) -> bool {
+        matches!(self, Error::Cert(_))
+    }
+}
+
+/// Maximum redirect hops followed per request (FR-C2).
+pub const MAX_REDIRECTS: u32 = 20;
+
+/// Default per-request body cap (SECURITY.md resource-exhaustion row).
+pub const DEFAULT_MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Default overall timeout for one GET (redirect chain included).
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// User-Agent sent when the embedder does not supply one.
+pub const DEFAULT_USER_AGENT: &str = "Feather/0.1";
 
 /// State of one in-flight load (COMPONENTS.md §feather-net).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,12 +89,820 @@ pub enum LoadState {
     Failed,
 }
 
+/// Options for [`Loader`].
+#[derive(Debug, Clone)]
+pub struct ClientOptions {
+    /// User-Agent override; `None` sends [`DEFAULT_USER_AGENT`].
+    pub user_agent: Option<String>,
+    /// Redirect cap for this loader (default [`MAX_REDIRECTS`]).
+    pub max_redirects: u32,
+    /// Overall timeout per GET, redirect chain included.
+    pub timeout: Duration,
+    /// Response body size cap in bytes.
+    pub max_body_bytes: u64,
+}
+
+impl Default for ClientOptions {
+    fn default() -> Self {
+        Self {
+            user_agent: None,
+            max_redirects: MAX_REDIRECTS,
+            timeout: DEFAULT_TIMEOUT,
+            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        }
+    }
+}
+
+/// A completed GET response (final hop, after redirects).
+#[derive(Debug, Clone)]
+pub struct Response {
+    /// HTTP status code of the final response.
+    pub status: u16,
+    /// URL that produced this response (after redirects) — the document
+    /// base for relative subresource resolution.
+    pub final_url: String,
+    /// `Content-Type` header value, if present.
+    pub content_type: Option<String>,
+    /// All final-hop headers, names lowercased, in wire order.
+    pub headers: Vec<(String, String)>,
+    /// Decoded response body (gzip transparently handled by ureq).
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    /// First header value for `name` (case-insensitive), if any.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Parse `input` as an absolute http/https URL.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidUrl`] for unparseable input, a non-http(s)
+/// scheme, or a missing host.
+pub fn parse_http_url(input: &str) -> Result<Url, Error> {
+    let url = Url::parse(input.trim())
+        .map_err(|e| Error::InvalidUrl(format!("{inputtrim}: {e}", inputtrim = input.trim())))?;
+    match url.scheme() {
+        "http" | "https" => {}
+        other => return Err(Error::InvalidUrl(format!("unsupported scheme: {other}"))),
+    }
+    if url.host_str().is_none() {
+        return Err(Error::InvalidUrl(format!("missing host: {input}")));
+    }
+    Ok(url)
+}
+
+/// Whether `input` parses as an absolute http/https URL.
+pub fn is_http_url(input: &str) -> bool {
+    parse_http_url(input).is_ok()
+}
+
+/// Resolve `reference` (possibly relative) against `base` per WHATWG URL.
+/// The fragment is stripped from the result (fragments never reach the
+/// network).
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidUrl`] when either side fails to parse/resolve
+/// or the result is not http/https.
+pub fn resolve_url(base: &str, reference: &str) -> Result<String, Error> {
+    let base = parse_http_url(base)?;
+    let mut joined = base
+        .join(reference.trim())
+        .map_err(|e| Error::InvalidUrl(e.to_string()))?;
+    match joined.scheme() {
+        "http" | "https" => {}
+        other => return Err(Error::InvalidUrl(format!("unsupported scheme: {other}"))),
+    }
+    joined.set_fragment(None);
+    Ok(joined.to_string())
+}
+
+fn strip_fragment(url: &Url) -> String {
+    let mut owned = url.clone();
+    owned.set_fragment(None);
+    owned.to_string()
+}
+
+fn header_values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+    headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
+/// Synchronous, cookie-aware HTTP/HTTPS GET loader (ADR-008).
+///
+/// One `Loader` owns one `ureq::Agent` (connection pool + TLS config)
+/// and one [`CookieJar`]; clone-free and `!Sync` by design — the
+/// webview drives it from its own thread.
+pub struct Loader {
+    agent: ureq::Agent,
+    jar: CookieJar,
+    options: ClientOptions,
+}
+
+impl Loader {
+    /// Build a loader with `options` (TLS verified always — FR-C1).
+    pub fn new(options: ClientOptions) -> Self {
+        let ua = options.user_agent.clone();
+        let config = ureq::Agent::config_builder()
+            // Redirects are followed manually below (FR-C2 loop detect
+            // + exact ≤20 cap + per-hop cookie storage).
+            .max_redirects(0)
+            .max_redirects_will_error(true)
+            // 4xx/5xx reach the caller as responses (browsers render
+            // error bodies); only transport/cert failures are Err.
+            .http_status_as_error(false)
+            .timeout_global(Some(options.timeout))
+            .user_agent(ua.as_deref().unwrap_or(DEFAULT_USER_AGENT))
+            // Never inherit ambient proxy env vars: tests must hit the
+            // local fixture directly, and a webview downloading pages
+            // should not silently route through $HTTP_PROXY (PRIVACY).
+            .proxy(None)
+            .build();
+        Self {
+            agent: ureq::Agent::new_with_config(config),
+            jar: CookieJar::new(),
+            options,
+        }
+    }
+
+    /// Loader with default options.
+    pub fn new_default() -> Self {
+        Self::new(ClientOptions::default())
+    }
+
+    /// The cookie jar backing this loader.
+    pub fn jar(&self) -> &CookieJar {
+        &self.jar
+    }
+
+    /// Mutable access to the cookie jar (tests, host policy hooks).
+    pub fn jar_mut(&mut self) -> &mut CookieJar {
+        &mut self.jar
+    }
+
+    /// Loader options.
+    pub fn options(&self) -> &ClientOptions {
+        &self.options
+    }
+
+    /// GET `url`, following redirects (≤ cap, loop-detected) and
+    /// applying/storing cookies on every hop.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidUrl`] — bad/non-http(s) URL, redirect to a
+    ///   non-http(s) scheme, or unresolvable `Location`.
+    /// - [`Error::Cert`] — TLS verification failed; load blocked (FR-C1).
+    /// - [`Error::TooManyRedirects`] / [`Error::RedirectLoop`] — FR-C2.
+    /// - [`Error::Transport`] — DNS/connect/read/timeout/protocol.
+    /// - [`Error::BodyTooLarge`] — body over the configured cap.
+    pub fn get(&mut self, url: &str) -> Result<Response, Error> {
+        self.get_with_headers(url, &[])
+    }
+
+    /// GET `url` with extra request headers (e.g. `Referer`).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Loader::get`].
+    pub fn get_with_headers(
+        &mut self,
+        url: &str,
+        extra_headers: &[(String, String)],
+    ) -> Result<Response, Error> {
+        let mut current = parse_http_url(url)?;
+        let mut visited: Vec<String> = vec![strip_fragment(&current)];
+        let mut redirects: u32 = 0;
+        loop {
+            let mut request = self.agent.get(current.as_str());
+            if let Some(cookie) = self.jar.cookie_header_for(&current) {
+                request = request.header("Cookie", cookie.as_str());
+            }
+            for (name, value) in extra_headers {
+                request = request.header(name.as_str(), value.as_str());
+            }
+            let mut response = request.call().map_err(map_ureq_error)?;
+            let status = response.status().as_u16();
+            let headers: Vec<(String, String)> = response
+                .headers()
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.as_str().to_ascii_lowercase(),
+                        value.to_str().unwrap_or("").to_owned(),
+                    )
+                })
+                .collect();
+            // Store cookies from *every* hop before deciding to follow.
+            self.jar.set_from_headers(&headers, &current);
+
+            let is_redirect = matches!(status, 301 | 302 | 303 | 307 | 308);
+            if is_redirect {
+                if let Some(location) = header_values(&headers, "location").first() {
+                    redirects += 1;
+                    if redirects > self.options.max_redirects {
+                        return Err(Error::TooManyRedirects);
+                    }
+                    let next = current
+                        .join(location.trim())
+                        .map_err(|e| Error::InvalidUrl(e.to_string()))?;
+                    match next.scheme() {
+                        "http" | "https" => {}
+                        other => {
+                            return Err(Error::InvalidUrl(format!(
+                                "redirect to unsupported scheme: {other}"
+                            )));
+                        }
+                    }
+                    if next.host_str().is_none() {
+                        return Err(Error::InvalidUrl("redirect missing host".into()));
+                    }
+                    let key = strip_fragment(&next);
+                    if visited.iter().any(|seen| seen == &key) {
+                        return Err(Error::RedirectLoop(key));
+                    }
+                    visited.push(key);
+                    current = next;
+                    continue;
+                }
+            }
+
+            let content_type = header_values(&headers, "content-type")
+                .first()
+                .map(|v| (*v).to_owned());
+            let limit = self.options.max_body_bytes;
+            let body = match response.body_mut().with_config().limit(limit).read_to_vec() {
+                Ok(bytes) => bytes,
+                Err(ureq::Error::BodyExceedsLimit(_)) => return Err(Error::BodyTooLarge(limit)),
+                Err(err) => return Err(map_ureq_error(err)),
+            };
+            return Ok(Response {
+                status,
+                final_url: strip_fragment(&current),
+                content_type,
+                headers,
+                body,
+            });
+        }
+    }
+}
+
+fn map_ureq_error(err: ureq::Error) -> Error {
+    match err {
+        ureq::Error::TooManyRedirects => Error::TooManyRedirects,
+        ureq::Error::BadUri(msg) => Error::InvalidUrl(msg),
+        ureq::Error::Rustls(_)
+        | ureq::Error::NativeTls(_)
+        | ureq::Error::Der(_)
+        | ureq::Error::Pem(_)
+        | ureq::Error::Tls(_) => Error::Cert(err.to_string()),
+        ureq::Error::BodyExceedsLimit(limit) => Error::BodyTooLarge(limit),
+        other => Error::Transport(other.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------
+// RFC 6265 cookie jar (subset — see module docs for the exact rules).
+// ---------------------------------------------------------------------
+
+/// One stored cookie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoredCookie {
+    name: String,
+    value: String,
+    /// Lowercased host (host-only) or domain (Domain attribute).
+    domain: String,
+    host_only: bool,
+    path: String,
+    secure: bool,
+    http_only: bool,
+    expires: Option<SystemTime>,
+}
+
+/// RFC 6265 cookie jar (§5 storage model, subset).
+///
+/// Supported: `name=value` (quoted values unquoted), `Domain`, `Path`,
+/// `Max-Age` (wins over `Expires`), `Expires` (IMF-fixdate, RFC 850,
+/// asctime), `Secure`, `HttpOnly`. Rejected: cookies whose `Domain`
+/// does not domain-match the request host, empty names. `Max-Age<=0`
+/// (or a past `Expires`) deletes the matching cookie. Sending applies
+/// domain-match, path-match, Secure-scheme, and expiry checks, ordered
+/// by longest path first (RFC 6265 §5.4). Persistence to disk
+/// (`data_dir`) is a later leg; session cookies live for the jar's life.
+#[derive(Debug, Clone, Default)]
+pub struct CookieJar {
+    cookies: Vec<StoredCookie>,
+}
+
+impl CookieJar {
+    /// An empty jar.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of unexpired cookies currently stored.
+    pub fn len(&self) -> usize {
+        let now = SystemTime::now();
+        self.cookies.iter().filter(|c| !is_expired(c, now)).count()
+    }
+
+    /// Whether the jar holds no unexpired cookies.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Drop all cookies.
+    pub fn clear(&mut self) {
+        self.cookies.clear();
+    }
+
+    /// Store every `Set-Cookie` value in `headers` as if received from
+    /// `request_url` (RFC 6265 §5.2/§5.3).
+    pub fn set_from_headers(&mut self, headers: &[(String, String)], request_url: &Url) {
+        for value in header_values(headers, "set-cookie") {
+            if let Some(cookie) = parse_set_cookie(value, request_url) {
+                self.store(cookie);
+            }
+        }
+    }
+
+    /// The `Cookie` header value for a request to `url`, if any cookie
+    /// matches. Pairs with unsafe bytes are skipped (header hygiene).
+    pub fn cookie_header_for(&self, url: &Url) -> Option<String> {
+        let host = url.host_str()?.to_ascii_lowercase();
+        let scheme = url.scheme();
+        let path = url.path();
+        let now = SystemTime::now();
+        let mut matching: Vec<&StoredCookie> = self
+            .cookies
+            .iter()
+            .filter(|c| {
+                !is_expired(c, now)
+                    && domain_matches(&host, c)
+                    && path_matches(path, &c.path)
+                    && (!c.secure || scheme == "https")
+                    && is_header_safe(&c.name)
+                    && is_header_safe(&c.value)
+            })
+            .collect();
+        // RFC 6265 §5.4: longer paths first; stable for equal paths.
+        matching.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+        if matching.is_empty() {
+            return None;
+        }
+        let pairs: Vec<String> = matching
+            .iter()
+            .map(|c| format!("{}={}", c.name, c.value))
+            .collect();
+        Some(pairs.join("; "))
+    }
+
+    fn store(&mut self, cookie: StoredCookie) {
+        let now = SystemTime::now();
+        let same = |c: &StoredCookie| {
+            c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path
+        };
+        if is_expired(&cookie, now) {
+            // Deletion semantics: an expired Set-Cookie removes the
+            // previously stored cookie with the same identity.
+            self.cookies.retain(|c| !same(c));
+            return;
+        }
+        if let Some(slot) = self.cookies.iter_mut().find(|c| same(c)) {
+            *slot = cookie;
+        } else {
+            self.cookies.push(cookie);
+        }
+    }
+}
+
+fn is_expired(cookie: &StoredCookie, now: SystemTime) -> bool {
+    cookie.expires.is_some_and(|exp| exp <= now)
+}
+
+fn is_header_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| (0x21..=0x7e).contains(&b) && b != b';')
+}
+
+/// RFC 6265 §5.1.3 domain-match (string form). IP-literal hosts only
+/// ever match exactly.
+fn domain_matches(host: &str, cookie: &StoredCookie) -> bool {
+    if cookie.host_only {
+        return host == cookie.domain;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return host == cookie.domain;
+    }
+    host == cookie.domain
+        || (host.len() > cookie.domain.len()
+            && host.ends_with(cookie.domain.as_str())
+            && host.as_bytes()[host.len() - cookie.domain.len() - 1] == b'.')
+}
+
+/// RFC 6265 §5.1.4 path-match.
+fn path_matches(request_path: &str, cookie_path: &str) -> bool {
+    if request_path == cookie_path {
+        return true;
+    }
+    if request_path.starts_with(cookie_path) {
+        if cookie_path.ends_with('/') {
+            return true;
+        }
+        let next = request_path.as_bytes().get(cookie_path.len());
+        return *next == Some(&b'/');
+    }
+    false
+}
+
+/// RFC 6265 §5.1.4 default-path from a request URI path.
+fn default_path(request_path: &str) -> String {
+    if request_path.is_empty() || !request_path.starts_with('/') {
+        return "/".to_owned();
+    }
+    match request_path.rfind('/') {
+        Some(0) | None => "/".to_owned(),
+        Some(idx) => request_path[..idx].to_owned(),
+    }
+}
+
+/// Parse one `Set-Cookie` header value (§5.2). Returns `None` for
+/// cookies that must be ignored (no `=`, empty name, or a `Domain`
+/// that does not domain-match the request host).
+fn parse_set_cookie(header_value: &str, request_url: &Url) -> Option<StoredCookie> {
+    let request_host = request_url.host_str()?.to_ascii_lowercase();
+    let mut parts = header_value.split(';');
+    let first = parts.next()?.trim();
+    let (raw_name, raw_value) = first.split_once('=')?;
+    let name = raw_name.trim().to_owned();
+    if name.is_empty() {
+        return None;
+    }
+    let mut value = raw_value.trim().to_owned();
+    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+        value = value[1..value.len() - 1].to_owned();
+    }
+
+    let mut domain_attr: Option<String> = None;
+    let mut path_attr: Option<String> = None;
+    let mut max_age: Option<i64> = None;
+    let mut expires_attr: Option<SystemTime> = None;
+    let mut secure = false;
+    let mut http_only = false;
+
+    for part in parts {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (attr, attr_value) = match part.split_once('=') {
+            Some((k, v)) => (k.trim(), Some(v.trim())),
+            None => (part, None),
+        };
+        if attr.eq_ignore_ascii_case("domain") {
+            if let Some(v) = attr_value {
+                let domain = v.trim_start_matches('.').to_ascii_lowercase();
+                if !domain.is_empty() {
+                    domain_attr = Some(domain);
+                }
+            }
+        } else if attr.eq_ignore_ascii_case("path") {
+            if let Some(v) = attr_value {
+                if v.starts_with('/') {
+                    path_attr = Some(v.to_owned());
+                }
+            }
+        } else if attr.eq_ignore_ascii_case("max-age") {
+            if let Some(v) = attr_value {
+                if let Ok(seconds) = v.parse::<i64>() {
+                    max_age = Some(seconds);
+                }
+            }
+        } else if attr.eq_ignore_ascii_case("expires") {
+            if let Some(v) = attr_value {
+                expires_attr = parse_http_date(v);
+            }
+        } else if attr.eq_ignore_ascii_case("secure") {
+            secure = true;
+        } else if attr.eq_ignore_ascii_case("httponly") {
+            http_only = true;
+        }
+    }
+
+    let (domain, host_only) = match &domain_attr {
+        Some(domain) => {
+            // §5.3: request host must domain-match the Domain attribute.
+            let probe = StoredCookie {
+                name: String::new(),
+                value: String::new(),
+                domain: domain.clone(),
+                host_only: false,
+                path: String::new(),
+                secure: false,
+                http_only: false,
+                expires: None,
+            };
+            if !domain_matches(&request_host, &probe) {
+                return None;
+            }
+            (domain.clone(), false)
+        }
+        None => (request_host, true),
+    };
+
+    let expires = if let Some(seconds) = max_age {
+        if seconds <= 0 {
+            // Already expired → deletion at store time.
+            Some(UNIX_EPOCH)
+        } else {
+            SystemTime::now()
+                .checked_add(Duration::from_secs(seconds as u64))
+                .or(expires_attr)
+        }
+    } else {
+        expires_attr
+    };
+
+    Some(StoredCookie {
+        name,
+        value,
+        domain,
+        host_only,
+        path: path_attr.unwrap_or_else(|| default_path(request_url.path())),
+        secure,
+        http_only,
+        expires,
+    })
+}
+
+/// Parse an HTTP `Expires` date (RFC 6265 §5.1.1): IMF-fixdate
+/// (`Sun, 06 Nov 1994 08:49:37 GMT`), RFC 850
+/// (`Sunday, 06-Nov-94 08:49:37 GMT`), or asctime
+/// (`Sun Nov  6 08:49:37 1994`). Returns `None` on unparseable input
+/// (cookie becomes a session cookie, per spec error handling).
+fn parse_http_date(input: &str) -> Option<SystemTime> {
+    let text = input.trim();
+    // Drop an optional leading "Weekday, " for the comma formats.
+    let body = match text.split_once(',') {
+        Some((_weekday, rest)) => rest.trim(),
+        None => text,
+    };
+    let (year, month, day, hour, minute, second) = if body.contains('-') {
+        // RFC 850: 06-Nov-94 08:49:37 GMT
+        let mut it = body.split_whitespace();
+        let date = it.next()?;
+        let time = it.next()?;
+        let mut dparts = date.split('-');
+        let d: u32 = dparts.next()?.parse().ok()?;
+        let m = month_number(dparts.next()?)?;
+        let yy: i64 = dparts.next()?.parse().ok()?;
+        // RFC 6265 §5.1.1: 70-99 → 1970-1999, 00-69 → 2000-2069.
+        let y = if (70..=99).contains(&yy) {
+            1900 + yy
+        } else {
+            2000 + yy
+        };
+        let (h, mi, s) = parse_time(time)?;
+        (y, m, d, h, mi, s)
+    } else if body.split_whitespace().count() >= 5 {
+        // asctime: Sun Nov  6 08:49:37 1994 (no comma in `body`,
+        // weekday token still present).
+        let toks: Vec<&str> = body.split_whitespace().collect();
+        let m = month_number(toks.get(1)?)?;
+        let d: u32 = toks.get(2)?.parse().ok()?;
+        let (h, mi, s) = parse_time(toks.get(3)?)?;
+        let y: i64 = toks.get(4)?.parse().ok()?;
+        (y, m, d, h, mi, s)
+    } else {
+        // IMF-fixdate: 06 Nov 1994 08:49:37 GMT
+        let mut it = body.split_whitespace();
+        let d: u32 = it.next()?.parse().ok()?;
+        let m = month_number(it.next()?)?;
+        let y: i64 = it.next()?.parse().ok()?;
+        let (h, mi, s) = parse_time(it.next()?)?;
+        (y, m, d, h, mi, s)
+    };
+    let days = days_from_civil(year, month, day);
+    let unix = days
+        .checked_mul(86_400)?
+        .checked_add(hour as i64 * 3600 + minute as i64 * 60 + second as i64)?;
+    if unix < 0 {
+        return Some(UNIX_EPOCH);
+    }
+    UNIX_EPOCH.checked_add(Duration::from_secs(unix as u64))
+}
+
+fn month_number(token: &str) -> Option<u32> {
+    let token = token.trim();
+    let lower = token.to_ascii_lowercase();
+    match lower.as_str() {
+        "jan" => Some(1),
+        "feb" => Some(2),
+        "mar" => Some(3),
+        "apr" => Some(4),
+        "may" => Some(5),
+        "jun" => Some(6),
+        "jul" => Some(7),
+        "aug" => Some(8),
+        "sep" => Some(9),
+        "oct" => Some(10),
+        "nov" => Some(11),
+        "dec" => Some(12),
+        _ => None,
+    }
+}
+
+fn parse_time(token: &str) -> Option<(u32, u32, u32)> {
+    let mut it = token.split(':');
+    let h: u32 = it.next()?.parse().ok()?;
+    let m: u32 = it.next()?.parse().ok()?;
+    let s: u32 = it.next()?.parse().ok()?;
+    Some((h, m, s))
+}
+
+/// Days since 1970-01-01 for a civil date (Hinnant's algorithm).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn url(text: &str) -> Url {
+        Url::parse(text).expect("valid test url")
+    }
+
+    fn set(jar: &mut CookieJar, header: &str, from: &str) {
+        jar.set_from_headers(&[("set-cookie".into(), header.into())], &url(from));
+    }
+
     #[test]
     fn load_state_starts_idle() {
         assert_eq!(LoadState::Idle, LoadState::Idle);
+    }
+
+    #[test]
+    fn cookie_round_trip_host_only_and_path() {
+        let mut jar = CookieJar::new();
+        set(
+            &mut jar,
+            "sid=abc; Path=/app",
+            "http://127.0.0.1:8080/app/login",
+        );
+        assert_eq!(jar.len(), 1);
+        let sent = jar.cookie_header_for(&url("http://127.0.0.1:8080/app/home"));
+        assert_eq!(sent.as_deref(), Some("sid=abc"));
+        // Other path → not sent; other host → not sent.
+        assert_eq!(
+            jar.cookie_header_for(&url("http://127.0.0.1:8080/other")),
+            None
+        );
+        // Port differs but host same string — RFC6265 ignores ports.
+        assert!(jar
+            .cookie_header_for(&url("http://127.0.0.1:9090/app/x"))
+            .is_some());
+    }
+
+    #[test]
+    fn cookie_default_path_from_request_uri() {
+        let mut jar = CookieJar::new();
+        set(&mut jar, "a=1", "http://example.test/dir/page");
+        assert!(jar
+            .cookie_header_for(&url("http://example.test/dir/next"))
+            .is_some());
+        assert_eq!(jar.cookie_header_for(&url("http://example.test/top")), None);
+    }
+
+    #[test]
+    fn cookie_domain_attribute_suffix_and_foreign_reject() {
+        let mut jar = CookieJar::new();
+        set(
+            &mut jar,
+            "shared=1; Domain=example.test",
+            "http://api.example.test/",
+        );
+        set(
+            &mut jar,
+            "stolen=1; Domain=other.test",
+            "http://api.example.test/",
+        );
+        assert_eq!(jar.len(), 1);
+        assert!(jar
+            .cookie_header_for(&url("http://www.example.test/"))
+            .is_some());
+        assert!(jar
+            .cookie_header_for(&url("http://example.test/"))
+            .is_some());
+        assert_eq!(jar.cookie_header_for(&url("http://other.test/")), None);
+        // Suffix trick must not match: badexample.test is not a subdomain.
+        assert_eq!(jar.cookie_header_for(&url("http://badexample.test/")), None);
+    }
+
+    #[test]
+    fn cookie_secure_only_over_https_and_expiry_delete() {
+        let mut jar = CookieJar::new();
+        set(&mut jar, "sec=1; Secure; Path=/", "https://example.test/");
+        assert_eq!(jar.cookie_header_for(&url("http://example.test/")), None);
+        assert!(jar
+            .cookie_header_for(&url("https://example.test/"))
+            .is_some());
+        set(
+            &mut jar,
+            "sec=; Secure; Path=/; Max-Age=0",
+            "https://example.test/",
+        );
+        assert!(jar.is_empty());
+    }
+
+    #[test]
+    fn cookie_expires_http_date_parses() {
+        // IMF-fixdate in the far future → stored; in the past → dropped.
+        let mut jar = CookieJar::new();
+        set(
+            &mut jar,
+            "future=1; Expires=Wed, 21 Oct 2099 07:28:00 GMT",
+            "http://example.test/",
+        );
+        set(
+            &mut jar,
+            "past=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT",
+            "http://example.test/",
+        );
+        assert_eq!(jar.len(), 1);
+        assert_eq!(
+            jar.cookie_header_for(&url("http://example.test/"))
+                .as_deref(),
+            Some("future=1")
+        );
+        let rfc850 = parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT");
+        let imf = parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT");
+        assert_eq!(rfc850, imf);
+        assert!(parse_http_date("not a date").is_none());
+    }
+
+    #[test]
+    fn cookie_longer_path_sorts_first() {
+        let mut jar = CookieJar::new();
+        set(&mut jar, "root=1; Path=/", "http://example.test/");
+        set(&mut jar, "deep=2; Path=/a/b", "http://example.test/a/b/c");
+        assert_eq!(
+            jar.cookie_header_for(&url("http://example.test/a/b/c"))
+                .as_deref(),
+            Some("deep=2; root=1")
+        );
+    }
+
+    #[test]
+    fn url_parse_and_resolve_rules() {
+        assert!(is_http_url("http://a.test/x"));
+        assert!(is_http_url("https://a.test/x"));
+        assert!(!is_http_url("ftp://a.test/x"));
+        assert!(!is_http_url("/relative"));
+        assert_eq!(
+            resolve_url("http://a.test/dir/page", "../img.png#frag").expect("resolve"),
+            "http://a.test/img.png"
+        );
+        assert_eq!(
+            resolve_url("http://a.test/dir/page", "//cdn.test/x.css").expect("resolve"),
+            "http://cdn.test/x.css"
+        );
+        assert!(matches!(
+            resolve_url("http://a.test/", "javascript:alert(1)"),
+            Err(Error::InvalidUrl(_))
+        ));
+    }
+
+    #[test]
+    fn invalid_urls_are_rejected_before_any_io() {
+        let mut loader = Loader::new_default();
+        assert!(matches!(loader.get(""), Err(Error::InvalidUrl(_))));
+        assert!(matches!(
+            loader.get("ftp://example.test/"),
+            Err(Error::InvalidUrl(_))
+        ));
+        assert!(matches!(
+            loader.get("http:///no-host"),
+            Err(Error::InvalidUrl(_))
+        ));
     }
 }

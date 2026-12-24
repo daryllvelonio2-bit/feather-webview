@@ -1,0 +1,328 @@
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+//! Integration tests for `feather-net` against a local fixture server.
+//!
+//! The fixture is a tiny `TcpListener` HTTP server on 127.0.0.1 with an
+//! OS-assigned port: no external network, no TLS (TLS verification is
+//! exercised by the cert-block unit path in lib.rs and by CI against
+//! real hosts only in the nights; here we prove HTTP semantics).
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use feather_net::{ClientOptions, Error, Loader};
+
+/// One request captured by the fixture server.
+#[derive(Debug, Clone)]
+struct CapturedRequest {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+}
+
+impl CapturedRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Response script for one path: (status, headers, body).
+type Handler = Arc<dyn Fn(&CapturedRequest) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync>;
+
+struct Fixture {
+    base_url: String,
+    requests: Arc<Mutex<Vec<CapturedRequest>>>,
+    hits: Arc<HashMap<String, AtomicUsize>>,
+}
+
+impl Fixture {
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base_url)
+    }
+
+    fn captured(&self) -> Vec<CapturedRequest> {
+        self.requests.lock().expect("lock").clone()
+    }
+
+    fn hits(&self, path: &str) -> usize {
+        self.hits
+            .get(path)
+            .expect("known path")
+            .load(Ordering::SeqCst)
+    }
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        404 => "Not Found",
+        500 => "Internal Server Error",
+        _ => "Status",
+    }
+}
+
+/// Spawn a fixture server serving `routes` (path → handler). Every
+/// connection is handled on its own thread; the listener lives for the
+/// test process (leaked thread — acceptable for a test fixture).
+fn serve(routes: HashMap<String, Handler>) -> Fixture {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
+    let port = listener.local_addr().expect("local addr").port();
+    let requests: Arc<Mutex<Vec<CapturedRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let hits: Arc<HashMap<String, AtomicUsize>> = Arc::new(
+        routes
+            .keys()
+            .map(|path| (path.clone(), AtomicUsize::new(0)))
+            .collect(),
+    );
+    let routes = Arc::new(routes);
+    let seen = Arc::clone(&requests);
+    let hit_counts = Arc::clone(&hits);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = match stream {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let routes = Arc::clone(&routes);
+            let seen = Arc::clone(&seen);
+            let hit_counts = Arc::clone(&hit_counts);
+            thread::spawn(move || {
+                let mut buf = vec![0u8; 8192];
+                let n = match stream.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(_) => return,
+                };
+                let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let mut lines = text.lines();
+                let first = lines.next().unwrap_or("");
+                let mut first_parts = first.split_whitespace();
+                let method = first_parts.next().unwrap_or("").to_owned();
+                let path = first_parts.next().unwrap_or("").to_owned();
+                let mut headers = Vec::new();
+                for line in lines {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        headers.push((name.trim().to_owned(), value.trim().to_owned()));
+                    }
+                }
+                let captured = CapturedRequest {
+                    method,
+                    path: path.clone(),
+                    headers,
+                };
+                seen.lock().expect("lock").push(captured.clone());
+                if let Some(counter) = hit_counts.get(&path) {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
+                let (status, resp_headers, body) = match routes.get(&path) {
+                    Some(handler) => handler(&captured),
+                    None => (404, Vec::new(), b"not found".to_vec()),
+                };
+                let mut out = format!("HTTP/1.1 {status} {}\r\n", reason(status));
+                for (name, value) in &resp_headers {
+                    out.push_str(&format!("{name}: {value}\r\n"));
+                }
+                out.push_str(&format!("Content-Length: {}\r\n", body.len()));
+                out.push_str("Connection: close\r\n\r\n");
+                let mut bytes = out.into_bytes();
+                bytes.extend_from_slice(&body);
+                let _ = stream.write_all(&bytes);
+                let _ = stream.flush();
+            });
+        }
+    });
+    Fixture {
+        base_url: format!("http://127.0.0.1:{port}"),
+        requests,
+        hits,
+    }
+}
+
+fn respond(status: u16, headers: Vec<(String, String)>, body: &[u8]) -> Handler {
+    let headers = Arc::new(headers);
+    let body = body.to_vec();
+    Arc::new(move |_| (status, (*headers).clone(), body.clone()))
+}
+
+#[test]
+fn plain_get_returns_status_body_and_headers() {
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/hello".to_owned(),
+        respond(
+            200,
+            vec![
+                ("Content-Type".into(), "text/html; charset=utf-8".into()),
+                ("X-Fixture".into(), "yes".into()),
+            ],
+            b"<title>Hi</title>",
+        ),
+    );
+    let server = serve(routes);
+    let mut loader = Loader::new(ClientOptions {
+        timeout: Duration::from_secs(5),
+        ..ClientOptions::default()
+    });
+    let res = loader.get(&server.url("/hello")).expect("get");
+    assert_eq!(res.status, 200);
+    assert_eq!(res.body, b"<title>Hi</title>");
+    assert_eq!(
+        res.content_type.as_deref(),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(res.header("x-fixture"), Some("yes"));
+    assert_eq!(res.final_url, server.url("/hello"));
+    assert_eq!(server.hits("/hello"), 1);
+}
+
+#[test]
+fn missing_page_is_a_response_not_a_transport_error() {
+    let server = serve(HashMap::new());
+    let mut loader = Loader::new_default();
+    let res = loader.get(&server.url("/nope")).expect("404 is a response");
+    assert_eq!(res.status, 404);
+}
+
+#[test]
+fn redirect_chain_followed_with_relative_locations() {
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/a".to_owned(),
+        respond(302, vec![("Location".into(), "/b".into())], b""),
+    );
+    routes.insert(
+        "/b".to_owned(),
+        respond(301, vec![("Location".into(), "c".into())], b""),
+    );
+    routes.insert(
+        "/c".to_owned(),
+        respond(
+            200,
+            vec![("Content-Type".into(), "text/html".into())],
+            b"landed",
+        ),
+    );
+    let server = serve(routes);
+    let mut loader = Loader::new_default();
+    let res = loader.get(&server.url("/a")).expect("get");
+    assert_eq!(res.status, 200);
+    assert_eq!(res.body, b"landed");
+    assert_eq!(res.final_url, server.url("/c"));
+    assert_eq!(server.captured().len(), 3);
+}
+
+#[test]
+fn redirect_loop_is_detected() {
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/x".to_owned(),
+        respond(302, vec![("Location".into(), "/y".into())], b""),
+    );
+    routes.insert(
+        "/y".to_owned(),
+        respond(302, vec![("Location".into(), "/x".into())], b""),
+    );
+    let server = serve(routes);
+    let mut loader = Loader::new_default();
+    let err = loader.get(&server.url("/x")).expect_err("loop must fail");
+    assert!(
+        matches!(err, Error::RedirectLoop(ref at) if at.ends_with("/x")),
+        "expected RedirectLoop(..x), got {err:?}"
+    );
+}
+
+#[test]
+fn too_many_redirects_errors_at_cap() {
+    let mut routes = HashMap::new();
+    for i in 0..30 {
+        let next = format!("/r{}", i + 1);
+        routes.insert(
+            format!("/r{i}"),
+            respond(302, vec![("Location".into(), next)], b""),
+        );
+    }
+    routes.insert("/r30".to_owned(), respond(200, Vec::new(), b"end"));
+    let server = serve(routes);
+    let mut loader = Loader::new_default();
+    let err = loader.get(&server.url("/r0")).expect_err("cap must fail");
+    assert!(matches!(err, Error::TooManyRedirects), "got {err:?}");
+    // 20 redirects followed, 21st refused: requests = initial + 20.
+    assert_eq!(server.captured().len(), 21);
+}
+
+#[test]
+fn cookies_set_on_redirect_are_sent_to_next_hop_and_persist() {
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/login".to_owned(),
+        respond(
+            302,
+            vec![
+                ("Location".into(), "/home".into()),
+                ("Set-Cookie".into(), "sid=abc123; Path=/".into()),
+            ],
+            b"",
+        ),
+    );
+    routes.insert("/home".to_owned(), respond(200, Vec::new(), b"home"));
+    routes.insert("/again".to_owned(), respond(200, Vec::new(), b"again"));
+    let server = serve(routes);
+    let mut loader = Loader::new_default();
+
+    loader.get(&server.url("/login")).expect("login");
+    let sent = server.captured();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].header("cookie"), None);
+    assert_eq!(sent[1].header("cookie"), Some("sid=abc123"));
+
+    loader.get(&server.url("/again")).expect("again");
+    let sent = server.captured();
+    assert_eq!(sent[2].header("cookie"), Some("sid=abc123"));
+}
+
+#[test]
+fn body_cap_is_enforced() {
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/big".to_owned(),
+        respond(200, Vec::new(), &vec![b'x'; 4096]),
+    );
+    let server = serve(routes);
+    let mut loader = Loader::new(ClientOptions {
+        max_body_bytes: 1024,
+        ..ClientOptions::default()
+    });
+    let err = loader.get(&server.url("/big")).expect_err("cap must fail");
+    assert!(matches!(err, Error::BodyTooLarge(1024)), "got {err:?}");
+}
+
+#[test]
+fn user_agent_override_reaches_server() {
+    let mut routes = HashMap::new();
+    routes.insert("/ua".to_owned(), respond(200, Vec::new(), b"ok"));
+    let server = serve(routes);
+    let mut loader = Loader::new(ClientOptions {
+        user_agent: Some("FeatherTest/9.9".into()),
+        ..ClientOptions::default()
+    });
+    loader.get(&server.url("/ua")).expect("get");
+    assert_eq!(
+        server.captured()[0].header("user-agent"),
+        Some("FeatherTest/9.9")
+    );
+}
