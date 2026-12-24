@@ -468,12 +468,38 @@ fn layout_block(
     viewport_h: f32,
     viewport_w: f32,
 ) -> LayoutBox {
+    layout_block_ctx(
+        doc,
+        styles,
+        id,
+        style,
+        x,
+        y,
+        containing_w,
+        viewport_h,
+        viewport_w,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_block_ctx(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    id: NodeId,
+    style: &ComputedStyle,
+    x: f32,
+    y: f32,
+    containing_w: f32,
+    viewport_h: f32,
+    viewport_w: f32,
+    inherited_floats: &[FloatRect],
+) -> LayoutBox {
     let pad = paddings(style, containing_w, viewport_h, viewport_w);
     let mar = margins(style, containing_w, viewport_h, viewport_w);
     let border = border_widths(style, containing_w, viewport_h, viewport_w);
     let border_color = border_colors(style);
     let pad_border_h = pad.3 + pad.1 + border.3 + border.1;
-    let pad_border_v = pad.0 + pad.2 + border.0 + border.2;
 
     let explicit_w = explicit_content_width(style, containing_w, viewport_h, viewport_w);
     let content_w = explicit_w
@@ -517,6 +543,7 @@ fn layout_block(
             content_w,
             viewport_h,
             viewport_w,
+            inherited_floats,
             &mut children,
         )
     };
@@ -622,6 +649,7 @@ fn layout_block_children(
     content_w: f32,
     viewport_h: f32,
     viewport_w: f32,
+    inherited_floats: &[FloatRect],
     children: &mut Vec<LayoutBox>,
 ) -> f32 {
     let line_h = feather_text::line_height_px(parent_style.font_size, parent_style.line_height);
@@ -630,7 +658,7 @@ fn layout_block_children(
     let mut first = true;
     let mut inline_text = String::new();
     let mut inline_node: Option<NodeId> = None;
-    let mut floats: Vec<FloatRect> = Vec::new();
+    let mut floats: Vec<FloatRect> = inherited_floats.to_vec();
 
     let flush_inline = |children: &mut Vec<LayoutBox>,
                         cursor_y: &mut f32,
@@ -656,8 +684,8 @@ fn layout_block_children(
         let mut guard = 0usize;
         while !remaining.is_empty() && guard < 100_000 {
             guard += 1;
-            let mut lx;
-            let mut avail;
+            let lx;
+            let avail;
             loop {
                 let (b_x, b_w) = line_bounds(floats, content_x, content_w, ly, line_h);
                 if b_w > 0.5 || floats.is_empty() {
@@ -902,7 +930,7 @@ fn layout_block_children(
                         prev_bottom_margin.max(cm.0)
                     };
                     let box_y = cursor_y + gap;
-                    let b = layout_block(
+                    let b = layout_block_ctx(
                         doc,
                         styles,
                         child_id,
@@ -912,6 +940,7 @@ fn layout_block_children(
                         content_w,
                         viewport_h,
                         viewport_w,
+                        &floats,
                     );
                     cursor_y = b.rect.y + b.rect.height;
                     prev_bottom_margin = cm.2;
@@ -952,7 +981,6 @@ struct FlexItem {
     margin: (f32, f32, f32, f32),
     pad: (f32, f32, f32, f32),
     border: (f32, f32, f32, f32),
-    border_color: (Color, Color, Color, Color),
     content_main: f32,
     outer_extra_main: f32,
     grow: f32,
@@ -1114,7 +1142,6 @@ fn layout_flex(
                     margin: cm,
                     pad: cp,
                     border: cb,
-                    border_color: border_colors(&child_style),
                     content_main: 0.0,
                     outer_extra_main: 0.0,
                     grow: child_style.flex_grow,
@@ -1160,7 +1187,6 @@ fn layout_flex(
             margin: cm,
             pad: cp,
             border: cb,
-            border_color: border_colors(&child_style),
             content_main,
             outer_extra_main,
             grow: child_style.flex_grow,
