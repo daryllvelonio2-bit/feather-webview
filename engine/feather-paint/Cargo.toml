@@ -16,6 +16,7 @@ tracing.workspace = true
 
 feather-css = { path = "../feather-css", version = "0.1" }
 feather-layout = { path = "../feather-layout", version = "0.1" }
+feather-text = { path = "../feather-text", version = "0.1" }
 
 [features]
 default = []

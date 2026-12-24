@@ -3,10 +3,11 @@
 # Current cargo-deny schema: anything not explicitly allowed is denied,
 # so the old `unlicensed`/`copyleft` keys were removed (PR #611) — the
 # allow-list below IS the policy. GPL/LGPL are forbidden by omission.
-# Allowed: permissive (MIT/Apache/BSD/ISC/MPL-2.0 with review, Unicode).
+# Allowed: permissive (MIT/Apache/BSD/ISC/MPL-2.0 with review, Unicode, Zlib).
+# Zlib: foldhash via fontdue (hashbrown default hasher), OSI/FSF permissive.
 
 [licenses]
-allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Unicode-DFS-2016", "Unicode-3.0"]
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Unicode-DFS-2016", "Unicode-3.0", "Zlib"]
 # NOTE: MPL-2.0 is allowed-with-review per LEGAL.md; keep MPL-2.0 deps
 # minimal and ADR-noted (size/license/maintenance/why-not-std).
 confidence-threshold = 0.8
