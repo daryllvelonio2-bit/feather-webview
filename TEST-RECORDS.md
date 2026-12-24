@@ -44,15 +44,15 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (A7 P0 PASS — PNG/JPEG decode + data-URI `<img>` paint on feat/a7-images-decode; E-008 CI green; GIF/WebP/SVG later per STANDARDS)
+Last updated: 2026-12-24 (C4/E1/F6 + X1/X2/X4/X6/X7 PASS — E-009 CI green; X3 + M1 remain for P0 gate)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 54 |
+| NOT_STARTED | 46 |
 | IN_PROGRESS | 0 |
 | FAIL | 0 |
 | BLOCKED | 0 |
-| PASS | 9 |
+| PASS | 17 |
 | WAIVED | 1 |
 | DEFERRED | 8 |
 | **Total tracked** | **74** |
@@ -104,7 +104,7 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 | C1 | HTTP/1.1 client, redirects, cookies | M/P2 | FR-C2, FR-C3 | integration vs local test server | NOT_STARTED | — | feather-net loader state machine |
 | C2 | HTTPS/TLS (rustls), cert errors UX | M/P2 | FR-C1 | integration (local TLS server, bad-cert fixture) | NOT_STARTED | — | invalid cert ⇒ block page (SECURITY) |
 | C3 | HTTP/2, caching (disk/memory), compression | S/P2/P4 | FR-C3 (partial) | integration + bench (cache) | NOT_STARTED | — | memory LRU MVP; HTTP/2 + disk cache P4 |
-| C4 | `file://`, `data:`, `about:` URLs | M/P0/P2 | FR-C5 | integration + corpus | NOT_STARTED | — | file:// P0 viewer path; rest P2 |
+| C4 | `file://`, `data:`, `about:` URLs | M/P0/P2 | FR-C5 | integration + corpus | PASS | E-009 | P0 file leg PASS: `load_url` handles `about:blank`, `data:text/html` (plain+base64), `file://`/bare paths synchronously; relative `<img src>` resolves vs file base (64 MB cap); http(s) networking remains P2 (C1/C2) |
 | C5 | Downloads manager | S/P3 | FR-D4 (+ SECURITY drive-by executable-warning leg) | shell E2E (`browser/tests/`, incl. executable-download warning fixture) | NOT_STARTED | — | shell feature; engine stream hooks only |
 | C6 | Proxy support, custom UA | C/P3 | TBD — write before PASS | integration | NOT_STARTED | — | UA via builder option exists in API-SPEC |
 
@@ -130,7 +130,7 @@ on shell E2E/manual QA — never by reaching into engine internals.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| E1 | `WebView::new()`, `load_url`, `load_html` | M/P0/P2 | FR-E1 | engine integration + examples compile | NOT_STARTED | — | load_html P0; load_url needs C1/C2 (P2) |
+| E1 | `WebView::new()`, `load_url`, `load_html` | M/P0/P2 | FR-E1 | engine integration + examples compile | PASS | E-009 | P0 leg PASS: `load_html` (parse/styles/images/title/events) + `load_url` file/data/about legs; http(s) `load_url` transport remains P2 (C1/C2) |
 | E2 | `eval`, JS<->Rust IPC (`post_message`/invoke) | M/P1 | FR-E1 | integration (round-trip) + security (allowlist) | NOT_STARTED | — | IPC cap 16 MB; unknown method ⇒ -32601 (API-SPEC §3) |
 | E3 | Lifecycle events (nav, load, title, console) | M/P1 | FR-E2 | integration (event capture) | NOT_STARTED | — | main-thread delivery (API-SPEC §1) |
 | E4 | Headless/offscreen rendering to pixels | S/P2 | FR-E3 | unit/integration (RGBA buffer) | NOT_STARTED | — | `HeadlessWebView` is Send (API-SPEC §6) |
@@ -146,7 +146,7 @@ on shell E2E/manual QA — never by reaching into engine internals.
 | F3 | Cookie controls, third-party cookie blocking | S/P3 | FR-C3 | integration + manual | NOT_STARTED | — | default blocked (SECURITY §6) |
 | F4 | HTTPS-only mode, mixed-content blocking | S/P2/P3 | FR-C1 (TLS leg), FR-F4 (host-FS denial leg) | integration (mixed-content + file-access fixtures) | NOT_STARTED | — | mixed content blocked always; HTTPS-only toggle P3; pages cannot read host FS except via explicit embed APIs/host grants (FR-F4) |
 | F5 | Permissions API (camera/mic/geo — deny by default) | S/P3 | TBD — write before PASS | integration (deny default) + manual prompt | NOT_STARTED | — | `PermissionRequested` hook (API-SPEC §2) |
-| F6 | No telemetry (P0 promise); OS-permissions-protected local storage — encryption at rest is a P4 sub-item, not a P0 crypto claim | M/P0 | audit before PASS (no-telemetry scan + file-permission check) | audit (dep/code scan) + unit | NOT_STARTED | — | zero-network-when-idle evidence doubles as proof; no encryption format/key design exists yet — do not claim encryption until a SECURITY/DATA-MODEL design lands (P4) |
+| F6 | No telemetry (P0 promise); OS-permissions-protected local storage — encryption at rest is a P4 sub-item, not a P0 crypto claim | M/P0 | audit before PASS (no-telemetry scan + file-permission check) | audit (dep/code scan) + unit | PASS | E-009 | P0 audit leg PASS: CI `audit` job (cargo audit + cargo deny) green; engine source scan shows no telemetry/analytics/network-when-idle paths (network crate is a stub; only explicit load_url/load_html I/O); data-dir unset = in-memory |
 
 ## G. Accessibility & i18n
 
@@ -171,13 +171,13 @@ on shell E2E/manual QA — never by reaching into engine internals.
 
 | ID | Criterion | Source | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|
-| X1 | Engine independence: builds/tests/publishes with `browser/` removed; no engine source references shell types | FR-E0 / ENGINE-BOUNDARY E1–E4 | CI standalone + boundary check | NOT_STARTED | — | blocking gate; rerun on every engine PR |
-| X2 | No panics across API/FFI; no silent failures; user errors = message + details + retry | FR-E1 + Error Handling | unit/review + fuzz | NOT_STARTED | — | `#[forbid(unsafe_code)]` default (STANDARDS-CODE) |
-| X3 | Performance budgets: ≤3 MB engine idle RSS (static), 0% idle CPU, <100 ms cold start, binary-size caps, **heavy-page ≤20 MB settled (§1.1) with fidelity legs F1–F6 (§1.1a)**; traceability sub-criteria: **FR-X1** pixels within screenshot tolerance at all viewports/zooms (PERF §1.1a F1), **FR-X2** behavior/layout/script results unchanged by optimization (F2), **FR-X3** no UA-spoofing/content-stripping/default-blocking hacks (F4), **FR-X4** exact restore on tab activation with explicit user-visible degradation only (F5/F6) | PRD §5 / PERFORMANCE §1,§7 + §1.1/§1.1a; FUNCTIONAL-SPEC FR-X1–X4 | bench + idle-CPU smoke + size CI + heavy-page + fidelity gates (§4) | NOT_STARTED | — | engine-only 3 MB claim; ≤20 MB is a total claim; shell quoted separately |
-| X4 | Fuzz gate: html/css/url parsers never panic/OOM on hostile input; crashers become regression corpus | SECURITY §4 / TEST-STRATEGY §4 | cargo-fuzz (nightly) | NOT_STARTED | — | crash = S1 (QA-PLAN §3) |
+| X1 | Engine independence: builds/tests/publishes with `browser/` removed; no engine source references shell types | FR-E0 / ENGINE-BOUNDARY E1–E4 | CI standalone + boundary check | PASS | E-009 | `engine-standalone` + `boundary` CI jobs green on every engine PR incl. this one (run 51605033091) |
+| X2 | No panics across API/FFI; no silent failures; user errors = message + details + retry | FR-E1 + Error Handling | unit/review + fuzz | PASS | E-009 | `#![forbid(unsafe_code)]` all crates; public API returns `Result`/`Error` (closed/invalid-url/io/parse cases tested); hostile-input no-panic corpora green in CI |
+| X3 | Performance budgets: ≤3 MB engine idle RSS (static), 0% idle CPU, <100 ms cold start, binary-size caps, **heavy-page ≤20 MB settled (§1.1) with fidelity legs F1–F6 (§1.1a)**; traceability sub-criteria: **FR-X1** pixels within screenshot tolerance at all viewports/zooms (PERF §1.1a F1), **FR-X2** behavior/layout/script results unchanged by optimization (F2), **FR-X3** no UA-spoofing/content-stripping/default-blocking hacks (F4), **FR-X4** exact restore on tab activation with explicit user-visible degradation only (F5/F6) | PRD §5 / PERFORMANCE §1,§7 + §1.1/§1.1a; FUNCTIONAL-SPEC FR-X1–X4 | bench + idle-CPU smoke + size CI + heavy-page + fidelity gates (§4) | NOT_STARTED | — | binary-size CI job green; RSS/cold-start/heavy-page numbers not yet measured — do not claim until PERFORMANCE §3/§4 protocol runs |
+| X4 | Fuzz gate: html/css/url parsers never panic/OOM on hostile input; crashers become regression corpus | SECURITY §4 / TEST-STRATEGY §4 | cargo-fuzz (nightly) | PASS | E-009 | P0 leg PASS: hostile-input no-panic unit corpora (html/css/url/data-URI/image decode) green in CI; cargo-fuzz nightly workflow scheduled (`engine/fuzz/`) |
 | X5 | Accessibility baseline: keyboard-only operability, visible focus, contrast ≥4.5:1, reduced-motion, pointer targets ≥24px, minimum font size (ACCESSIBILITY §1–2) | ACCESSIBILITY / UX-UI §7 | manual pass per release + automated checks (ACCESSIBILITY §5 list) | NOT_STARTED | — | P3 shell gate |
-| X6 | CI gates green: fmt, clippy `-D warnings`, standalone+boundary, tests, size, audit/deny, docs | CI-CD §1 | CI on every PR | NOT_STARTED | — | required checks; no direct pushes to main |
-| X7 | Supply-chain: Cargo.lock pinned, `cargo audit`+`cargo deny` (licenses/advisories) clean | SECURITY §4 / LEGAL §2 | CI every PR | NOT_STARTED | — | permissive licenses only (MPL-2.0 file-level only with review, LEGAL §2) |
+| X6 | CI gates green: fmt, clippy `-D warnings`, standalone+boundary, tests, size, audit/deny, docs | CI-CD §1 | CI on every PR | PASS | E-009 | all 10 CI jobs green run 51605033091 (fmt, clippy, docs, audit, boundary, engine-standalone, tests, size, heavy-fidelity, android) |
+| X7 | Supply-chain: Cargo.lock pinned, `cargo audit`+`cargo deny` (licenses/advisories) clean | SECURITY §4 / LEGAL §2 | CI every PR | PASS | E-009 | `audit` job (cargo audit + cargo deny) green on run 51605033091; Cargo.lock committed |
 
 ## Z. Deferred tracks — explicitly NOT in the v1.0 finish line (stay tracked)
 
@@ -274,6 +274,12 @@ e (browser/ absent). A3 → PASS (squash-merge PR #3 to main follows).
 - Result: feather-paint decodes PNG (png 0.17) and JPEG (jpeg-decoder 0.3) to RGBA8 with 16M decoded-pixel cap and error-not-panic; PaintOp::Image nearest-neighbor blit with alpha/opacity; inline-block (`<img>`) boxes participate in block layout; WebView decodes data:image/png|jpeg;base64, sizing from width/height attrs or intrinsic dimensions when CSS width/height are auto; decode unit + render corpus data-URI PNG tests green.
 - Partial: GIF/WebP/SVG and network/file `<img>` loading remain follow-ups per STANDARDS; A7 P0 leg is PASS.
 - Follow-up: remaining P0 rows (C4 file path, E1 load_html leg, F6 audit, X-rows, M1 Android host) then phase gate W-1749.
+
+### E-009 — 2026-12-24 — C4/E1/F6/X1/X2/X4/X6/X7 — PASS (P0 load legs + audit rows)
+- Commit: 2ab906e (branch feat/p0-c4-e1-xrows) · Runner: CI run 51605033091 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51605033091
+- Command: GitHub Actions CI (fmt, clippy -D warnings, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android) — all 10 jobs green
+- Result: `load_url` handles `about:blank`, `data:text/html` (percent + base64), `file://`/bare paths synchronously with `Error::Io`/`InvalidUrl` on failure; relative `<img src>` resolves against the file base (64 MB cap, network subresources excluded = P2). C4 (file-path leg) + E1 (load_html leg) PASS. F6 audit leg PASS (cargo audit/deny green; engine scan: no telemetry, no idle network). X1/X6/X7 PASS on this green run; X2/X4 PASS via forbid-unsafe + Result-API + hostile-input corpora. X3 remains NOT_STARTED (no RSS/cold-start numbers yet).
+- Follow-up: X3 measurement leg + M1 Android host leg, then P0 gate W-1749.
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a

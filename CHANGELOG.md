@@ -6,6 +6,11 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **P0 load legs + audit rows (feat/p0-c4-e1-xrows):** `load_url` now
+  handles `about:blank`, `data:text/html` (percent + base64), and
+  `file://`/bare paths synchronously (C4 file-path leg, FR-C5); relative
+  `<img src>` resolves against the file base. TEST-RECORDS: C4, E1,
+  F6, X1, X2, X4, X6, X7 → PASS (E-009); X3 + M1 remain for the P0 gate.
 - **A7 P0 image PASS (feat/a7-images-decode):** `feather-paint` decodes
   PNG (`png` 0.17) and JPEG (`jpeg-decoder` 0.3) to RGBA8 under a 16M
   pixel cap, adds `PaintOp::Image` with alpha/opacity nearest-neighbor
