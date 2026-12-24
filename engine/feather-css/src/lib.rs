@@ -1393,7 +1393,7 @@ pub fn compute_styles(
             for prop in INHERITED {
                 let inherit_decl = match *prop {
                     "color" => Some(Declaration {
-                        property: prop.into(),
+                        property: (*prop).to_string(),
                         value: format!(
                             "rgb({},{},{})",
                             parent.color.r, parent.color.g, parent.color.b
@@ -1401,32 +1401,32 @@ pub fn compute_styles(
                         important: false,
                     }),
                     "font-family" => Some(Declaration {
-                        property: prop.into(),
+                        property: (*prop).to_string(),
                         value: parent.font_family.clone(),
                         important: false,
                     }),
                     "font-size" => Some(Declaration {
-                        property: prop.into(),
+                        property: (*prop).to_string(),
                         value: format!("{}px", parent.font_size),
                         important: false,
                     }),
                     "font-weight" => Some(Declaration {
-                        property: prop.into(),
+                        property: (*prop).to_string(),
                         value: parent.font_weight.to_string(),
                         important: false,
                     }),
                     "line-height" => Some(Declaration {
-                        property: prop.into(),
+                        property: (*prop).to_string(),
                         value: parent.line_height.to_string(),
                         important: false,
                     }),
                     "text-align" => Some(Declaration {
-                        property: prop.into(),
+                        property: (*prop).to_string(),
                         value: parent.text_align.clone(),
                         important: false,
                     }),
                     "visibility" => Some(Declaration {
-                        property: prop.into(),
+                        property: (*prop).to_string(),
                         value: parent.visibility.clone(),
                         important: false,
                     }),
@@ -1547,8 +1547,8 @@ mod tests {
         let css = parse_stylesheet("div { margin: 10px 20px; font-size: 12px; }", 1280);
         let cs = compute_styles(&doc, &css, 1280);
         let st = cs.get(&div).expect("div");
-        assert_eq!(st.margin_top.value_px(16.0, 800, 1280), Some(10.0));
-        assert_eq!(st.margin_right.value_px(16.0, 800, 1280), Some(20.0));
+        assert_eq!(st.margin_top.value_px(16.0, 800.0, 1280.0), Some(10.0));
+        assert_eq!(st.margin_right.value_px(16.0, 800.0, 1280.0), Some(20.0));
         assert_eq!(st.font_size, 12.0);
     }
 
