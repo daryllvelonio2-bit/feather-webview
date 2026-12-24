@@ -242,6 +242,15 @@ pub struct WebView {
     scroll_y: f32,
     /// IME composition text (M1): pending text entry, capped.
     ime_text: String,
+    /// JS engine (B1/P1): created lazily on first script execution so
+    /// the static/no-JS path never pays Boa init (X3 static budget).
+    #[cfg(feature = "js")]
+    js_engine: Option<feather_js::BoaEngine>,
+    /// Script bodies collected from the page during load (B1):
+    /// classic `<script>` blocks in document order; executed on
+    /// load when JS is enabled, deferred otherwise (FR-B5).
+    #[cfg(feature = "js")]
+    page_scripts: Vec<String>,
 }
 
 impl WebView {
@@ -264,6 +273,10 @@ impl WebView {
             paused: false,
             scroll_y: 0.0,
             ime_text: String::new(),
+            #[cfg(feature = "js")]
+            js_engine: None,
+            #[cfg(feature = "js")]
+            page_scripts: Vec::new(),
         }
     }
 
@@ -371,6 +384,66 @@ impl WebView {
         let stylesheet = feather_css::parse_stylesheet(&css_text, self.size.0);
         self.styles = feather_css::compute_styles(&doc, &stylesheet, self.size.0);
         self.images = collect_images(&doc, &mut self.styles, &url);
+        // B1: collect classic <script> bodies (document order) and
+        // run them against the bridged document when JS is enabled.
+        // Errors are page errors (FR-B1): logged, never fatal.
+        #[cfg(feature = "js")]
+        {
+            fn collect_scripts(
+                doc: &feather_dom::Document,
+                id: feather_dom::NodeId,
+                out: &mut Vec<String>,
+            ) {
+                // Skip non-executable types (module/json/etc.);
+                // empty/absent/text/javascript types run (B6 leg).
+                if doc.tag_name(id) == "script" {
+                    let ty = doc
+                        .get_attr(id, "type")
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if ty.is_empty() || ty == "text/javascript" || ty == "application/javascript" {
+                        let body = doc.text_content(id);
+                        if !body.trim().is_empty() {
+                            out.push(body);
+                        }
+                    }
+                }
+                for &child in doc.children_of(id) {
+                    collect_scripts(doc, child, out);
+                }
+            }
+            let mut scripts = Vec::new();
+            collect_scripts(&doc, doc.document_node(), &mut scripts);
+            self.page_scripts = scripts;
+            if self.javascript_enabled {
+                use feather_js::JsEngine as _;
+                // Bridge the freshly parsed document so scripts see
+                // the page (mutation reflects in layout/paint, FR-B2).
+                let bridge_doc = doc.clone();
+                let engine = self
+                    .js_engine
+                    .get_or_insert_with(feather_js::BoaEngine::new);
+                engine
+                    .bridge()
+                    .lock()
+                    .expect("dom mutex poisoned")
+                    .set_document(bridge_doc);
+                for script in &self.page_scripts {
+                    if let Err(e) = engine.eval(script) {
+                        tracing::warn!(target: "feather_webview", "page script failed: {e}");
+                    }
+                }
+                // Adopt script-mutated document (FR-B2 round-trip).
+                let mutated = engine
+                    .bridge()
+                    .lock()
+                    .expect("dom mutex poisoned")
+                    .with_document_clone();
+                self.document = mutated;
+                self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
+            }
+        }
         let found_title = doc.title();
         self.document = doc;
         if let Some(title) = &found_title {
@@ -383,20 +456,61 @@ impl WebView {
         Ok(())
     }
 
-    /// Evaluate JavaScript, returning its JSON value (P1+).
+    /// Evaluate JavaScript, returning its JSON value (B1/P1).
+    ///
+    /// With scripts enabled (`javascript_enabled`), the lazily
+    /// created Boa engine runs against the bridged document; page
+    /// errors surface as [`Error::Js`] and never crash the host
+    /// (FR-B1). With JS disabled, returns [`Error::Js`] and the
+    /// document keeps its `<noscript>` content (FR-B5).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Js`] when JavaScript is disabled or unavailable
-    /// in this build, and [`Error::Closed`] when closed.
+    /// Returns [`Error::Js`] when JavaScript is disabled or the
+    /// script raises, [`Error::Closed`] when closed.
     pub fn eval(&mut self, script: &str) -> Result<JsValue, Error> {
         self.ensure_open()?;
         if !self.javascript_enabled {
             return Err(Error::Js("javascript disabled".into()));
         }
-        Err(Error::Js(format!(
-            "script engine not initialized yet (P1): {script}"
-        )))
+        #[cfg(feature = "js")]
+        {
+            use feather_js::JsEngine as _;
+            let engine = self
+                .js_engine
+                .get_or_insert_with(feather_js::BoaEngine::new);
+            match engine.eval(script) {
+                Ok(json) => {
+                    let value: JsValue = serde_json::from_str(&json).unwrap_or(JsValue::Null);
+                    Ok(value)
+                }
+                Err(e) => Err(Error::Js(e.to_string())),
+            }
+        }
+        #[cfg(not(feature = "js"))]
+        {
+            Err(Error::Js("javascript support not compiled in".into()))
+        }
+    }
+
+    /// Run one event-loop turn (timers/microtasks, B4/G1): executes
+    /// due timers against the bridged document. Returns tasks run.
+    pub fn run_event_loop_turn(&mut self) -> usize {
+        #[cfg(feature = "js")]
+        {
+            use feather_js::JsEngine as _;
+            if !self.javascript_enabled {
+                return 0;
+            }
+            let engine = self
+                .js_engine
+                .get_or_insert_with(feather_js::BoaEngine::new);
+            engine.run_event_loop_turn()
+        }
+        #[cfg(not(feature = "js"))]
+        {
+            0
+        }
     }
 
     /// Deliver a host→JS invocation (API-SPEC §3/§4).

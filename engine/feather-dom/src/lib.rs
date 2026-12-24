@@ -286,6 +286,76 @@ impl Document {
         }
     }
 
+    /// Mutable attribute write for the JS bridge (B2): sets/replaces
+    /// `name` on an element node, bumping `version` so style/layout
+    /// invalidate. Returns `false` for non-element/stale nodes.
+    pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) -> bool {
+        let Ok(node) = self.node_mut(id) else {
+            return false;
+        };
+        match &mut node.data {
+            NodeData::Element(el) => {
+                if let Some(existing) = el.attrs.iter_mut().find(|(n, _)| n == name) {
+                    existing.1 = value.to_owned();
+                } else {
+                    el.attrs.push((name.to_owned(), value.to_owned()));
+                }
+                self.version = self.version.wrapping_add(1);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Replace a node's text content (B2 `textContent` setter):
+    /// clears children and installs one text node (or none for "").
+    /// Bumps `version`. Returns `false` for stale ids.
+    pub fn set_text_content(&mut self, id: NodeId, text: &str) -> bool {
+        if self.node(id).is_err() {
+            return false;
+        }
+        if let Ok(node) = self.node_mut(id) {
+            node.children.clear();
+        }
+        if !text.is_empty() {
+            let _ = self.append_text(id, text);
+        }
+        self.version = self.version.wrapping_add(1);
+        true
+    }
+
+    /// Append `child` under `parent` (B2 `appendChild`): detaches
+    /// from any previous parent first. Bumps `version`. Stub-child
+    /// guard: appending a node to itself or its descendant fails.
+    pub fn append_existing(&mut self, parent: NodeId, child: NodeId) -> bool {
+        if self.node(parent).is_err() || self.node(child).is_err() {
+            return false;
+        }
+        // Cycle guard: child must not be an ancestor of parent.
+        let mut cursor = Some(parent);
+        while let Some(id) = cursor {
+            if id == child {
+                return false;
+            }
+            cursor = self.parent_of(id);
+        }
+        if let Some(old) = self.parent_of(child) {
+            if let Ok(old_node) = self.node_mut(old) {
+                old_node.children.retain(|c| *c != child);
+            }
+        }
+        if let Ok(child_node) = self.node_mut(child) {
+            child_node.parent = Some(parent);
+        }
+        if let Ok(parent_node) = self.node_mut(parent) {
+            if !parent_node.children.contains(&child) {
+                parent_node.children.push(child);
+            }
+        }
+        self.version = self.version.wrapping_add(1);
+        true
+    }
+
     /// First element (depth-first, document order) with `tag`, if any.
     pub fn find_first_by_tag(&self, tag: &str) -> Option<NodeId> {
         fn walk(doc: &Document, id: NodeId, tag: &str) -> Option<NodeId> {
