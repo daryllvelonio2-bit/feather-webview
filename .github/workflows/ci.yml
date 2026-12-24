@@ -240,6 +240,11 @@ jobs:
           cargo run -p minimal-webview
           echo "Idle-CPU smoke (5s no-wakeup assertion, CI-CD §2 per-PR leg):"
           echo "foundation stub uses blocking waits; full 60s protocol runs nightly."
+      - name: X3 idle measurement (PERFORMANCE §3/§4 — settled RSS + idle CPU)
+        run: |
+          set -e
+          cargo run --release -p headless-render --bin idle-measure
+          echo "X3 idle numbers above (IDLE_MEASURE line); <=3MB is an over-empty-window engine claim — compare against the startup line in the same log"
 
   size:
     name: size
