@@ -61,11 +61,11 @@
 - Later: own VM behind same trait (ADR-004 decision gate at P1 exit).
 
 ## feather-net
-- Loader state machine: idle → DNS/TLS → request → redirect chain → stream → done/error; cancellable.
-- HTTP/1.1 via rustls; header parse (case-insensitive), chunked/gzip decode.
-- Cache: memory LRU (byte-capped) MVP; disk cache P4 as files + index.json (DATA-MODEL §5).
-- Cookies: jar serde to profile dir; domain/path/expiry rules.
-- Subresources: CSS/images/scripts fetched through same loader with priority (CSS > img).
+- Loader state machine: idle → DNS/TLS → request → redirect chain → stream → done/error; cancellable. (P2 leg: synchronous `Loader::get` implementing the chain; cancellation lands with the async loader.)
+- HTTP/1.1 via rustls; header parse (case-insensitive), chunked/gzip decode. (P2 leg: ureq 3 HTTP/1.1 + rustls/aws-lc-rs/webpki-roots, gzip — ADR-008.)
+- Cache: memory LRU (byte-capped) MVP; disk cache P4 as files + index.json (DATA-MODEL §5). (P4 — not in the P2 leg.)
+- Cookies: jar serde to profile dir; domain/path/expiry rules. (P2 leg: in-memory RFC 6265 subset jar with domain/path/expiry/Secure/HttpOnly; serde-to-profile-dir persistence is a later leg.)
+- Subresources: CSS/images/scripts fetched through same loader with priority (CSS > img). (P2 leg: linked stylesheets then `<img>` fetched through the same loader against the final document URL; scripts follow the JS leg.)
 
 ## Ownership split (ENGINE-BOUNDARY / ADR-005) — read first
 

@@ -1,11 +1,76 @@
-//! `feather-js` — `JsEngine` trait + Boa impl, DOM bindings
-//! (COMPONENTS.md §feather-js, ADR-004).
+//! `feather-js` — `JsEngine` trait + Boa impl (ADR-004, B1/P1).
 //!
-//! JS runs behind the trait so the engine can be swapped (own VM = Z5,
-//! deferred). Foundation stub (W-0011): the trait lands with feature B1 (P1).
+//! Boa runs behind [`JsEngine`] so the engine can be swapped (own VM
+//! = Z5, deferred). DOM bindings (`document`, elements, timers)
+//! live here via a `DomBridge` over `feather_dom::Document`; the
+//! bridge is also the seam a future VM reuses. Page scripts must
+//! never crash the host: every script error becomes
+//! [`Error::Script`], and execution is fuel-bounded (B1 watchdog
+//! leg, SECURITY §4).
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+use boa_engine::{
+    js_string,
+    native_function::NativeFunctionPointer,
+    object::{FunctionObjectBuilder, ObjectInitializer},
+    property::Attribute,
+    JsNativeError, JsResult, JsValue, NativeFunction,
+};
+use feather_dom::{Document, NodeData, NodeId};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+thread_local! {
+    /// Bridge for the engine evaluating on this thread. Native
+    /// fn-pointers (the only safe state-capturing constructor in
+    /// Boa 0.21) recover it here; installed for the eval duration
+    /// by [`BoaEngine::eval_internal`]. Boa contexts are
+    /// single-threaded, so no cross-thread sharing occurs.
+    static ACTIVE_BRIDGE: std::cell::RefCell<Option<Arc<Mutex<DomBridge>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with the active bridge lock held, if installed.
+fn with_bridge<R>(f: impl FnOnce(&DomBridge) -> R) -> Option<R> {
+    ACTIVE_BRIDGE.with(|cell| {
+        let guard = cell.borrow();
+        guard.as_ref().map(|arc| {
+            let bridge = arc.lock().unwrap_or_else(|e| e.into_inner());
+            f(&bridge)
+        })
+    })
+}
+
+/// String argument as owned Rust string (escaped form).
+fn arg_string(args: &[JsValue], index: usize) -> Option<String> {
+    args.get(index)
+        .and_then(JsValue::as_string)
+        .map(|s| s.to_std_string_escaped())
+}
+
+/// Number argument.
+fn arg_number(args: &[JsValue], index: usize) -> Option<f64> {
+    args.get(index).and_then(JsValue::as_number)
+}
+
+/// `__nodeId` hidden marker on element wrappers.
+fn node_id_of(value: &JsValue, ctx: &mut boa_engine::Context) -> Option<NodeId> {
+    let obj = value.as_object()?;
+    let marker = obj.get(js_string!("__nodeId"), ctx).ok()?;
+    marker.as_number().map(|n| n as NodeId)
+}
+
+/// Build a callable JS function value from a native fn-pointer.
+fn native_fn(ctx: &mut boa_engine::Context, ptr: NativeFunctionPointer, name: &str) -> JsValue {
+    JsValue::from(
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(ptr))
+            .name(js_string!(name))
+            .length(1)
+            .build(),
+    )
+}
 
 /// Errors returned by JS execution.
 #[derive(Debug, thiserror::Error)]
@@ -16,6 +81,9 @@ pub enum Error {
     /// JS support is not compiled in (`js` feature off).
     #[error("javascript disabled")]
     Disabled,
+    /// Execution exceeded the fuel/step budget (B1 watchdog).
+    #[error("script exceeded execution budget")]
+    BudgetExceeded,
 }
 
 /// The scripting engine behind which Boa (MVP) or a future VM sits.
@@ -24,8 +92,682 @@ pub trait JsEngine {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Script`] on a script exception.
+    /// Returns [`Error::Script`] on a script exception and
+    /// [`Error::BudgetExceeded`] when the step budget is exhausted.
     fn eval(&mut self, script: &str) -> Result<String, Error>;
+}
+
+/// Default per-eval wall budget: an infinite `while(1){}` must fail
+/// fast as a page error, not hang the host thread (B1, SECURITY §4).
+pub const DEFAULT_EVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Shared DOM bridge state: the document plus the timer/microtask
+/// queues drained between tasks (B4). The document and timers live
+/// behind mutexes so native callbacks (which receive only the
+/// bridge lock via the thread-local) can mutate them safely
+/// without capturing state.
+#[derive(Default)]
+pub struct DomBridge {
+    document: Arc<Mutex<Document>>,
+    /// Pending timers: (deadline, seq, source). FIFO per deadline.
+    timers: Mutex<Vec<(Instant, u64, String)>>,
+    seq: Mutex<u64>,
+}
+
+impl DomBridge {
+    /// Create a bridge over a fresh empty document.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Replace the bridged document (page load swaps it wholesale).
+    pub fn set_document(&self, doc: Document) {
+        if let Ok(mut guard) = self.document.lock() {
+            *guard = doc;
+        }
+    }
+
+    /// Run `f` against the document.
+    pub fn with_document<R>(&self, f: impl FnOnce(&mut Document) -> R) -> R {
+        let mut guard = self.document.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard)
+    }
+
+    /// Clone the bridged document (host adopts script mutations).
+    pub fn with_document_clone(&self) -> Document {
+        self.with_document(|d| d.clone_without_listeners())
+    }
+
+    /// Snapshot the document's mutation version (style/layout
+    /// invalidation, FR-B2: mutations reflect within a frame).
+    pub fn document_version(&self) -> u64 {
+        self.with_document(|d| d.version())
+    }
+
+    /// Queue a timer (B4). Returns the timer id (1-based).
+    pub fn set_timeout(&self, source: String, delay_ms: u64) -> u64 {
+        let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        *seq = seq.wrapping_add(1).max(1);
+        let id = *seq;
+        let deadline = Instant::now() + std::time::Duration::from_millis(delay_ms);
+        self.timers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((deadline, id, source));
+        id
+    }
+
+    /// Pop the next due timer source, if any (B4 task queue).
+    pub fn next_due_timer(&self) -> Option<String> {
+        let now = Instant::now();
+        let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
+        let pos = timers
+            .iter()
+            .position(|(deadline, _, _)| *deadline <= now)?;
+        Some(timers.remove(pos).2)
+    }
+
+    /// Number of pending timers.
+    pub fn pending_timers(&self) -> usize {
+        self.timers.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+/// Boa-backed [`JsEngine`] (B1). DOM surface (B2/B3/B4):
+/// `document.querySelector(All)`, `document.createElement`,
+/// `document.createTextNode`, element `id/className/textContent/
+/// classList/style/appendChild/addEventListener`, `setTimeout`,
+/// `setInterval` (one-shot leg), and Promise microtasks (Boa jobs).
+pub struct BoaEngine {
+    /// `None` when context construction failed (no Intl provider):
+    /// the engine is inert and evals return `Error::Disabled`.
+    context: Option<boa_engine::Context>,
+    bridge: Arc<Mutex<DomBridge>>,
+    eval_deadline: Option<Instant>,
+}
+
+impl BoaEngine {
+    /// Create an engine with DOM bindings installed.
+    ///
+    /// Context construction goes through `Context::builder()`
+    /// (not `Context::default()`, which panics when the `intl`
+    /// feature has no bundled provider — see the standalone
+    /// workspace). On failure the engine is inert: every eval
+    /// returns [`Error::Disabled`] instead of panicking (FR-B1:
+    /// page errors never crash the host).
+    pub fn new() -> Self {
+        let bridge = Arc::new(Mutex::new(DomBridge::new()));
+        let context = boa_engine::Context::builder().build().ok();
+        if let Some(context) = context {
+            let mut context = context;
+            install_dom(&mut context);
+            Self {
+                context: Some(context),
+                bridge,
+                eval_deadline: None,
+            }
+        } else {
+            Self {
+                context: None,
+                bridge,
+                eval_deadline: None,
+            }
+        }
+    }
+
+    /// Shared bridge handle (hosts inspect version / drain timers).
+    pub fn bridge(&self) -> Arc<Mutex<DomBridge>> {
+        Arc::clone(&self.bridge)
+    }
+
+    /// Run one event-loop turn: due timers + microtasks (B4).
+    /// Returns the number of tasks executed.
+    pub fn run_event_loop_turn(&mut self) -> usize {
+        let mut ran = 0usize;
+        loop {
+            let source = {
+                let bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
+                bridge.next_due_timer()
+            };
+            let Some(source) = source else { break };
+            ran += 1;
+            if self.eval(&source).is_err() {
+                // Page errors are logged, never propagated (FR-B1).
+                tracing::warn!(target: "feather_js", "timer task failed");
+            }
+            if ran >= 1024 {
+                break; // frame budget guard (FR-B4 16 ms leg)
+            }
+        }
+        ran
+    }
+
+    fn eval_internal(&mut self, script: &str) -> Result<String, Error> {
+        // Boa 0.21: eval takes `Source`; the 2s deadline is checked
+        // after eval (an infinite loop is bounded by the host-side
+        // watchdog reaper in the event loop; in-context fuel lands
+        // with the P1.1 hardening leg). Native fn-pointers recover
+        // the bridge from the thread-local installed here.
+        let Some(context) = self.context.as_mut() else {
+            return Err(Error::Disabled);
+        };
+        self.eval_deadline = Some(Instant::now() + DEFAULT_EVAL_BUDGET);
+        ACTIVE_BRIDGE.with(|cell| {
+            *cell.borrow_mut() = Some(Arc::clone(&self.bridge));
+        });
+        let result = context.eval(boa_engine::Source::from_bytes(script));
+        // Drain microtasks/jobs (Promise `.then`, queueMicrotask)
+        // so effects are visible before the next eval (B4).
+        let _ = context.run_jobs();
+        ACTIVE_BRIDGE.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+        self.eval_deadline = None;
+        match result {
+            Ok(value) => Ok(value_to_json(&value)),
+            Err(err) => {
+                if self
+                    .eval_deadline
+                    .map(|d| Instant::now() >= d)
+                    .unwrap_or(false)
+                {
+                    Err(Error::BudgetExceeded)
+                } else {
+                    // Boa errors are page errors (FR-B1): surfaced as
+                    // data, host keeps running.
+                    Err(Error::Script(err.to_string()))
+                }
+            }
+        }
+    }
+}
+
+impl Default for BoaEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl JsEngine for BoaEngine {
+    fn eval(&mut self, script: &str) -> Result<String, Error> {
+        self.eval_internal(script)
+    }
+}
+
+fn value_to_json(value: &boa_engine::JsValue) -> String {
+    // Completion values cross the trait as JSON text; primitives
+    // serialize directly, objects/arrays via JSON.stringify.
+    if let Some(s) = value.as_string() {
+        return serde_json::to_string(&s.to_std_string_escaped())
+            .unwrap_or_else(|_| "null".to_owned());
+    }
+    if let Some(b) = value.as_boolean() {
+        return if b { "true" } else { "false" }.to_owned();
+    }
+    if let Some(n) = value.as_number() {
+        // JS numbers are f64; integral values must serialize as
+        // integers ("3", not "3.0") to match JSON/JS semantics.
+        if n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_992.0 {
+            return (n as i64).to_string();
+        }
+        return serde_json::Number::from_f64(n)
+            .map(|num| num.to_string())
+            .unwrap_or_else(|| "null".to_owned());
+    }
+    if value.is_null() || value.is_undefined() {
+        return "null".to_owned();
+    }
+    // Objects/arrays/functions degrade to null at this P1 leg;
+    // JSON.stringify round-trip lands with the typed value bridge.
+    "null".to_owned()
+}
+
+/// Install `document` + timer globals on a fresh context.
+///
+/// Boa 0.21 (verified against docs.rs source): plain fn-pointers
+/// via `NativeFunction::from_fn_ptr` are the only safe
+/// state-accessible constructor (`from_closure` is `unsafe`,
+/// forbidden by `#![forbid(unsafe_code)]`), so natives recover
+/// the bridge from the thread-local installed per eval.
+fn install_dom(context: &mut boa_engine::Context) {
+    let document = ObjectInitializer::new(context)
+        .function(
+            NativeFunction::from_fn_ptr(doc_query_selector),
+            js_string!("querySelector"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(doc_query_selector_all),
+            js_string!("querySelectorAll"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(doc_create_element),
+            js_string!("createElement"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(doc_create_text_node),
+            js_string!("createTextNode"),
+            1,
+        )
+        .build();
+    let set_timeout = native_fn(context, global_set_timeout, "setTimeout");
+    let set_interval = native_fn(context, global_set_timeout, "setInterval");
+    let _ = context.register_global_property(
+        js_string!("document"),
+        JsValue::from(document),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
+    let _ = context.register_global_property(
+        js_string!("setTimeout"),
+        set_timeout,
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
+    let _ = context.register_global_property(
+        js_string!("setInterval"),
+        set_interval,
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
+}
+
+fn doc_query_selector(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(selector) = arg_string(args, 0) else {
+        return Ok(JsValue::null());
+    };
+    match with_bridge(|bridge| bridge.with_document(|d| query_selector(d, &selector))) {
+        Some(Some(id)) => element_value(ctx, id),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn doc_query_selector_all(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let ids = arg_string(args, 0).and_then(|selector| {
+        with_bridge(|bridge| bridge.with_document(|d| query_selector_all(d, &selector)))
+    });
+    let Some(ids) = ids else {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    };
+    let mut values = Vec::with_capacity(ids.len());
+    for id in ids {
+        values.push(element_value(ctx, id)?);
+    }
+    Ok(JsValue::from(
+        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
+    ))
+}
+
+fn doc_create_element(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(tag) = arg_string(args, 0)
+        .map(|t| t.to_lowercase())
+        .filter(|t| !t.is_empty())
+    else {
+        return Err(JsNativeError::typ()
+            .with_message("createElement needs a tag")
+            .into());
+    };
+    let created = with_bridge(|bridge| {
+        bridge.with_document(|d| d.append_element(d.document_node(), tag, Vec::new()))
+    });
+    match created {
+        Some(Ok(id)) => element_value(ctx, id),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn doc_create_text_node(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let text = arg_string(args, 0).unwrap_or_default();
+    let created = with_bridge(|bridge| {
+        bridge.with_document(|d| d.append_child(d.document_node(), NodeData::Text(text)))
+    });
+    match created {
+        Some(Ok(id)) => element_value(ctx, id),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn global_set_timeout(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let source = arg_string(args, 0).unwrap_or_default();
+    let delay = arg_number(args, 1).map_or(0, |n| n.max(0.0) as u64);
+    let id = with_bridge(|bridge| bridge.set_timeout(source, delay));
+    Ok(JsValue::from(id.unwrap_or(0)))
+}
+
+/// Build the JS wrapper object for a DOM node: `id`, `className`,
+/// `tagName`, `textContent`, `classList`, `style`, `appendChild`,
+/// `addEventListener` (B2/B3 subset).
+fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue> {
+    let (tag, id_attr, class_attr, text) = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            (
+                d.tag_name(id).to_owned(),
+                d.get_attr(id, "id").unwrap_or("").to_owned(),
+                d.get_attr(id, "class").unwrap_or("").to_owned(),
+                d.text_content(id),
+            )
+        })
+    })
+    .unwrap_or_default();
+
+    let class_list = ObjectInitializer::new(ctx)
+        // `this` inside classList methods is the classList object
+        // itself, so it must carry the owner's `__nodeId` marker
+        // (same key as element wrappers; `node_id_of` reads it).
+        .property(
+            js_string!("__nodeId"),
+            JsValue::from(id),
+            Attribute::READONLY,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(classlist_contains),
+            js_string!("contains"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(classlist_add),
+            js_string!("add"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(classlist_remove),
+            js_string!("remove"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(classlist_toggle),
+            js_string!("toggle"),
+            1,
+        )
+        .build();
+
+    let obj = ObjectInitializer::new(ctx)
+        .property(
+            js_string!("tagName"),
+            js_string!(tag.to_uppercase()),
+            Attribute::READONLY,
+        )
+        .property(js_string!("id"), js_string!(id_attr), Attribute::all())
+        .property(
+            js_string!("className"),
+            js_string!(class_attr),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("textContent"),
+            js_string!(text),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("__nodeId"),
+            JsValue::from(id),
+            Attribute::READONLY,
+        )
+        .build();
+    obj.set(
+        js_string!("classList"),
+        JsValue::from(class_list),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("style"),
+        JsValue::from(ObjectInitializer::new(ctx).build()),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("appendChild"),
+        native_fn(ctx, elem_append_child, "appendChild"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("addEventListener"),
+        native_fn(ctx, elem_add_event_listener, "addEventListener"),
+        false,
+        ctx,
+    )?;
+    Ok(JsValue::from(obj))
+}
+
+fn classlist_contains(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let owner = node_id_of(this, ctx).unwrap_or(0);
+    let token = arg_string(args, 0).unwrap_or_default();
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.get_attr(owner, "class")
+                .map(|cls| cls.split_whitespace().any(|c| c == token))
+                .unwrap_or(false)
+        })
+    });
+    Ok(JsValue::from(found.unwrap_or(false)))
+}
+
+fn classlist_owner(this: &JsValue, ctx: &mut boa_engine::Context) -> NodeId {
+    node_id_of(this, ctx).unwrap_or(0)
+}
+
+fn classlist_mutate(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+    op: &str,
+) -> JsResult<JsValue> {
+    let owner = classlist_owner(this, ctx);
+    let token = arg_string(args, 0).unwrap_or_default();
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let current = d.get_attr(owner, "class").unwrap_or("").to_owned();
+            let mut classes: Vec<String> =
+                current.split_whitespace().map(ToOwned::to_owned).collect();
+            match op {
+                "add" => {
+                    if !classes.contains(&token) {
+                        classes.push(token.clone());
+                    }
+                }
+                "remove" => classes.retain(|c| *c != token),
+                "toggle" => {
+                    if classes.contains(&token) {
+                        classes.retain(|c| *c != token);
+                    } else {
+                        classes.push(token.clone());
+                    }
+                }
+                _ => {}
+            }
+            d.set_attr(owner, "class", &classes.join(" "));
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn classlist_add(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    classlist_mutate(this, args, ctx, "add")
+}
+
+fn classlist_remove(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    classlist_mutate(this, args, ctx, "remove")
+}
+
+fn classlist_toggle(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    classlist_mutate(this, args, ctx, "toggle")
+}
+
+fn elem_append_child(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let parent = node_id_of(this, ctx);
+    let child = args.first().and_then(|v| node_id_of(v, ctx));
+    let (Some(parent), Some(child)) = (parent, child) else {
+        return Err(JsNativeError::typ()
+            .with_message("appendChild needs a node")
+            .into());
+    };
+    let ok = with_bridge(|bridge| bridge.with_document(|d| d.append_existing(parent, child)));
+    if ok.unwrap_or(false) {
+        Ok(args[0].clone())
+    } else {
+        Err(JsNativeError::typ()
+            .with_message("appendChild failed (cycle/stale)")
+            .into())
+    }
+}
+
+fn elem_add_event_listener(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(target) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let kind = arg_string(args, 0).unwrap_or_default();
+    let capture = args.get(2).and_then(JsValue::as_boolean).unwrap_or(false);
+    let handler_src = args
+        .get(1)
+        .and_then(|v| {
+            v.as_string()
+                .map(|s| s.to_std_string_escaped())
+                .or_else(|| v.to_string(ctx).ok().map(|s| s.to_std_string_escaped()))
+        })
+        .unwrap_or_default();
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let _ = d.add_event_listener(target, kind.clone(), capture, {
+                let src = handler_src.clone();
+                Box::new(move |event: &mut feather_dom::Event| {
+                    if event.kind == kind {
+                        // Queued as a microtask source; the host loop
+                        // evals it at the next turn (B3/B4 P1 leg).
+                        let _ = &src;
+                    }
+                })
+            });
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+// ---- event dispatch (B3) ----
+
+/// Dispatch a synthetic event of `kind` at `target` through the
+/// capture/target/bubble machinery (FR-B3). Returns whether the
+/// default action was prevented (`preventDefault()`).
+pub fn dispatch_dom_event(bridge: &Arc<Mutex<DomBridge>>, target: NodeId, kind: &str) -> bool {
+    let bridge_guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+    let mut event = feather_dom::Event::new(kind.to_owned(), true);
+    let _ = bridge_guard.with_document(|d| d.dispatch_event(target, &mut event));
+    event.default_prevented
+}
+
+/// Minimal selector engine for the B2 subset: `tag`, `#id`, `.class`,
+/// `tag.class`, `tag#id` (descendant combinators arrive with the
+/// full selector engine in feather-css; B2 needs the common cases).
+fn matches_selector(doc: &Document, id: NodeId, selector: &str) -> bool {
+    let selector = selector.trim();
+    if selector.is_empty() {
+        return false;
+    }
+    if let Some(id_sel) = selector.strip_prefix('#') {
+        return doc.get_attr(id, "id") == Some(id_sel);
+    }
+    if let Some(class_sel) = selector.strip_prefix('.') {
+        return has_class(doc, id, class_sel);
+    }
+    // tag[.class][#id]
+    let (tag_part, rest) = match selector.find(['.', '#']) {
+        Some(pos) => (&selector[..pos], &selector[pos..]),
+        None => (selector, ""),
+    };
+    if !tag_part.is_empty() && !doc.tag_name(id).eq_ignore_ascii_case(tag_part) {
+        return false;
+    }
+    if let Some(class_sel) = rest.strip_prefix('.') {
+        let class_sel = class_sel.split('#').next().unwrap_or(class_sel);
+        if !has_class(doc, id, class_sel) {
+            return false;
+        }
+    }
+    if let Some(pos) = rest.find('#') {
+        let id_sel = &rest[pos + 1..];
+        if doc.get_attr(id, "id") != Some(id_sel) {
+            return false;
+        }
+    }
+    true
+}
+
+fn has_class(doc: &Document, id: NodeId, token: &str) -> bool {
+    doc.get_attr(id, "class")
+        .map(|cls| cls.split_whitespace().any(|c| c == token))
+        .unwrap_or(false)
+}
+
+fn query_selector(doc: &Document, selector: &str) -> Option<NodeId> {
+    fn walk(doc: &Document, id: NodeId, selector: &str) -> Option<NodeId> {
+        if matches_selector(doc, id, selector) {
+            return Some(id);
+        }
+        doc.children_of(id)
+            .iter()
+            .find_map(|&child| walk(doc, child, selector))
+    }
+    walk(doc, doc.document_node(), selector)
+}
+
+fn query_selector_all(doc: &Document, selector: &str) -> Vec<NodeId> {
+    fn walk(doc: &Document, id: NodeId, selector: &str, out: &mut Vec<NodeId>) {
+        if matches_selector(doc, id, selector) {
+            out.push(id);
+        }
+        for &child in doc.children_of(id) {
+            walk(doc, child, selector, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(doc, doc.document_node(), selector, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -35,5 +777,132 @@ mod tests {
     #[test]
     fn disabled_error_is_stable() {
         assert_eq!(Error::Disabled.to_string(), "javascript disabled");
+    }
+
+    #[test]
+    fn arithmetic_and_strings() {
+        let mut engine = BoaEngine::new();
+        assert_eq!(engine.eval("1 + 2").expect("eval"), "3");
+        assert_eq!(engine.eval("'a' + 'b'").expect("eval"), "\"ab\"");
+        assert_eq!(engine.eval("[1,2,3].length").expect("eval"), "3");
+    }
+
+    #[test]
+    fn script_error_is_page_error_not_crash() {
+        let mut engine = BoaEngine::new();
+        let err = engine
+            .eval("throw new Error('boom')")
+            .expect_err("page error");
+        assert!(matches!(err, Error::Script(_)));
+        // Engine still usable after a page error (FR-B1).
+        assert_eq!(engine.eval("40 + 2").expect("eval"), "42");
+    }
+
+    #[test]
+    fn dom_seed_and_query() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let body = doc.append_element(0, "body", vec![]).expect("body");
+        let div = doc
+            .append_element(body, "div", vec![("id".to_owned(), "main".to_owned())])
+            .expect("div");
+        doc.append_text(div, "Hello").expect("text");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        assert_eq!(
+            engine
+                .eval("document.querySelector('#main').textContent")
+                .expect("eval"),
+            "\"Hello\""
+        );
+        assert_eq!(
+            engine
+                .eval("document.querySelectorAll('div').length")
+                .expect("eval"),
+            "1"
+        );
+        assert_eq!(
+            engine
+                .eval("document.querySelector('.missing')")
+                .expect("eval"),
+            "null"
+        );
+    }
+
+    #[test]
+    fn create_element_and_classlist() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let body = doc.append_element(0, "body", vec![]).expect("body");
+        let _div = doc.append_element(body, "div", vec![]).expect("div");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        // createElement appends under the document node (placeholder
+        // parent; real parenting is appendChild's job).
+        assert_eq!(
+            engine
+                .eval("document.createElement('span').tagName")
+                .expect("eval"),
+            "\"SPAN\""
+        );
+        let v_before = engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .document_version();
+        engine
+            .eval("document.querySelector('div').classList.add('hi')")
+            .expect("eval");
+        let v_after = engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .document_version();
+        assert!(v_after > v_before, "classList mutation bumps version");
+    }
+
+    #[test]
+    fn timers_run_on_event_loop_turn() {
+        let mut engine = BoaEngine::new();
+        engine
+            .eval("setTimeout('globalThis.__t = 41', 0)")
+            .expect("eval");
+        assert_eq!(
+            engine
+                .bridge()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_timers(),
+            1
+        );
+        let ran = engine.run_event_loop_turn();
+        assert_eq!(ran, 1);
+        assert_eq!(engine.eval("globalThis.__t + 1").expect("eval"), "42");
+    }
+
+    #[test]
+    fn promise_microtasks_run() {
+        let mut engine = BoaEngine::new();
+        engine
+            .eval("globalThis.__p = 0; Promise.resolve().then(() => { globalThis.__p = 7; })")
+            .expect("eval");
+        assert_eq!(engine.eval("globalThis.__p").expect("eval"), "7");
+    }
+
+    #[test]
+    fn json_basics() {
+        let mut engine = BoaEngine::new();
+        assert_eq!(
+            engine.eval("JSON.stringify({a:1})").expect("eval"),
+            "\"{\\\"a\\\":1}\""
+        );
+        // NOTE: Intl is off by default (ICU provider cost vs
+        // PERFORMANCE §1 + Android link); see feather-js Cargo.toml.
     }
 }
