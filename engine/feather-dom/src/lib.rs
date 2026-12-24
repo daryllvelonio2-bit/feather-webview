@@ -402,8 +402,7 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
 
     fn sample() -> (Document, NodeId, NodeId, NodeId) {
         let mut doc = Document::new();
@@ -461,35 +460,43 @@ mod tests {
     #[test]
     fn dispatch_capture_target_bubble_and_prevent_default() {
         let (mut doc, html, _head, body) = sample();
-        let log: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
-        let sink = Rc::clone(&log);
+        // Listeners are Send (HeadlessWebView: Send), so the log must be
+        // Arc<Mutex>, not Rc<RefCell>.
+        let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&log);
         doc.add_event_listener(
             html,
             "click",
             true,
             Box::new(move |ev: &mut Event| {
-                sink.borrow_mut().push(format!("capture:{:?}", ev.phase));
+                sink.lock()
+                    .expect("lock")
+                    .push(format!("capture:{:?}", ev.phase));
             }),
         )
         .expect("listener");
-        let sink = Rc::clone(&log);
+        let sink = Arc::clone(&log);
         doc.add_event_listener(
             body,
             "click",
             false,
             Box::new(move |ev: &mut Event| {
-                sink.borrow_mut().push(format!("target:{:?}", ev.phase));
+                sink.lock()
+                    .expect("lock")
+                    .push(format!("target:{:?}", ev.phase));
                 ev.prevent_default();
             }),
         )
         .expect("listener");
-        let sink = Rc::clone(&log);
+        let sink = Arc::clone(&log);
         doc.add_event_listener(
             html,
             "click",
             false,
             Box::new(move |ev: &mut Event| {
-                sink.borrow_mut().push(format!("bubble:{:?}", ev.phase));
+                sink.lock()
+                    .expect("lock")
+                    .push(format!("bubble:{:?}", ev.phase));
             }),
         )
         .expect("listener");
@@ -497,7 +504,7 @@ mod tests {
         let mut ev = Event::new("click", true);
         doc.dispatch_event(body, &mut ev).expect("dispatch");
         assert_eq!(
-            *log.borrow(),
+            *log.lock().expect("lock"),
             vec![
                 "capture:Capture".to_string(),
                 "target:Target".to_string(),
