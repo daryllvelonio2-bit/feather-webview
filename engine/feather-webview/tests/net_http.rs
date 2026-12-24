@@ -1,3 +1,4 @@
+#![cfg(feature = "net")]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 //! Integration tests for the P2 networking leg: `WebView::load_url`
 //! over http against a local `TcpListener` fixture (no external

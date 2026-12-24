@@ -872,14 +872,16 @@ fn collect_images(
     doc: &feather_dom::Document,
     styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
     base_url: &str,
-    loader: Option<&mut feather_net::Loader>,
+    #[cfg(feature = "net")] loader: Option<&mut feather_net::Loader>,
+    #[cfg(not(feature = "net"))] loader: Option<&mut ()>,
 ) -> HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> {
     fn walk(
         doc: &feather_dom::Document,
         id: feather_dom::NodeId,
         styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
         base_url: &str,
-        loader: &mut Option<&mut feather_net::Loader>,
+        #[cfg(feature = "net")] loader: &mut Option<&mut feather_net::Loader>,
+        #[cfg(not(feature = "net"))] _loader: &mut Option<&mut ()>,
         out: &mut HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
     ) {
         if doc.tag_name(id) == "img" {
