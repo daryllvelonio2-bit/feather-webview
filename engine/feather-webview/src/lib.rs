@@ -252,11 +252,10 @@ pub struct WebView {
     ime_text: String,
     /// JS engine (B1/P1): created lazily on first script execution so
     /// the static/no-JS path never pays Boa init (X3 static budget).
-    /// Held as `Arc<Mutex<…>>` so the engine can be shared/cloned
-    /// by the host without moving the `!Send` Boa Context itself
-    /// (see Threading note at crate root).
+    /// Boa's `Context` is `!Send`, so this makes `WebView` (and
+    /// `HeadlessWebView`) `!Send` — see Threading note at crate root.
     #[cfg(feature = "js")]
-    js_engine: Option<Arc<Mutex<feather_js::BoaEngine>>>,
+    js_engine: Option<feather_js::BoaEngine>,
     /// Script bodies collected from the page during load (B1):
     /// classic `<script>` blocks in document order; executed on
     /// load when JS is enabled, deferred otherwise (FR-B5).
@@ -432,10 +431,9 @@ impl WebView {
                 // Bridge the freshly parsed document so scripts see
                 // the page (mutation reflects in layout/paint, FR-B2).
                 let bridge_doc = doc.clone_without_listeners();
-                let engine_arc = self
+                let engine = self
                     .js_engine
-                    .get_or_insert_with(|| Arc::new(Mutex::new(feather_js::BoaEngine::new())));
-                let mut engine = engine_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    .get_or_insert_with(feather_js::BoaEngine::new);
                 engine
                     .bridge()
                     .lock()
@@ -488,10 +486,9 @@ impl WebView {
         #[cfg(feature = "js")]
         {
             use feather_js::JsEngine as _;
-            let engine_arc = self
+            let engine = self
                 .js_engine
-                .get_or_insert_with(|| Arc::new(Mutex::new(feather_js::BoaEngine::new())));
-            let mut engine = engine_arc.lock().unwrap_or_else(|e| e.into_inner());
+                .get_or_insert_with(feather_js::BoaEngine::new);
             match engine.eval(script) {
                 Ok(json) => {
                     let value: JsValue = serde_json::from_str(&json).unwrap_or(JsValue::Null);
@@ -514,10 +511,9 @@ impl WebView {
             if !self.javascript_enabled {
                 return 0;
             }
-            let engine_arc = self
+            let engine = self
                 .js_engine
-                .get_or_insert_with(|| Arc::new(Mutex::new(feather_js::BoaEngine::new())));
-            let mut engine = engine_arc.lock().unwrap_or_else(|e| e.into_inner());
+                .get_or_insert_with(feather_js::BoaEngine::new);
             engine.run_event_loop_turn()
         }
         #[cfg(not(feature = "js"))]
