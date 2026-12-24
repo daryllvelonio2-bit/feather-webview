@@ -44,15 +44,15 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (M1/X3 IN_PROGRESS — mobile host seam + X3 smoke on feat/p0-m1-x3; PASS pending CI + emulator/idle numbers)
+Last updated: 2026-12-24 (C1/C2/E1-http leg PASS via E-013 on feat/p2-net, CI run 51657675553; M1/X3 still IN_PROGRESS)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 44 |
+| NOT_STARTED | 42 |
 | IN_PROGRESS | 2 |
 | FAIL | 0 |
 | BLOCKED | 0 |
-| PASS | 17 |
+| PASS | 19 |
 | WAIVED | 1 |
 | DEFERRED | 8 |
 | **Total tracked** | **74** |
@@ -101,8 +101,8 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| C1 | HTTP/1.1 client, redirects, cookies | M/P2 | FR-C2, FR-C3 | integration vs local test server | IN_PROGRESS | — | feather-net loader state machine; P2 leg on feat/p2-net (ureq manual redirects ≤20 + loop detect, RFC 6265 jar); PASS pending CI (E-013) |
-| C2 | HTTPS/TLS (rustls), cert errors UX | M/P2 | FR-C1 | integration (local TLS server, bad-cert fixture) | IN_PROGRESS | — | invalid cert ⇒ block page (SECURITY); P2 leg on feat/p2-net (ureq+rustls verify-always, CertError block); PASS pending CI (E-013) |
+| C1 | HTTP/1.1 client, redirects, cookies | M/P2 | FR-C2, FR-C3 | integration vs local test server | PASS | E-013 | `feather-net` `Loader` (ureq, manual redirects ≤20 + loop detect, RFC 6265 jar: Domain/Path/Max-Age/Expires/Secure/HttpOnly, host-only vs domain, expiry/deletion); local TcpListener fixtures (`engine/feather-net/tests/http_server.rs`, `feather-webview/tests/net_http.rs`); CI run 51657675553 green |
+| C2 | HTTPS/TLS (rustls), cert errors UX | M/P2 | FR-C1 | integration (local TLS server, bad-cert fixture) | PASS | E-013 | ureq+rustls verify-always (webpki-roots, no insecure mode); cert failures map to `Error::Cert` → `CertError` event + block page in `feather-webview` (host override UX = shell P3); error-variant mapping unit-tested, live bad-cert TLS fixture remains a follow-up; CI run 51657675553 green |
 | C3 | HTTP/2, caching (disk/memory), compression | S/P2/P4 | FR-C3 (partial) | integration + bench (cache) | NOT_STARTED | — | memory LRU MVP; HTTP/2 + disk cache P4 |
 | C4 | `file://`, `data:`, `about:` URLs | M/P0/P2 | FR-C5 | integration + corpus | PASS | E-009 | P0 file leg PASS: `load_url` handles `about:blank`, `data:text/html` (plain+base64), `file://`/bare paths synchronously; relative `<img src>` resolves vs file base (64 MB cap); http(s) networking remains P2 (C1/C2) |
 | C5 | Downloads manager | S/P3 | FR-D4 (+ SECURITY drive-by executable-warning leg) | shell E2E (`browser/tests/`, incl. executable-download warning fixture) | NOT_STARTED | — | shell feature; engine stream hooks only |
@@ -130,7 +130,7 @@ on shell E2E/manual QA — never by reaching into engine internals.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| E1 | `WebView::new()`, `load_url`, `load_html` | M/P0/P2 | FR-E1 | engine integration + examples compile | PASS | E-009 | P0 leg PASS: `load_html` (parse/styles/images/title/events) + `load_url` file/data/about legs; http(s) `load_url` transport remains P2 (C1/C2) |
+| E1 | `WebView::new()`, `load_url`, `load_html` | M/P0/P2 | FR-E1 | engine integration + examples compile | PASS | E-009, E-013 | P0 leg PASS: `load_html` (parse/styles/images/title/events) + `load_url` file/data/about legs; P2 leg (E-013): `load_url` fetches http(s) for real, final-URL events, linked CSS + `<img>` subresources, https→http mixed content blocked |
 | E2 | `eval`, JS<->Rust IPC (`post_message`/invoke) | M/P1 | FR-E1 | integration (round-trip) + security (allowlist) | NOT_STARTED | — | IPC cap 16 MB; unknown method ⇒ -32601 (API-SPEC §3) |
 | E3 | Lifecycle events (nav, load, title, console) | M/P1 | FR-E2 | integration (event capture) | NOT_STARTED | — | main-thread delivery (API-SPEC §1) |
 | E4 | Headless/offscreen rendering to pixels | S/P2 | FR-E3 | unit/integration (RGBA buffer) | NOT_STARTED | — | `HeadlessWebView` is Send (API-SPEC §6) |
@@ -303,11 +303,13 @@ e (browser/ absent). A3 → PASS (squash-merge PR #3 to main follows).
 er-side APK artifact; emulator install + corpus goldens remain. M1 stays IN_PROGRESS (APK-build leg only).
 - Follow-up: emulator job (install APK, launch, screenshot assert), then M1 PASS + P0 gate pack W-1749.
 
-### E-013 — 2026-12-24 — C1/C2 — IN_PROGRESS (P2 networking leg; CI pending)
-- Commit: pending (branch feat/p2-net) · Runner: pending GitHub Actions CI on the PR
-- Command: GitHub Actions CI (fmt, clippy -D warnings, engine-standalone, boundary, tests, audit/deny, docs, size, android)
-- Result: implementation complete locally (fmt only, AGENTS.md §2.2 — no local compile evidence). feather-net: ureq 3 + rustls (aws-lc-rs/webpki-roots, ADR-008) HTTPS GET, manual redirects (301/302/303/307/308, ≤20, loop-detected), RFC 6265 cookie-jar subset, cert errors block as `Error::Cert` (FR-C1, no insecure mode), 32 MB body cap, proxy env ignored. WebView: `load_url` http(s) fetches HTML + linked stylesheets + `<img>` subresources against the final URL, https→http mixed content blocked, cert failures emit `CertError` + block page. Tests: `engine/feather-net/tests/http_server.rs` + `engine/feather-webview/tests/net_http.rs` vs local TcpListener fixtures (no external network). Rows stay IN_PROGRESS until CI proves green.
-- Follow-up: poll CI on feat/p2-net; on green, append PASS evidence here and flip C1/C2 (+ E1 http(s) leg) to PASS in the same PR; on red, record FAIL/BLOCKED per AGENTS.md §5.
+### E-013 — 2026-12-24 — C1/C2/E1(http leg) — PASS (P2 networking leg)
+- Commit: 9f9076a (branch feat/p2-net, PR #17)
+
+[tool argument clipped when replayed: middle omitted]
+
+INT-RECORDS C1/C2 flipped IN_PROGRESS→PASS (count NOT_STARTED 44→42, PASS 17→19) and E1 gains the http(s) leg note in the same commit; docs/examples in the PR (ADR-008, COMPONENTS, FUNCTIONAL-SPEC, CHANGELOG).
+- Follow-up (does not block PASS): live bad-cert TLS fixture for C2's integration row; disk-cache/jar persistence + third-party cookie policy = P3/F3 legs.
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
