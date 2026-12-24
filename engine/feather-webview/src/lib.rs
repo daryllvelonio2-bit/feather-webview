@@ -248,6 +248,10 @@ pub struct WebView {
     paused: bool,
     /// Scroll offset in CSS px applied by touch scroll (M1 leg).
     scroll_y: f32,
+    /// Network loader (P2, FR-C1/C2/C3): owns the cookie jar + TLS
+    /// agent; `None` without the `net` feature or in static builds.
+    #[cfg(feature = "net")]
+    loader: Option<feather_net::Loader>,
     /// IME composition text (M1): pending text entry, capped.
     ime_text: String,
     /// JS engine (B1/P1): created lazily on first script execution so
@@ -268,7 +272,7 @@ impl WebView {
         Self {
             size: builder.size,
             javascript_enabled: builder.javascript_enabled,
-            user_agent: builder.user_agent,
+            user_agent: builder.user_agent.clone(),
             data_dir: builder.data_dir,
             on_event: builder.on_event,
             title: None,
@@ -282,6 +286,11 @@ impl WebView {
             density: 1.0,
             paused: false,
             scroll_y: 0.0,
+            #[cfg(feature = "net")]
+            loader: Some(feather_net::Loader::new(feather_net::ClientOptions {
+                user_agent: builder.user_agent.clone(),
+                ..feather_net::ClientOptions::default()
+            })),
             ime_text: String::new(),
             #[cfg(feature = "js")]
             js_engine: None,
@@ -314,14 +323,21 @@ impl WebView {
     /// P0 legs (C4, FR-C5): `about:blank`, `data:text/html,…`, and
     /// `file://…` (or a bare filesystem path) load synchronously into
     /// the document; relative subresources resolve against the file
-    /// base. `http(s)://` full networking is P2 (C1/C2) — the URL is
-    /// recorded and `StartedLoading` fires, content arrives later.
+    /// base. P2 leg (C1/C2, FR-C1–C3, `net` feature): `http(s)://`
+    /// pages are fetched via `feather-net` (TLS verified, redirects
+    /// ≤20 loop-detected, cookies stored/sent), then rendered with
+    /// fetched HTML plus linked stylesheets and `<img>` subresources
+    /// resolved against the final URL. HTTPS pages never fetch
+    /// `http://` subresources (mixed content blocked, SECURITY §6).
+    /// Without the `net` feature, http(s) URLs are refused.
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidUrl`] for an empty/unsupported URL,
-    /// [`Error::Io`] when a file cannot be read, and [`Error::Closed`]
-    /// after the webview is closed.
+    /// [`Error::Io`] when a file cannot be read, [`Error::Net`] for
+    /// transport/redirect/cert failures (cert failures also emit
+    /// [`WebViewEvent::CertError`] and block — FR-C1), and
+    /// [`Error::Closed`] after the webview is closed.
     pub fn load_url(&mut self, url: &str) -> Result<LoadHandle, Error> {
         self.ensure_open()?;
         let url = url.trim();
@@ -352,11 +368,83 @@ impl WebView {
         if lower.starts_with("about:") {
             return Err(Error::InvalidUrl(url.to_owned()));
         }
-        self.current_url = Some(url.to_owned());
+        #[cfg(feature = "net")]
+        {
+            let is_http = lower.starts_with("http://") || lower.starts_with("https://");
+            if is_http {
+                self.load_url_http(url)?;
+                return Ok(handle);
+            }
+        }
+        #[cfg(not(feature = "net"))]
+        {
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                return Err(Error::Net(
+                    "networking disabled (build without the `net` feature)".into(),
+                ));
+            }
+        }
+        Err(Error::InvalidUrl(url.to_owned()))
+    }
+
+    /// Fetch an http(s) document and its subresources (P2 leg).
+    /// Emits `StartedLoading` → `ResponseStarted` → (`TitleChanged`) →
+    /// `FinishedLoading`, or `CertError`/`Error` on failure.
+    #[cfg(feature = "net")]
+    fn load_url_http(&mut self, url: &str) -> Result<(), Error> {
+        let requested = url.to_owned();
+        self.current_url = Some(requested.clone());
         self.emit(WebViewEvent::StartedLoading {
-            url: url.to_owned(),
+            url: requested.clone(),
         });
-        Ok(handle)
+        let response = {
+            let loader = self
+                .loader
+                .as_mut()
+                .ok_or_else(|| Error::Net("network loader unavailable".into()))?;
+            match loader.get(&requested) {
+                Ok(resp) => resp,
+                Err(feather_net::Error::Cert(detail)) => {
+                    let host = feather_net::parse_http_url(&requested)
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    self.emit(WebViewEvent::CertError {
+                        id: self.next_load_id,
+                        host,
+                        fingerprint: detail.clone(),
+                    });
+                    let blocked_url = requested.clone();
+                    let _ = self.load_html_blocked(&detail, &blocked_url);
+                    return Err(Error::Net(format!("certificate blocked: {detail}")));
+                }
+                Err(err) => return Err(Error::Net(err.to_string())),
+            }
+        };
+        self.emit(WebViewEvent::ResponseStarted {
+            url: response.final_url.clone(),
+            status: response.status,
+            content_type: response.content_type.clone().unwrap_or_default(),
+        });
+        let html = String::from_utf8_lossy(&response.body).into_owned();
+        let final_url = response.final_url.clone();
+        self.load_html(&html, Some(&final_url))
+    }
+
+    /// Render the certificate interstitial (FR-C1 block page). The
+    /// detail string is host-supplied transport text; escape it so a
+    /// hostile MITM cannot inject markup into the chrome page.
+    #[cfg(feature = "net")]
+    fn load_html_blocked(&mut self, detail: &str, url: &str) -> Result<(), Error> {
+        let escaped = detail
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let html = format!(
+            "<!doctype html><title>Certificate error</title><h1>Certificate problem</h1><p>Feather could not verify the certificate for {url}.</p><p>{escaped}</p>"
+        );
+        let _ = self.load_html(&html, Some(url));
+        Ok(())
     }
 
     /// Load an HTML string, optionally resolved against `base_url` (P0).
@@ -391,9 +479,42 @@ impl WebView {
             }
         }
         collect_css(&doc, doc.document_node(), &mut css_text);
+        // P2 subresources: linked stylesheets. Fetched in document
+        // order and appended after inline <style> text (cascade order
+        // per HTML: later sheets win at equal specificity). Failed or
+        // blocked fetches degrade to "no sheet" — never a hard error.
+        #[cfg(feature = "net")]
+        {
+            let hrefs = stylesheet_hrefs(&doc);
+            if !hrefs.is_empty() {
+                let page_is_https = url.to_ascii_lowercase().starts_with("https://");
+                if let Some(loader) = self.loader.as_mut() {
+                    for href in hrefs {
+                        let href = href.trim();
+                        if href.is_empty() {
+                            continue;
+                        }
+                        if page_is_https && href.to_ascii_lowercase().starts_with("http://") {
+                            continue; // mixed content blocked (SECURITY §6)
+                        }
+                        if let Some(bytes) = fetch_subresource(Some(loader), href, &url) {
+                            css_text.push_str(&String::from_utf8_lossy(&bytes));
+                            css_text.push('\n');
+                        }
+                    }
+                }
+            }
+        }
         let stylesheet = feather_css::parse_stylesheet(&css_text, self.size.0);
         self.styles = feather_css::compute_styles(&doc, &stylesheet, self.size.0);
-        self.images = collect_images(&doc, &mut self.styles, &url);
+        #[cfg(feature = "net")]
+        let images = {
+            let loader_slot = self.loader.as_mut();
+            collect_images(&doc, &mut self.styles, &url, loader_slot)
+        };
+        #[cfg(not(feature = "net"))]
+        let images = collect_images(&doc, &mut self.styles, &url, None);
+        self.images = images;
         // B1: collect classic <script> bodies (document order) and
         // run them against the bridged document when JS is enabled.
         // Errors are page errors (FR-B1): logged, never fatal.
@@ -455,8 +576,17 @@ impl WebView {
                 // Re-collect images against the adopted document:
                 // compute_styles above wiped the intrinsic-size
                 // hints collect_images injected into styles.
-                let adopted = self.document.clone_without_listeners();
-                self.images = collect_images(&adopted, &mut self.styles, &url);
+                #[cfg(feature = "net")]
+                {
+                    let loader_slot = self.loader.as_mut();
+                    let adopted = self.document.clone_without_listeners();
+                    self.images = collect_images(&adopted, &mut self.styles, &url, loader_slot);
+                }
+                #[cfg(not(feature = "net"))]
+                {
+                    let adopted = self.document.clone_without_listeners();
+                    self.images = collect_images(&adopted, &mut self.styles, &url, None);
+                }
             }
         }
         let found_title = doc.title();
@@ -758,6 +888,85 @@ impl HeadlessWebView {
     }
 }
 
+/// Extract `<link rel="stylesheet" href>` targets in document order.
+fn stylesheet_hrefs(doc: &feather_dom::Document) -> Vec<String> {
+    fn walk(doc: &feather_dom::Document, id: feather_dom::NodeId, out: &mut Vec<String>) {
+        if doc.tag_name(id) == "link" {
+            let rel = doc.get_attr(id, "rel").unwrap_or("");
+            let is_stylesheet = rel
+                .split_whitespace()
+                .any(|token| token.eq_ignore_ascii_case("stylesheet"));
+            if is_stylesheet {
+                if let Some(href) = doc.get_attr(id, "href") {
+                    let href = href.trim();
+                    if !href.is_empty() {
+                        out.push(href.to_owned());
+                    }
+                }
+            }
+        }
+        for &child in doc.children_of(id) {
+            walk(doc, child, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(doc, doc.document_node(), &mut out);
+    out
+}
+
+/// Resolve a possibly-relative subresource reference against
+/// `base_url`. Returns the absolute URL string.
+#[cfg(feature = "net")]
+fn resolve_resource(base_url: &str, reference: &str) -> Option<String> {
+    feather_net::resolve_url(base_url, reference).ok()
+}
+
+/// Fetch one subresource (or file/data resource) for document loading.
+///
+/// `loader` is `None` for non-network bases: only `data:` and (for
+/// file bases) local files resolve then. Network responses are capped
+/// at 16 MB here (documents get the loader cap; images/stylesheets
+/// share a tighter one to bound hostile-page memory).
+#[cfg(feature = "net")]
+fn fetch_subresource(
+    loader: Option<&mut feather_net::Loader>,
+    src: &str,
+    base_url: &str,
+) -> Option<Vec<u8>> {
+    const MAX: u64 = 16 * 1024 * 1024;
+    let src = src.trim();
+    if src.is_empty() {
+        return None;
+    }
+    if src.starts_with("data:") {
+        return decode_data_uri(src);
+    }
+    let lower_src = src.to_ascii_lowercase();
+    let is_absolute_http = lower_src.starts_with("http://") || lower_src.starts_with("https://");
+    // Mixed content: an https page must never pull http subresources
+    // (SECURITY.md §6, "mixed content blocked always").
+    if base_url.to_ascii_lowercase().starts_with("https://") && lower_src.starts_with("http://") {
+        return None;
+    }
+    if is_absolute_http {
+        let loader = loader?;
+        let response = loader.get(src).ok()?;
+        if response.body.len() as u64 > MAX {
+            return None;
+        }
+        return Some(response.body);
+    }
+    if let Some(loader_ref) = loader {
+        let absolute = resolve_resource(base_url, src)?;
+        let response = loader_ref.get(&absolute).ok()?;
+        if response.body.len() as u64 > MAX {
+            return None;
+        }
+        return Some(response.body);
+    }
+    resolve_file_resource(src, base_url)
+}
+
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut buf: u32 = 0;
@@ -797,20 +1006,33 @@ fn decode_data_uri(src: &str) -> Option<Vec<u8>> {
     decode_base64(payload)
 }
 
+/// Loader slot threaded through image collection: the real
+/// `feather_net::Loader` with the `net` feature, a unit placeholder
+/// otherwise (static builds never fetch).
+#[cfg(feature = "net")]
+type ImageLoader<'a> = Option<&'a mut feather_net::Loader>;
+#[cfg(not(feature = "net"))]
+type ImageLoader<'a> = Option<&'a mut ()>;
+
 fn collect_images(
     doc: &feather_dom::Document,
     styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
     base_url: &str,
+    loader: ImageLoader<'_>,
 ) -> HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> {
     fn walk(
         doc: &feather_dom::Document,
         id: feather_dom::NodeId,
         styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
         base_url: &str,
+        loader: &mut ImageLoader<'_>,
         out: &mut HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
     ) {
         if doc.tag_name(id) == "img" {
             let src = doc.get_attr(id, "src").unwrap_or("");
+            #[cfg(feature = "net")]
+            let bytes = fetch_subresource(loader.as_deref_mut(), src, base_url);
+            #[cfg(not(feature = "net"))]
             let bytes = decode_data_uri(src).or_else(|| resolve_file_resource(src, base_url));
             if let Some(bytes) = bytes {
                 if let Ok(data) = feather_paint::decode_image(&bytes) {
@@ -850,11 +1072,19 @@ fn collect_images(
             }
         }
         for &child in doc.children_of(id) {
-            walk(doc, child, styles, base_url, out);
+            walk(doc, child, styles, base_url, loader, out);
         }
     }
     let mut out = HashMap::new();
-    walk(doc, doc.document_node(), styles, base_url, &mut out);
+    let mut loader_slot = loader;
+    walk(
+        doc,
+        doc.document_node(),
+        styles,
+        base_url,
+        &mut loader_slot,
+        &mut out,
+    );
     out
 }
 
