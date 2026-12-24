@@ -6,7 +6,21 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
-- **A1 HTML parser + A2 arena DOM (IN_PROGRESS, feat/a1-html-parser-a2-dom):**
+- **A3 CSS parser + cascade (IN_PROGRESS, feat/a3-css-cascade):**
+  `feather-css` — tolerant stylesheet parser (bad decl dropped, bad rule
+  skipped), selectors (type/class/id/attr, descendant/child/`+`/`~`,
+  `:first-child`/`:last-child`/`:nth-child`), specificity `(a,b,c)`,
+  cascade origins (UA < author < inline < author `!important` < inline
+  `!important`), inheritance, colors
+
+[tool argument clipped when repr
+
+[tool argument clipped when replayed: middle omitted]
+
+mp, `margin`/`padding` shorthand expansion, `@media` width filtering,
+  small UA stylesheet. `load_html` collects `<style>` text and stores
+  computed styles (`computed_style(id)` accessor).
+- **A1 HTML parser + A2 arena DOM (IN_PROGRESS, feat/a1-html-parser-a2-dom):****
   `feather-dom` — `Document` arena (`Vec<Node>`, `NodeId=u32`), `NodeData`
   (Document/Element/Text/Comment/Doctype), attrs, `textContent`, mutation
   versioning, capture/target/bubble event dispatch, test `dump()`.
