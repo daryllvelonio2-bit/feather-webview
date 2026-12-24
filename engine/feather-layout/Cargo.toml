@@ -14,6 +14,11 @@ categories = ["rendering::engine"]
 thiserror.workspace = true
 tracing.workspace = true
 feather-dom = { path = "../feather-dom", version = "0.1" }
+feather-css = { path = "../feather-css", version = "0.1" }
+feather-text = { path = "../feather-text", version = "0.1" }
+
+[dev-dependencies]
+feather-html = { path = "../feather-html", version = "0.1" }
 
 [features]
 default = []

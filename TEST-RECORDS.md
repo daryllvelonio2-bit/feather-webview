@@ -44,12 +44,12 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (A3 PASS with CI evidence E-004 — CSS parser/cascade merged via PR #3)
+Last updated: 2026-12-24 (A4/A5/A8 IN_PROGRESS — layout+paint landed on feat/a4-layout-a8-paint, PASS pending CI E-005)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 61 |
-| IN_PROGRESS | 0 |
+| NOT_STARTED | 58 |
+| IN_PROGRESS | 3 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 4 |
@@ -73,11 +73,11 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 | A1 | HTML tokenizer + tree construction (WHATWG) | M/P0 | FR-A1 | WPT `html/` subset + unit + fuzz (no-panic) | PASS | E-003 | feather-html WHATWG tokenizer + tree builder (insertion modes, void, rawtext/RCDATA, char refs) merged via PR #2; full CI green run 51578986070 |
 | A2 | DOM (elements, text, attributes, events) | M/P0 | FR-A2* | unit + integration | PASS | E-003 | feather-dom arena (Document/Element/Text/Comment/Doctype, attrs, textContent, capture/target/bubble events, dump) merged via PR #2; full CI green run 51578986070 |
 | A3 | CSS parser, cascade, specificity, inheritance | M/P0 | FR-A2 | unit + WPT css subset + corpus | PASS | E-004 | feather-css parser/selectors/cascade/inheritance + UA sheet merged via PR #3; full CI green run 51582978781 |
-| A4 | Layout: block, inline, flexbox (grid later) | M/P0 | FR-A3, FR-A4 | screenshot corpus + layout unit | NOT_STARTED | — | grid is post-P0; flex is the P0 gate |
-| A5 | Box model, normal flow, floats basics | M/P0 | FR-A3 | screenshot corpus | NOT_STARTED | — | margin collapsing basic rules P0 |
+| A4 | Layout: block, inline, flexbox (grid later) | M/P0 | FR-A3, FR-A4 | screenshot corpus + layout unit | IN_PROGRESS | E-005 (pending CI) | feather-layout block/inline/row-flex landed on feat/a4-layout-a8-paint; PASS pending fully-green CI |
+| A5 | Box model, normal flow, floats basics | M/P0 | FR-A3 | screenshot corpus | IN_PROGRESS | E-005 (pending CI) | box model + basic margin collapsing in feather-layout; floats are follow-up |
 | A6 | Text shaping/bidi (complex scripts), line breaking | S/P0/P4 | FR-A5 (partial) | unit (simple LTR) → corpus (bidi) P4 | NOT_STARTED | — | MVP = LTR Latin only; bidi/complex scripts gate at P4 (R4) |
 | A7 | Images (PNG/JPEG/GIF/WebP/SVG), `<img>` sizing | S/P0 | FR-A6 | corpus + unit (decode) | NOT_STARTED | — | PNG/JPEG in FR-A6; GIF/WebP = P0 stretch; SVG later (STANDARDS) |
-| A8 | Painting: backgrounds, borders, shadows, opacity | M/P0 | FR-A3, FR-A7 | screenshot corpus | NOT_STARTED | — | feather-paint, software rasterizer |
+| A8 | Painting: backgrounds, borders, shadows, opacity | M/P0 | FR-A3, FR-A7 | screenshot corpus | IN_PROGRESS | E-005 (pending CI) | feather-paint paint list + software rasterizer landed on feat/a4-layout-a8-paint; borders/shadows follow-up |
 | A9 | Transforms, animations/transitions | C/P4 | TBD — write before PASS | corpus | NOT_STARTED | — | P4 |
 | A10 | Canvas 2D / WebGL | C/P5 | TBD — write before PASS | unit + corpus | NOT_STARTED | — | P5 research |
 | A11 | Video/audio (`<video>`, `<audio>`) | C/P5 | TBD — write before PASS | unit + corpus | NOT_STARTED | — | P5 research |

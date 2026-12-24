@@ -423,14 +423,26 @@ impl WebView {
 
     /// Render offscreen, returning `(width, height, RGBA bytes)` (P0).
     ///
-    /// The concrete rasterizer lands with A8/M1; the foundation stub
-    /// returns a transparent buffer sized to the builder size.
+    /// Runs layout (A4/A5) + paint (A8) over the document from the last
+    /// [`WebView::load_html`] and rasterizes over a white clear. Before
+    /// any load, returns a transparent buffer sized to the builder size.
     pub fn render_offscreen(&self) -> (u32, u32, Vec<u8>) {
         let (width, height) = self.size;
-        let len = (width as usize)
-            .saturating_mul(height as usize)
-            .saturating_mul(4);
-        (width, height, vec![0; len])
+        if width == 0 || height == 0 || self.document.node_count() <= 1 {
+            let len = (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_mul(4);
+            return (width, height, vec![0; len]);
+        }
+        let lay = feather_layout::layout(&self.document, &self.styles, width as f32);
+        let paint = feather_paint::build_paint_list(&lay.root);
+        let rgba = feather_paint::rasterize_with_background(
+            &paint,
+            width,
+            height,
+            feather_css::Color::rgb(255, 255, 255),
+        );
+        (width, height, rgba)
     }
 
     /// Close the webview; subsequent loads/evals fail with [`Error::Closed`].
