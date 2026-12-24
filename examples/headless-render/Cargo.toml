@@ -1,5 +1,6 @@
 [package]
 name = "headless-render"
+default-run = "headless-render"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
