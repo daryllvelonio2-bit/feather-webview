@@ -288,6 +288,13 @@ e (browser/ absent). A3 → PASS (squash-merge PR #3 to main follows).
 - Partial: M1 emulator install proof (W-1853) and X3 formal idle-RSS/cold-start/heavy-page numbers remain. Rows stay IN_PROGRESS.
 - Follow-up: Android emulator CI leg (APK install + corpus goldens) for M1 PASS; nightly idle protocol for X3 PASS; then check whether remaining exact gaps justify P0-gate condition notes or keep P0 NOT_STARTED.
 
+### E-011 — 2026-12-24 — X3 — IN_PROGRESS (idle measurement recorded; RSS budget NOT met)
+- Commit: 62dc799 (branch feat/p0-x3-idle) · Runner: CI run 51615054273 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51615054273
+- Command: GitHub Actions CI — all 10 jobs green (incl. new X3 idle step in heavy-fidelity).
+- Result: idle-measure harness (PERFORMANCE §3/§4): startup VmRSS 2400 KB; after load+render (800×600) + 5 s settle, settled VmRSS 12016 KB; idle CPU 0.00% over 5 s; cold-render wall 11 ms. Numbers committed in `benches/results/2026-12-24-x3-idle.md`.
+- Honest read: idle-CPU and cold-start legs meet budget; settled RSS (12.0 MB absolute, ~9.6 MB over startup) exceeds the ≤3 MB over-empty-window claim — dominated by retained frame/fonts allocator state. X3 stays IN_PROGRESS; do not quote PASS.
+- Follow-up: allocator/retention work (drop rendered frame + caches when settled, if that is the intent) or budget re-review via ADR; M1 emulator leg; then P0 gate.
+
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
 leg (e.g. "F1 SOP leg", "E1 load_url") only that leg must be PASS at that

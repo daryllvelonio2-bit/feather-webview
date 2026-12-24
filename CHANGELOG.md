@@ -6,6 +6,10 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3 idle measurement (feat/p0-x3-idle):** `idle-measure` harness +
+  CI step per PERFORMANCE §3/§4. First numbers (run 51615054273):
+  settled RSS 12.0 MB (budget NOT met — see benches/results/), idle
+  CPU 0.00%, cold-render 11 ms. X3 stays IN_PROGRESS.
 - **M1 Android host seam + X3 smoke (feat/p0-m1-x3):** `WebView` gains
   form-factor viewport cap + density scale, touch scroll, IME
   composition/commit, pause/resume lifecycle (mobile-first, ADR-006);
