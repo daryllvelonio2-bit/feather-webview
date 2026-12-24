@@ -224,7 +224,7 @@ pub struct WebView {
     /// Parsed document from the last [`WebView::load_html`] (A1/A2).
     /// Replaced on every load; kept for title + future paint (A8).
     document: feather_dom::Document,
-    /// Page `<title>` text (first title element), if any.
+}
 
 impl WebView {
     fn from_builder(builder: WebViewBuilder) -> Self {
@@ -297,7 +297,9 @@ impl WebView {
         self.current_url = Some(url.clone());
         self.emit(WebViewEvent::StartedLoading { url: url.clone() });
         let mut doc = feather_dom::Document::new();
-        feather_html::Parser.parse(html, &mut doc).map_err(|e| Error::Parse(e.to_string()))?;
+        feather_html::Parser
+            .parse(html, &mut doc)
+            .map_err(|e| Error::Parse(e.to_string()))?;
         let found_title = doc.title_text();
         self.document = doc;
         if let Some(title) = &found_title {
