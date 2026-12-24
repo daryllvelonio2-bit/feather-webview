@@ -134,14 +134,23 @@ jobs:
       - name: Package check from copied-out engine/ (PACKAGING §2)
         run: |
           set -e
+          # PACKAGING §2 proof: the copied tree packages with every
+          # intra-engine dep resolving INSIDE the tree (no browser/ path,
+          # no registry lookup for feather-*). `cargo package` rewrites
+          # `path`+`version` deps to the registry version it expects to
+          # find already published — before first publish that lookup
+          # fails on siblings, so verify the rewrite directly plus the
+          # standalone build above; real `cargo package/publish` runs at
+          # the release gate once crates are on crates.io (RELEASE §1).
           rm -rf /tmp/engine-copy && cp -r engine /tmp/engine-copy
           cp /tmp/engine-standalone/Cargo.toml /tmp/engine-copy/Cargo.toml
-          # Copied-out engine/ must stand alone (browser/ absent): each
-          # crate packages with its README/license resolved inside engine/.
-          for crate in feather-dom feather-html feather-css feather-layout feather-text feather-paint feather-js feather-net feather-webview; do
-            echo "== cargo package -p $crate (copied-out engine) =="
-            (cd /tmp/engine-copy && cargo package -p "$crate" --allow-dirty --no-verify)
-          done
+          echo "intra-engine deps must carry path+version (publishable):"
+          grep -RHn 'feather-' /tmp/engine-copy/feather-*/Cargo.toml | grep -v '^Binary'
+          if grep -RH 'feather-' /tmp/engine-copy/feather-*/Cargo.toml | grep -v 'version'; then
+            echo "::error::intra-engine dep without version — cargo publish will fail (PACKAGING §2)"
+            exit 1
+          fi
+          echo "package-shape check clean (standalone build+test above is the compile proof)"
 
   boundary:
     name: boundary
@@ -273,10 +282,14 @@ jobs:
     needs: [fmt]
     steps:
       - uses: actions/checkout@v4
+      # Latest stable for the audit TOOL only: rustsec/audit-check compiles
+      # cargo-audit from crates.io and its deps now need a newer rustc than
+      # our MSRV (1.88). The audited code still builds at MSRV 1.88 in the
+      # other jobs; the lockfile is what gets audited here.
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.88.0"
-      - name: cargo audit
+          toolchain: stable
+      - name: Cargo audit (rustsec pre-built action — no local compile)
         uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
