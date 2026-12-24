@@ -1,0 +1,21 @@
+[package]
+name = "feather-js"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "JsEngine trait + Boa impl and DOM bindings for the Feather engine"
+keywords = ["webview", "browser", "html", "engine"]
+categories = ["rendering::engine"]
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+
+[features]
+default = []
+
+[lints]
+workspace = true

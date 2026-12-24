@@ -44,12 +44,12 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (initial ledger — documentation phase, no code yet)
+Last updated: 2026-12-24 (foundation scaffolding started — H1 IN_PROGRESS, W-0007–W-0036)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 65 |
-| IN_PROGRESS | 0 |
+| NOT_STARTED | 64 |
+| IN_PROGRESS | 1 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 0 |
@@ -162,7 +162,7 @@ on shell E2E/manual QA — never by reaching into engine internals.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| H1 | Cargo workspace, examples/, bench/, fuzz targets | M/P0 | FR-E0 (partial) | CI gates (build/test/fuzz scheduled) | NOT_STARTED | — | workspace exists as folders; crates land P0 |
+| H1 | Cargo workspace, examples/, bench/, fuzz targets | M/P0 | FR-E0 (partial) | CI gates (build/test/fuzz scheduled) | IN_PROGRESS | — | foundation scaffolding W-0007–W-0036 landed on feat/foundation-scaffolding (workspace, 9 engine crates + feather-webview facade + feather-browser, examples/headless/static, benches/, engine/fuzz/, corpus/wpt/fonts skeletons, CI/release/nightly workflows); PASS pending CI-green evidence (W-0034/W-0035) |
 | H2 | WPT conformance runner + dashboard | S/P1 | TBD — runner exists + WPT-STATUS.md | CI (subset per PR, full nightly) | NOT_STARTED | — | pass-rate regressions block merge (waiver via ADR) |
 | H3 | Console logs, error overlay (dev builds) | S/P1 | FR-B1 (logging part) | integration (console capture) | NOT_STARTED | — | dev builds only; release = no raw panic text |
 | H4 | `cargo install`/release binaries via GitHub Actions | M/P2 | TBD — release pipeline green (CI-CD §3) | CI release job | NOT_STARTED | — | online builds: push → poll CI → install artifacts |

@@ -132,6 +132,15 @@ The summary below never overrides the linked doc; read the doc.
   short-lived branches, trunk-based `main` always green, Conventional
   Commits, DCO sign-off (`git commit -s`), squash-merge. No direct pushes
   to `main`.
+- **CI-green → merge to `main`:** once CI on the branch/PR is fully
+  green and clean — every required check (CI-CD.md §1: fmt, clippy,
+  tests, boundary/standalone, size, audit/deny, docs) passing, no
+  pending/failing jobs, required evidence recorded — squash-merge the
+  branch into `main`. Do not leave verified-clean work sitting on a
+  branch. If CI is red, pending, or skipped unexpectedly, do NOT merge:
+  fix on the branch, record FAIL/BLOCKED per §5 if applicable, re-poll
+  CI, and merge only once it is clear. Landing is PR squash-merge only
+  — no direct pushes to `main` (branch protection, W-0019 unchanged).
 - **Builds (hard rule, AGENTS.md §2.2): NO local builds/checks/tests —
   `cargo fmt` only.** Never run `cargo build/check/clippy/test/run/bench/doc`
   locally, not even "fast" ones; there are no exceptions. Push the branch,
@@ -143,6 +152,29 @@ The summary below never overrides the linked doc; read the doc.
 - **Budgets:** size/bench/idle checks are CI gates (PERFORMANCE.md §4).
   Never weaken the release profile or budgets to make a check pass — fix
   the code or the dependency, or record a budget ADR.
+- **Execution tempo (implementation focus):** the lead agent always keeps
+  implementing — it never sits idle waiting on background work.
+  1. **Dispatch to agents:** spawn **at most 2** background subagents at
+     a time for parallel/read-only or delegated work (e.g. doc reads,
+     boundary scans, CI/log polling, independent crate slices), each
+     with a narrow goal. Never spawn more than 2 concurrently. The
+     subagent count is a cap, not a target — spawn only when parallelism
+     actually overlaps useful work.
+  2. **Long-running commands in background:** any long-running command
+     (CI polling, builds/tests on CI, crate downloads/generation, log
+     watches) MUST run in the background (`background: true` /
+     `wait_ms_before_async`); never block the lead on it. Report "work
+     dispatched, continuing" and keep implementing the next slice.
+  3. **Never idle:** while a subagent or background job runs, the lead
+     continues with the next independent implementation step (next
+     atom/crate/test/docs), not a wait/poll loop. Poll only to collect
+     a result that the next step actually depends on — and even then,
+     prefer collecting it when that step arrives.
+  4. **No idle means no shortcuts:** "stay busy" never overrides §2.2
+     (no local build/test — `cargo fmt` only), §4 branch/PR rules, or
+     the §6 definition of done. Busywork that cannot be verified in CI
+     does not count as implementation; every slice still lands via
+     push → CI → evidence → squash-merge (§4 CI-green rule).
 
 ## 5. TEST-RECORDS.md protocol (binding)
 
@@ -181,12 +213,16 @@ and passing". Every feature ever listed stays in that file until it passes
    WPT-STATUS.md if conformance changed, CHANGELOG.md. ADR if architectural.
 7. CI green: fmt, clippy `-D warnings`, engine-standalone + boundary
    checks, tests, size budget, `cargo audit`/`cargo deny`, docs (CI-CD.md §1).
+   Once green and clean (§4), squash-merge into `main` — never leave
+   verified-clean work unmerged on the branch; never merge while red.
 
 ## 7. Forbidden shortcuts
 
 - Running any local build/check/test/bench/doc command (`cargo build`,
   `check`, `clippy`, `test`, `run`, `bench`, `doc`) — `cargo fmt` is the
   only local Rust command allowed (AGENTS.md §2.2, hard rule).
+- Running a long-running command in the foreground / blocking on it, or
+  spawning more than 2 background subagents at once (§4 execution tempo).
 - Referencing shell types from `engine/**`, or engine internals from
   `browser/**` — including "temporary" casts, path deps, or feature flags.
 - Marking a feature PASS, done, or shippable without TEST-RECORDS evidence.
