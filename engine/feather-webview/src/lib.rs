@@ -547,7 +547,7 @@ impl WebView {
             let mut scripts = Vec::new();
             collect_scripts(&doc, doc.document_node(), &mut scripts);
             self.page_scripts = scripts;
-            if self.javascript_enabled {
+            if self.javascript_enabled && !self.page_scripts.is_empty() {
                 use feather_js::JsEngine as _;
                 // Bridge the freshly parsed document so scripts see
                 // the page (mutation reflects in layout/paint, FR-B2).
