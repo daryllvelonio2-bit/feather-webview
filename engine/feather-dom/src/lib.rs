@@ -164,6 +164,20 @@ impl Document {
         self.arena.get(id as usize).ok_or(Error::InvalidNode(id))
     }
 
+    /// Parent id, if the node is attached (`None` for the document node
+    /// and stale ids). Used by selector matching (A3).
+    pub fn parent_of(&self, id: NodeId) -> Option<NodeId> {
+        self.arena.get(id as usize).and_then(|n| n.parent)
+    }
+
+    /// Child ids in order (empty for stale ids / leaf nodes).
+    pub fn children_of(&self, id: NodeId) -> &[NodeId] {
+        self.arena
+            .get(id as usize)
+            .map(|n| n.children.as_slice())
+            .unwrap_or(&[])
+    }
+
     /// Mutable lookup (internal mutation paths).
     fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, Error> {
         self.arena

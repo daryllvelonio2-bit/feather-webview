@@ -224,6 +224,8 @@ pub struct WebView {
     /// Parsed document from the last [`WebView::load_html`] (A1/A2).
     /// Replaced on every load; kept for title + future paint (A8).
     document: feather_dom::Document,
+    /// Computed styles from the last load (A3); empty until first load.
+    styles: std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
 }
 
 impl WebView {
@@ -239,6 +241,7 @@ impl WebView {
             next_load_id: 1,
             closed: false,
             document: feather_dom::Document::new(),
+            styles: std::collections::HashMap::new(),
         }
     }
 
@@ -300,6 +303,21 @@ impl WebView {
         feather_html::Parser
             .parse(html, &mut doc)
             .map_err(|e| Error::Parse(e.to_string()))?;
+        // A3: collect author styles from <style> elements (document
+        // order); inline styles apply inside compute_styles.
+        let mut css_text = String::new();
+        fn collect_css(doc: &feather_dom::Document, id: feather_dom::NodeId, out: &mut String) {
+            if doc.tag_name(id) == "style" {
+                out.push_str(&doc.text_content(id));
+                out.push('\n');
+            }
+            for &child in doc.children_of(id) {
+                collect_css(doc, child, out);
+            }
+        }
+        collect_css(&doc, doc.document_node(), &mut css_text);
+        let stylesheet = feather_css::parse_stylesheet(&css_text, self.size.0);
+        self.styles = feather_css::compute_styles(&doc, &stylesheet, self.size.0);
         let found_title = doc.title();
         self.document = doc;
         if let Some(title) = &found_title {
@@ -380,6 +398,11 @@ impl WebView {
     /// The parsed document from the last load (A1/A2).
     pub fn document(&self) -> &feather_dom::Document {
         &self.document
+    }
+
+    /// Computed style for `id` from the last load (A3).
+    pub fn computed_style(&self, id: feather_dom::NodeId) -> Option<&feather_css::ComputedStyle> {
+        self.styles.get(&id)
     }
 
     /// Current document title, if loaded.
