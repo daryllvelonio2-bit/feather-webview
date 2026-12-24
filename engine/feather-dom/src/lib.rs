@@ -323,7 +323,7 @@ impl Document {
         self.node(target)?;
         // Ancestor chain from the document down to just above the target.
         let mut chain: Vec<NodeId> = Vec::new();
-        let mut cursor = self.node(target).expect("target checked above").parent;
+        let mut cursor = self.node(target)?.parent;
         while let Some(id) = cursor {
             chain.push(id);
             cursor = self.node(id).map(|n| n.parent).unwrap_or(None);

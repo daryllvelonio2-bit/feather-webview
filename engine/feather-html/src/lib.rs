@@ -320,7 +320,7 @@ impl Tokenizer {
         self.chars[self.pos..self.pos + lower.len()]
             .iter()
             .zip(&lower)
-            .all(|(a, b)| a.to_lowercase().eq(b))
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
     }
 
     /// Next token. Rawtext/RCDATA content is driven by the tree builder
