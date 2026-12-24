@@ -177,6 +177,7 @@ impl WebViewBuilder {
     /// Create a builder with API-SPEC defaults.
     pub fn new() -> Self {
         Self {
+            size: (1280, 800),
             javascript_enabled: true,
             ..Self::default()
         }

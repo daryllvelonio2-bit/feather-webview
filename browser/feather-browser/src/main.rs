@@ -107,7 +107,7 @@ fn main() -> ExitCode {
 
     // Foundation stub: exercise the public API only (E3). The windowed
     // shell (tabs/address bar/history) lands at P3; Android consumer M2.
-    let mut builder = feather_webview::WebViewBuilder {
+    let builder = feather_webview::WebViewBuilder {
         javascript_enabled: !opts.no_js,
         user_agent: opts.user_agent.clone(),
         size: (opts.width.unwrap_or(1280), opts.height.unwrap_or(800)),
