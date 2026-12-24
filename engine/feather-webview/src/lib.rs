@@ -434,7 +434,7 @@ impl WebView {
                 engine
                     .bridge()
                     .lock()
-                    .expect("dom mutex poisoned")
+                    .unwrap_or_else(|e| e.into_inner())
                     .set_document(bridge_doc);
                 for script in &self.page_scripts {
                     if let Err(e) = engine.eval(script) {
@@ -445,7 +445,7 @@ impl WebView {
                 let mutated = engine
                     .bridge()
                     .lock()
-                    .expect("dom mutex poisoned")
+                    .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
                 self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
