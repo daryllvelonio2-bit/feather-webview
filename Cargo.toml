@@ -45,8 +45,8 @@ panic = "warn"
 
 # Normative release profile (BUILD.md §5) — never weaken to pass size checks.
 [profile.release]
-opt-level = "s"
-lto = "fat"
+opt-level = 3
+lto = "thin"
 codegen-units = 1
 strip = true
 panic = "unwind"
