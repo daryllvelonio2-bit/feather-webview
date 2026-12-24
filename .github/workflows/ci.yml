@@ -372,6 +372,15 @@ jobs:
         with:
           toolchain: "1.88.0"
           targets: aarch64-linux-android
+      - name: Setup JDK 17 (Kotlin 2.1.20 cannot parse newer runtimes)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Setup Android SDK (cmdline-tools + platform + build-tools)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "cmdline-tools;latest platform-tools platforms;android-36 build-tools;36.0.0"
       - name: Android host seam presence (M1/P0 — foundation)
         run: |
           set -e
@@ -391,21 +400,12 @@ jobs:
           cargo build -p feather-webview --target aarch64-linux-android --lib --no-default-features
           cargo build -p feather-webview --target aarch64-linux-android --lib
           echo "android target build clean"
-      - name: Setup JDK 17 (Kotlin 2.1.20 cannot parse newer runtimes)
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - name: Setup Android SDK (cmdline-tools + platform + build-tools)
-        uses: android-actions/setup-android@v3
-        with:
-          packages: "cmdline-tools;latest platform-tools platforms;android-36 build-tools;36.0.0"
-      - name: Install NDK + cargo-ndk
+      - name: Install cargo-ndk
         run: |
           set -e
-          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          # NDK was already installed by the seam-presence step
+          # NDK was installed by the seam-presence step above
           # (aws-lc-sys needs clang before the first target build).
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           ls "$sdk_root/ndk/27.2.12479018" >/dev/null
           echo "NDK already installed at $sdk_root/ndk/27.2.12479018"
           cargo install cargo-ndk --locked
