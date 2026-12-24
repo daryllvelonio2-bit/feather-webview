@@ -300,7 +300,7 @@ impl WebView {
         feather_html::Parser
             .parse(html, &mut doc)
             .map_err(|e| Error::Parse(e.to_string()))?;
-        let found_title = doc.title_text();
+        let found_title = doc.title();
         self.document = doc;
         if let Some(title) = &found_title {
             if self.title.as_deref() != Some(title.as_str()) {

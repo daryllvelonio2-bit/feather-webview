@@ -981,9 +981,9 @@ impl<'a> TreeBuilder<'a> {
                 }
                 // Anything else: imply html/head/body, then in-body.
                 self.ensure_body()?;
-                return self.start_in_body(tag, attrs, self_closing);
+                self.start_in_body(tag, attrs, self_closing)
             }
-            Mode::InHead => return self.start_in_head(tag, attrs, self_closing),
+            Mode::InHead => self.start_in_head(tag, attrs, self_closing),
             Mode::AfterHead => {
                 if tag == "body" {
                     let html = self.ensure_html()?;
@@ -994,9 +994,9 @@ impl<'a> TreeBuilder<'a> {
                     return Ok(());
                 }
                 self.ensure_body()?;
-                return self.start_in_body(tag, attrs, self_closing);
+                self.start_in_body(tag, attrs, self_closing)
             }
-            Mode::InBody => return self.start_in_body(tag, attrs, self_closing),
+            Mode::InBody => self.start_in_body(tag, attrs, self_closing),
         }
     }
 
@@ -1177,7 +1177,6 @@ impl<'a> TreeBuilder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use feather_dom::NodeData;
 
     fn parse(input: &str) -> (Document, ParseStats) {
         let mut doc = Document::new();
