@@ -14,8 +14,8 @@ confidence-threshold = 0.8
 [advisories]
 yanked = "deny"
 vulnerability = "deny"
-unmaintained = "warn"
-unsound = "warn"
+unmaintained = "workspace"
+unsound = "workspace"
 
 [bans]
 multiple-versions = "warn"

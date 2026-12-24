@@ -222,6 +222,12 @@ No entries yet — the ledger opens with the full feature set at
 `NOT_STARTED`/`DEFERRED` (2026-12-24). The first code PR (Phase 0) makes
 the first entry.
 
+### E-001 — 2026-12-24 — H1/X6 — IN_PROGRESS (foundation scaffolding)
+- Commit: bf878aa (branch feat/foundation-scaffolding) · Runner: CI run 51558757141 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51558757141
+- Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android)
+- Result: 9/10 jobs pass; audit job blocks merge (deny.toml schema under correction). H1 stays IN_PROGRESS until a fully green run is recorded.
+- Follow-up: fix deny.toml, re-run, then flip H1 to PASS with the green run URL.
+
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
 leg (e.g. "F1 SOP leg", "E1 load_url") only that leg must be PASS at that
