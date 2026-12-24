@@ -420,7 +420,7 @@ impl WebView {
                 use feather_js::JsEngine as _;
                 // Bridge the freshly parsed document so scripts see
                 // the page (mutation reflects in layout/paint, FR-B2).
-                let bridge_doc = doc.clone();
+                let bridge_doc = doc.clone_without_listeners();
                 let engine = self
                     .js_engine
                     .get_or_insert_with(feather_js::BoaEngine::new);

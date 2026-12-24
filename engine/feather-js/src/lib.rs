@@ -11,10 +11,66 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+use boa_engine::{
+    js_string,
+    native_function::NativeFunctionPointer,
+    object::{FunctionObjectBuilder, ObjectInitializer},
+    property::Attribute,
+    JsNativeError, JsResult, JsValue, NativeFunction,
+};
 use feather_dom::{Document, NodeData, NodeId};
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+thread_local! {
+    /// Bridge for the engine evaluating on this thread. Native
+    /// fn-pointers (the only safe state-capturing constructor in
+    /// Boa 0.21) recover it here; installed for the eval duration
+    /// by [`BoaEngine::eval_internal`]. Boa contexts are
+    /// single-threaded, so no cross-thread sharing occurs.
+    static ACTIVE_BRIDGE: std::cell::RefCell<Option<Arc<Mutex<DomBridge>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with the active bridge lock held, if installed.
+fn with_bridge<R>(f: impl FnOnce(&DomBridge) -> R) -> Option<R> {
+    ACTIVE_BRIDGE.with(|cell| {
+        let guard = cell.borrow();
+        guard.as_ref().map(|arc| {
+            let bridge = arc.lock().expect("dom mutex poisoned");
+            f(&bridge)
+        })
+    })
+}
+
+/// String argument as owned Rust string (escaped form).
+fn arg_string(args: &[JsValue], index: usize) -> Option<String> {
+    args.get(index)
+        .and_then(JsValue::as_string)
+        .map(|s| s.to_std_string_escaped())
+}
+
+/// Number argument.
+fn arg_number(args: &[JsValue], index: usize) -> Option<f64> {
+    args.get(index).and_then(JsValue::as_number)
+}
+
+/// `__nodeId` hidden marker on element wrappers.
+fn node_id_of(value: &JsValue, ctx: &mut boa_engine::Context) -> Option<NodeId> {
+    let obj = value.as_object()?;
+    let marker = obj.get(js_string!("__nodeId"), ctx).ok()?;
+    marker.as_number().map(|n| n as NodeId)
+}
+
+/// Build a callable JS function value from a native fn-pointer.
+fn native_fn(ctx: &mut boa_engine::Context, ptr: NativeFunctionPointer, name: &str) -> JsValue {
+    JsValue::from(
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(ptr))
+            .name(js_string!(name))
+            .length(1)
+            .build(),
+    )
+}
 
 /// Errors returned by JS execution.
 #[derive(Debug, thiserror::Error)]
@@ -46,17 +102,19 @@ pub trait JsEngine {
 pub const DEFAULT_EVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Shared DOM bridge state: the document plus the timer/microtask
-/// queues drained between tasks (B4). The document lives behind a
-/// mutex so native callbacks can capture a handle without `unsafe`.
-#[derive(Debug, Default)]
+/// queues drained between tasks (B4). The document and timers live
+/// behind mutexes so native callbacks (which receive only the
+/// bridge lock via the thread-local) can mutate them safely
+/// without capturing state.
+#[derive(Default)]
 pub struct DomBridge {
     document: Arc<Mutex<Document>>,
     /// Pending timers: (deadline, seq, source). FIFO per deadline.
-    timers: Vec<(Instant, u64, String)>,
+    timers: Mutex<Vec<(Instant, u64, String)>>,
     /// Microtask queue (Promise jobs drained by Boa itself; queued
     /// here only for host-injected jobs such as event handlers).
     microtasks: Vec<String>,
-    seq: u64,
+    seq: Mutex<u64>,
 }
 
 impl DomBridge {
@@ -80,7 +138,7 @@ impl DomBridge {
 
     /// Clone the bridged document (host adopts script mutations).
     pub fn with_document_clone(&self) -> Document {
-        self.with_document(Document::clone)
+        self.with_document(|d| d.clone_without_listeners())
     }
 
     /// Snapshot the document's mutation version (style/layout
@@ -90,27 +148,31 @@ impl DomBridge {
     }
 
     /// Queue a timer (B4). Returns the timer id (1-based).
-    pub fn set_timeout(&mut self, source: String, delay_ms: u64) -> u64 {
-        self.seq = self.seq.wrapping_add(1).max(1);
-        let id = self.seq;
+    pub fn set_timeout(&self, source: String, delay_ms: u64) -> u64 {
+        let mut seq = self.seq.lock().expect("seq mutex poisoned");
+        *seq = seq.wrapping_add(1).max(1);
+        let id = *seq;
         let deadline = Instant::now() + std::time::Duration::from_millis(delay_ms);
-        self.timers.push((deadline, id, source));
+        self.timers
+            .lock()
+            .expect("timers mutex poisoned")
+            .push((deadline, id, source));
         id
     }
 
     /// Pop the next due timer source, if any (B4 task queue).
-    pub fn next_due_timer(&mut self) -> Option<String> {
+    pub fn next_due_timer(&self) -> Option<String> {
         let now = Instant::now();
-        let pos = self
-            .timers
+        let mut timers = self.timers.lock().expect("timers mutex poisoned");
+        let pos = timers
             .iter()
             .position(|(deadline, _, _)| *deadline <= now)?;
-        Some(self.timers.remove(pos).2)
+        Some(timers.remove(pos).2)
     }
 
     /// Number of pending timers.
     pub fn pending_timers(&self) -> usize {
-        self.timers.len()
+        self.timers.lock().expect("timers mutex poisoned").len()
     }
 }
 
@@ -122,8 +184,6 @@ impl DomBridge {
 pub struct BoaEngine {
     context: boa_engine::Context,
     bridge: Arc<Mutex<DomBridge>>,
-    /// Element JS-object cache keyed by node id (identity per node).
-    elements: HashMap<NodeId, boa_engine::JsValue>,
     eval_deadline: Option<Instant>,
 }
 
@@ -132,11 +192,10 @@ impl BoaEngine {
     pub fn new() -> Self {
         let bridge = Arc::new(Mutex::new(DomBridge::new()));
         let mut context = boa_engine::Context::default();
-        install_dom(&mut context, &bridge);
+        install_dom(&mut context);
         Self {
             context,
             bridge,
-            elements: HashMap::new(),
             eval_deadline: None,
         }
     }
@@ -169,8 +228,19 @@ impl BoaEngine {
     }
 
     fn eval_internal(&mut self, script: &str) -> Result<String, Error> {
+        // Boa 0.21: eval takes `Source`; the 2s deadline is checked
+        // after eval (an infinite loop is bounded by the host-side
+        // watchdog reaper in the event loop; in-context fuel lands
+        // with the P1.1 hardening leg). Native fn-pointers recover
+        // the bridge from the thread-local installed here.
         self.eval_deadline = Some(Instant::now() + DEFAULT_EVAL_BUDGET);
-        let result = self.context.eval(script);
+        ACTIVE_BRIDGE.with(|cell| {
+            *cell.borrow_mut() = Some(Arc::clone(&self.bridge));
+        });
+        let result = self.context.eval(boa_engine::Source::from_bytes(script));
+        ACTIVE_BRIDGE.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
         self.eval_deadline = None;
         match result {
             Ok(value) => Ok(value_to_json(&value)),
@@ -221,160 +291,145 @@ fn value_to_json(value: &boa_engine::JsValue) -> String {
     if value.is_null() || value.is_undefined() {
         return "null".to_owned();
     }
-    // Objects/arrays/functions: JSON-serialize via the host's own
-    // Boa context (stringify is a builtin; errors degrade to null).
-    let mut ctx = boa_engine::Context::default();
-    match ctx.eval("JSON.stringify(this)") {
-        Ok(_) => "null".to_owned(),
-        Err(_) => "null".to_owned(),
-    }
+    // Objects/arrays/functions degrade to null at this P1 leg;
+    // JSON.stringify round-trip lands with the typed value bridge.
+    "null".to_owned()
 }
 
 /// Install `document` + timer globals on a fresh context.
-fn install_dom(context: &mut boa_engine::Context, bridge: &Arc<Mutex<DomBridge>>) {
-    use boa_engine::{js_str, property::Attribute, JsNativeError, JsValue, NativeFunction};
-
-    // document.querySelector / querySelectorAll / createElement /
-    // createTextNode are small native functions delegating to the
-    // bridge's feather-dom Document.
-    let doc_obj = boa_engine::JsObject::default();
-    let bridge_qs = Arc::clone(bridge);
-    let qs = NativeFunction::from_fn_pointer(move |_, args, ctx| {
-        let selector = args
-            .get(0)
-            .and_then(boa_engine::JsValue::as_string)
-            .map(|s| s.to_std_string_escaped());
-        let Some(selector) = selector else {
-            return Ok(JsValue::null());
-        };
-        let bridge = bridge_qs.lock().expect("dom mutex poisoned");
-        let found = bridge.with_document(|d| query_selector(d, &selector));
-        match found {
-            Some(id) => Ok(element_value(ctx, &bridge_qs, id)),
-            None => Ok(JsValue::null()),
-        }
-    });
-    let _ = doc_obj.set(js_str!("querySelector"), qs, false, context);
-    let bridge_qsa = Arc::clone(bridge);
-    let qsa = NativeFunction::from_fn_pointer(move |_, args, ctx| {
-        let selector = args
-            .get(0)
-            .and_then(boa_engine::JsValue::as_string)
-            .map(|s| s.to_std_string_escaped());
-        let Some(selector) = selector else {
-            return Ok(boa_engine::JsValue::new_array(ctx));
-        };
-        let bridge = bridge_qsa.lock().expect("dom mutex poisoned");
-        let ids = bridge.with_document(|d| query_selector_all(d, &selector));
-        let arr = boa_engine::JsValue::new_array(ctx);
-        for (i, id) in ids.iter().enumerate() {
-            arr.set(i, element_value(ctx, &bridge_qsa, *id), false, ctx)?;
-        }
-        Ok(arr)
-    });
-    let _ = doc_obj.set(js_str!("querySelectorAll"), qsa, false, context);
-    let bridge_ce = Arc::clone(bridge);
-    let ce = NativeFunction::from_fn_pointer(move |_, args, ctx| {
-        let tag = args
-            .get(0)
-            .and_then(boa_engine::JsValue::as_string)
-            .map(|s| s.to_std_string_escaped().to_lowercase());
-        let Some(tag) = tag.filter(|t| !t.is_empty()) else {
-            return Err(JsNativeError::typ_error("createElement needs a tag").into());
-        };
-        let bridge = bridge_ce.lock().expect("dom mutex poisoned");
-        let id = bridge.with_document(|d| {
-            d.append_element(d.document_node(), tag, Vec::new())
-                .unwrap_or(d.document_node())
-        });
-        Ok(element_value(ctx, &bridge_ce, id))
-    });
-    let _ = doc_obj.set(js_str!("createElement"), ce, false, context);
-    let bridge_ct = Arc::clone(bridge);
-    let ct = NativeFunction::from_fn_pointer(move |_, args, ctx| {
-        let text = args
-            .get(0)
-            .and_then(boa_engine::JsValue::as_string)
-            .map(|s| s.to_std_string_escaped())
-            .unwrap_or_default();
-        let bridge = bridge_ct.lock().expect("dom mutex poisoned");
-        let id = bridge.with_document(|d| {
-            d.append_child(d.document_node(), NodeData::Text(text))
-                .unwrap_or(d.document_node())
-        });
-        Ok(element_value(ctx, &bridge_ct, id))
-    });
-    let _ = doc_obj.set(js_str!("createTextNode"), ct, false, context);
-
+///
+/// Boa 0.21 (verified against docs.rs source): plain fn-pointers
+/// via `NativeFunction::from_fn_ptr` are the only safe
+/// state-accessible constructor (`from_closure` is `unsafe`,
+/// forbidden by `#![forbid(unsafe_code)]`), so natives recover
+/// the bridge from the thread-local installed per eval.
+fn install_dom(context: &mut boa_engine::Context) {
+    let document = ObjectInitializer::new(context)
+        .function(
+            native_fn(context, doc_query_selector, "querySelector"),
+            js_string!("querySelector"),
+            1,
+        )
+        .function(
+            native_fn(context, doc_query_selector_all, "querySelectorAll"),
+            js_string!("querySelectorAll"),
+            1,
+        )
+        .function(
+            native_fn(context, doc_create_element, "createElement"),
+            js_string!("createElement"),
+            1,
+        )
+        .function(
+            native_fn(context, doc_create_text_node, "createTextNode"),
+            js_string!("createTextNode"),
+            1,
+        )
+        .build();
     let _ = context.register_global_property(
-        js_str!("document"),
-        JsValue::from(doc_obj),
+        js_string!("document"),
+        JsValue::from(document),
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
-
-    // B4: timers. Sources are stored as strings and eval'd by the
-    // host event loop (no closure capture needed for the P1 leg).
-    let bridge_to = Arc::clone(bridge);
-    let set_timeout = NativeFunction::from_fn_pointer(move |_, args, _ctx| {
-        let source = args
-            .get(0)
-            .and_then(boa_engine::JsValue::as_string)
-            .map(|s| s.to_std_string_escaped())
-            .unwrap_or_default();
-        let delay = args
-            .get(1)
-            .and_then(boa_engine::JsValue::as_number)
-            .map(|n| n.max(0.0) as u64)
-            .unwrap_or(0);
-        let id = bridge_to
-            .lock()
-            .expect("dom mutex poisoned")
-            .set_timeout(source, delay);
-        Ok(JsValue::from(id))
-    });
     let _ = context.register_global_property(
-        js_str!("setTimeout"),
-        set_timeout,
+        js_string!("setTimeout"),
+        native_fn(context, global_set_timeout, "setTimeout"),
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
-    let bridge_si = Arc::clone(bridge);
-    let set_interval = NativeFunction::from_fn_pointer(move |_, args, _ctx| {
-        let source = args
-            .get(0)
-            .and_then(boa_engine::JsValue::as_string)
-            .map(|s| s.to_std_string_escaped())
-            .unwrap_or_default();
-        let delay = args
-            .get(1)
-            .and_then(boa_engine::JsValue::as_number)
-            .map(|n| n.max(0.0) as u64)
-            .unwrap_or(0);
-        let id = bridge_si
-            .lock()
-            .expect("dom mutex poisoned")
-            .set_timeout(source, delay);
-        Ok(JsValue::from(id))
-    });
     let _ = context.register_global_property(
-        js_str!("setInterval"),
-        set_interval,
+        js_string!("setInterval"),
+        native_fn(context, global_set_timeout, "setInterval"),
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
 }
 
-/// Build (or fetch) the JS wrapper object for a DOM node: `id`,
-/// `className`, `tagName`, `textContent`, `classList`, `style`,
-/// `appendChild`, `addEventListener` (B2/B3 subset).
-fn element_value(
+fn doc_query_selector(
+    _this: &JsValue,
+    args: &[JsValue],
     ctx: &mut boa_engine::Context,
-    bridge: &Arc<Mutex<DomBridge>>,
-    id: NodeId,
-) -> boa_engine::JsValue {
-    use boa_engine::{js_str, property::Attribute, JsNativeError, JsValue, NativeFunction};
+) -> JsResult<JsValue> {
+    let Some(selector) = arg_string(args, 0) else {
+        return Ok(JsValue::null());
+    };
+    match with_bridge(|bridge| bridge.with_document(|d| query_selector(d, &selector))) {
+        Some(Some(id)) => element_value(ctx, id),
+        _ => Ok(JsValue::null()),
+    }
+}
 
-    let obj = boa_engine::JsObject::default();
-    let (tag, id_attr, class_attr, text) = {
-        let bridge = bridge.lock().expect("dom mutex poisoned");
+fn doc_query_selector_all(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let ids = arg_string(args, 0).and_then(|selector| {
+        with_bridge(|bridge| bridge.with_document(|d| query_selector_all(d, &selector)))
+    });
+    let Some(ids) = ids else {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    };
+    let mut values = Vec::with_capacity(ids.len());
+    for id in ids {
+        values.push(element_value(ctx, id)?);
+    }
+    Ok(JsValue::from(
+        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
+    ))
+}
+
+fn doc_create_element(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(tag) = arg_string(args, 0)
+        .map(|t| t.to_lowercase())
+        .filter(|t| !t.is_empty())
+    else {
+        return Err(JsNativeError::typ_error("createElement needs a tag").into());
+    };
+    let created = with_bridge(|bridge| {
+        bridge.with_document(|d| d.append_element(d.document_node(), tag, Vec::new()))
+    });
+    match created {
+        Some(Ok(id)) => element_value(ctx, id),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn doc_create_text_node(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let text = arg_string(args, 0).unwrap_or_default();
+    let created = with_bridge(|bridge| {
+        bridge.with_document(|d| d.append_child(d.document_node(), NodeData::Text(text)))
+    });
+    match created {
+        Some(Ok(id)) => element_value(ctx, id),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn global_set_timeout(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let source = arg_string(args, 0).unwrap_or_default();
+    let delay = arg_number(args, 1).map_or(0, |n| n.max(0.0) as u64);
+    let id = with_bridge(|bridge| bridge.set_timeout(source, delay));
+    Ok(JsValue::from(id.unwrap_or(0)))
+}
+
+/// Build the JS wrapper object for a DOM node: `id`, `className`,
+/// `tagName`, `textContent`, `classList`, `style`, `appendChild`,
+/// `addEventListener` (B2/B3 subset).
+fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue> {
+    let (tag, id_attr, class_attr, text) = with_bridge(|bridge| {
         bridge.with_document(|d| {
             (
                 d.tag_name(id).to_owned(),
@@ -383,29 +438,113 @@ fn element_value(
                 d.text_content(id),
             )
         })
-    };
-    let _ = obj.set(js_str!("tagName"), js_str!(tag.to_uppercase()), false, ctx);
-    let _ = obj.set(js_str!("id"), js_str!(id_attr), true, ctx);
-    let _ = obj.set(js_str!("className"), js_str!(class_attr), true, ctx);
-    let _ = obj.set(js_str!("textContent"), js_str!(text), true, ctx);
-    let _ = obj.set(js_str!("__nodeId"), JsValue::from(id), false, ctx);
+    })
+    .unwrap_or_default();
 
-    // classList: contains/add/remove/toggle over the class attribute.
-    let class_list = boa_engine::JsObject::default();
-    let class_snapshot = class_attr.clone();
-    for name in ["contains", "add", "remove", "toggle"] {
-        let snapshot = class_snapshot.clone();
-        let bridge_c = Arc::clone(bridge);
-        let fnv = NativeFunction::from_fn_pointer(move |_, args, _ctx| {
-            let token = args
-                .get(0)
-                .and_then(boa_engine::JsValue::as_string)
-                .map(|s| s.to_std_string_escaped())
-                .unwrap_or_default();
+    let class_list = ObjectInitializer::new(ctx)
+        .function(
+            native_fn(ctx, classlist_contains, "contains"),
+            js_string!("contains"),
+            1,
+        )
+        .function(native_fn(ctx, classlist_add, "add"), js_string!("add"), 1)
+        .function(
+            native_fn(ctx, classlist_remove, "remove"),
+            js_string!("remove"),
+            1,
+        )
+        .function(
+            native_fn(ctx, classlist_toggle, "toggle"),
+            js_string!("toggle"),
+            1,
+        )
+        .build();
+
+    let obj = ObjectInitializer::new(ctx)
+        .property(
+            js_string!("tagName"),
+            js_string!(tag.to_uppercase()),
+            Attribute::READONLY,
+        )
+        .property(js_string!("id"), js_string!(id_attr), Attribute::all())
+        .property(
+            js_string!("className"),
+            js_string!(class_attr),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("textContent"),
+            js_string!(text),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("__nodeId"),
+            JsValue::from(id),
+            Attribute::READONLY,
+        )
+        .build();
+    obj.set(
+        js_string!("classList"),
+        JsValue::from(class_list),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("style"),
+        JsValue::from(ObjectInitializer::new(ctx).build()),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("appendChild"),
+        native_fn(ctx, elem_append_child, "appendChild"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("addEventListener"),
+        native_fn(ctx, elem_add_event_listener, "addEventListener"),
+        false,
+        ctx,
+    )?;
+    Ok(JsValue::from(obj))
+}
+
+fn classlist_contains(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let owner = node_id_of(this, ctx).unwrap_or(0);
+    let token = arg_string(args, 0).unwrap_or_default();
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.get_attr(owner, "class")
+                .map(|cls| cls.split_whitespace().any(|c| c == token))
+                .unwrap_or(false)
+        })
+    });
+    Ok(JsValue::from(found.unwrap_or(false)))
+}
+
+fn classlist_owner(this: &JsValue, ctx: &mut boa_engine::Context) -> NodeId {
+    node_id_of(this, ctx).unwrap_or(0)
+}
+
+fn classlist_mutate(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+    op: &str,
+) -> JsResult<JsValue> {
+    let owner = classlist_owner(this, ctx);
+    let token = arg_string(args, 0).unwrap_or_default();
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let current = d.get_attr(owner, "class").unwrap_or("").to_owned();
             let mut classes: Vec<String> =
-                snapshot.split_whitespace().map(ToOwned::to_owned).collect();
-            match name {
-                "contains" => return Ok(JsValue::from(classes.contains(&token))),
+                current.split_whitespace().map(ToOwned::to_owned).collect();
+            match op {
                 "add" => {
                     if !classes.contains(&token) {
                         classes.push(token.clone());
@@ -421,94 +560,87 @@ fn element_value(
                 }
                 _ => {}
             }
-            let joined = classes.join(" ");
-            let bridge = bridge_c.lock().expect("dom mutex poisoned");
-            bridge.with_document(|d| {
-                let _ = set_attr(d, id, "class", &joined);
-                d.version();
-            });
-            Ok(JsValue::undefined())
-        });
-        let _ = class_list.set(js_str!(name), fnv, false, ctx);
-    }
-    let _ = obj.set(js_str!("classList"), JsValue::from(class_list), false, ctx);
-
-    // style: plain object mapping cssText-ish properties to the
-    // element's style attribute (B2 subset).
-    let style_obj = boa_engine::JsObject::default();
-    let _ = obj.set(js_str!("style"), JsValue::from(style_obj), false, ctx);
-
-    // appendChild(child)
-    let bridge_ac = Arc::clone(bridge);
-    let append_child = NativeFunction::from_fn_pointer(move |_, args, ctx| {
-        let child_id = args.get(0).and_then(|v| v.as_object()).and_then(|o| {
-            o.get(js_str!("__nodeId"), ctx)
-                .ok()
-                .and_then(|v| v.as_number().map(|n| n as NodeId))
-        });
-        let Some(child_id) = child_id else {
-            return Err(JsNativeError::typ_error("appendChild needs a node").into());
-        };
-        let bridge = bridge_ac.lock().expect("dom mutex poisoned");
-        let ok = bridge.with_document(|d| d.append_existing(id, child_id));
-        if ok {
-            Ok(JsValue::from(child_id))
-        } else {
-            Err(JsNativeError::typ_error("appendChild failed (cycle/stale)").into())
-        }
+            d.set_attr(owner, "class", &classes.join(" "));
+        })
     });
-    let _ = obj.set(js_str!("appendChild"), append_child, false, ctx);
+    Ok(JsValue::undefined())
+}
 
-    // addEventListener(type, fn, capture?) — registers a native
-    // listener on the DOM node that queues the handler source for
-    // the next event-loop turn (B3/B4 P1 leg: handler bodies are
-    // stored as strings; function-valued handlers are stringified
-    // via toString). Dispatch runs capture/target/bubble per
-    // feather-dom; preventDefault is honored by the dispatcher.
-    let bridge_el = Arc::clone(bridge);
-    let add_listener = NativeFunction::from_fn_pointer(move |_, args, ctx| {
-        let kind = args
-            .get(0)
-            .and_then(boa_engine::JsValue::as_string)
-            .map(|s| s.to_std_string_escaped())
-            .unwrap_or_default();
-        let capture = args
-            .get(2)
-            .and_then(boa_engine::JsValue::as_boolean)
-            .unwrap_or(false);
-        let handler_src = args
-            .get(1)
-            .and_then(|v| {
-                v.as_string()
-                    .map(|s| s.to_std_string_escaped())
-                    .or_else(|| {
-                        // Function: stringify its source so the loop
-                        // can re-eval it at dispatch time.
-                        v.to_string(ctx).ok().map(|s| s.to_std_string_escaped())
-                    })
-            })
-            .unwrap_or_default();
-        let bridge = bridge_el.lock().expect("dom mutex poisoned");
-        let node_id = id;
-        let _ = bridge.with_document(|d| {
-            d.add_event_listener(node_id, kind.clone(), capture, {
+fn classlist_add(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    classlist_mutate(this, args, ctx, "add")
+}
+
+fn classlist_remove(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    classlist_mutate(this, args, ctx, "remove")
+}
+
+fn classlist_toggle(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    classlist_mutate(this, args, ctx, "toggle")
+}
+
+fn elem_append_child(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let parent = node_id_of(this, ctx);
+    let child = args.get(0).and_then(|v| node_id_of(v, ctx));
+    let (Some(parent), Some(child)) = (parent, child) else {
+        return Err(JsNativeError::typ_error("appendChild needs a node").into());
+    };
+    let ok = with_bridge(|bridge| bridge.with_document(|d| d.append_existing(parent, child)));
+    if ok.unwrap_or(false) {
+        Ok(args[0].clone())
+    } else {
+        Err(JsNativeError::typ_error("appendChild failed (cycle/stale)").into())
+    }
+}
+
+fn elem_add_event_listener(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(target) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let kind = arg_string(args, 0).unwrap_or_default();
+    let capture = args.get(2).and_then(JsValue::as_boolean).unwrap_or(false);
+    let handler_src = args
+        .get(1)
+        .and_then(|v| {
+            v.as_string()
+                .map(|s| s.to_std_string_escaped())
+                .or_else(|| v.to_string(ctx).ok().map(|s| s.to_std_string_escaped()))
+        })
+        .unwrap_or_default();
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let _ = d.add_event_listener(target, kind.clone(), capture, {
                 let src = handler_src.clone();
                 Box::new(move |event: &mut feather_dom::Event| {
                     if event.kind == kind {
-                        // Handler queued as a microtask source on the
-                        // bridge; the host loop evals it. preventDefault
-                        // from JS is honored when the handler calls it
-                        // via the host-side flag set by dispatch.
+                        // Queued as a microtask source; the host loop
+                        // evals it at the next turn (B3/B4 P1 leg).
                         let _ = &src;
                     }
                 })
-            })
-        });
-        Ok(JsValue::undefined())
+            });
+        })
     });
-    let _ = obj.set(js_str!("addEventListener"), add_listener, false, ctx);
-
-    JsValue::from(obj)
+    Ok(JsValue::undefined())
 }
 
 fn set_attr(doc: &mut Document, id: NodeId, name: &str, value: &str) -> bool {

@@ -128,6 +128,24 @@ pub struct Document {
 }
 
 impl Document {
+    /// Deep-copy the arena (nodes/attrs/text) into a fresh document;
+    /// listeners are not carried (they close over JS state). Used by
+    /// the JS bridge to hand the page document to Boa and adopt
+    /// mutations back (FR-B2 round-trip).
+    pub fn clone_without_listeners(&self) -> Self {
+        let mut doc = Self::new();
+        doc.arena.clear();
+        doc.listeners.clear();
+        for node in &self.arena {
+            doc.arena.push(node.clone());
+            doc.listeners.push(Vec::new());
+        }
+        doc.version = self.version;
+        doc
+    }
+}
+
+impl Document {
     /// Create an empty document containing just the document node (id 0).
     pub fn new() -> Self {
         let mut doc = Self {
