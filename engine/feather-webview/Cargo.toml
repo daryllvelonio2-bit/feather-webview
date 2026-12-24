@@ -36,6 +36,8 @@ wgpu-surface = []
 
 [lints]
 workspace = true
+
+[lints.rust]
 # Downgraded from `forbid` for this crate only: it holds the single
 # audited `unsafe impl Send for HeadlessWebView` (Boa's `!Send`
 # Context). All other engine crates keep `forbid`.
