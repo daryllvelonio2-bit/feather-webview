@@ -452,6 +452,11 @@ impl WebView {
                     .with_document_clone();
                 self.document = mutated;
                 self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
+                // Re-collect images against the adopted document:
+                // compute_styles above wiped the intrinsic-size
+                // hints collect_images injected into styles.
+                let adopted = self.document.clone_without_listeners();
+                self.images = collect_images(&adopted, &mut self.styles, &url);
             }
         }
         let found_title = doc.title();
