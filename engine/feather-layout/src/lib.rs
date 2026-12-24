@@ -327,7 +327,7 @@ fn layout_block_children(
                         node: &mut Option<NodeId>,
                         content_x: f32,
                         content_w: f32| {
-        if text.trim().is_empty() && *node == None {
+        if text.trim().is_empty() && node.is_none() {
             return;
         }
         let trimmed = text.trim();
@@ -493,7 +493,7 @@ fn layout_flex_row(
                     Length::Auto | Length::NoneKw => {
                         let t = doc.text_content(child_id);
                         let measured = feather_text::measure_text(
-                            &t.trim(),
+                            t.trim(),
                             child_style.font_size,
                             child_style.font_weight >= 600,
                         );
