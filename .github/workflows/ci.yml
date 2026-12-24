@@ -413,7 +413,10 @@ jobs:
         working-directory: mobile/android
         run: |
           set -e
-          ./gradlew :app:assembleDebug --stacktrace
+          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee assemble.log; test_status=${PIPESTATUS[0]}
+          if [ "$test_status" -ne 0 ]; then
+            echo "--- assemble.log tail ---"; tail -60 assemble.log; exit "$test_status"
+          fi
           APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -n1)
           echo "APK: $APK"
           ls -lh "$APK"
