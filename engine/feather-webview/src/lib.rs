@@ -868,20 +868,26 @@ fn decode_data_uri(src: &str) -> Option<Vec<u8>> {
     decode_base64(payload)
 }
 
+/// Loader slot threaded through image collection: the real
+/// `feather_net::Loader` with the `net` feature, a unit placeholder
+/// otherwise (static builds never fetch).
+#[cfg(feature = "net")]
+type ImageLoader<'a> = Option<&'a mut feather_net::Loader>;
+#[cfg(not(feature = "net"))]
+type ImageLoader<'a> = Option<&'a mut ()>;
+
 fn collect_images(
     doc: &feather_dom::Document,
     styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
     base_url: &str,
-    #[cfg(feature = "net")] loader: Option<&mut feather_net::Loader>,
-    #[cfg(not(feature = "net"))] loader: Option<&mut ()>,
+    loader: ImageLoader<'_>,
 ) -> HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> {
     fn walk(
         doc: &feather_dom::Document,
         id: feather_dom::NodeId,
         styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
         base_url: &str,
-        #[cfg(feature = "net")] loader: &mut Option<&mut feather_net::Loader>,
-        #[cfg(not(feature = "net"))] _loader: &mut Option<&mut ()>,
+        loader: &mut ImageLoader<'_>,
         out: &mut HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
     ) {
         if doc.tag_name(id) == "img" {
