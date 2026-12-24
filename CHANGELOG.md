@@ -6,6 +6,17 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **A4/A5/A8 layout + paint complete (PASS, feat/a4-flex-float-paint-complete):**
+  `feather-layout` now covers box-sizing content/border-box, border widths
+  in the box model, inline `text-align`, floats (`float`/`clear` + line
+  shortening), relative positioning offsets, and flexbox row/column with
+  wrap, justify-content, align-items/align-self, grow/shrink/basis.
+  `feather-css` adds the matching properties + shorthands (`border`, `flex`,
+  `flex-flow`, `opacity`, `box-shadow`). `feather-paint` paints per-side
+  borders, outer box shadows, opacity propagation and visibility. Deterministic
+  screenshot-corpus pixel tests added for flex, box/floats and paint.
+  `feather-html` fix: nested `<div>` no longer closes an open parent `<div>`
+  when no `<p>` is open.
 - **A4/A5 layout + A8 paint (IN_PROGRESS, feat/a4-layout-a8-paint):**
   `feather-text` LTR metrics + greedy wrap; `feather-layout` box tree
   (block stacking, width solving, basic margin collapsing, inline
