@@ -1117,19 +1117,19 @@ impl<'a> TreeBuilder<'a> {
     }
 
     /// Pop open elements until one with `tag` has been popped.
+    ///
+    /// If no matching element is open, the stack is left untouched: a `<div>`
+    /// start tag must not close an open ancestor `<div>` just because no
+    /// `<p>` is open (the p-closer rule only applies when a `<p>` is open).
     fn pop_to_tag(&mut self, tag: &str) {
-        while let Some(&top) = self.stack.last() {
-            let is_match = self.doc.tag_name(top) == tag;
-            self.stack.pop();
-            if is_match {
-                break;
-            }
-            // Never pop html/head/body implicitly here.
-            if top == self.html_el.unwrap_or(u32::MAX) || top == self.body_el.unwrap_or(u32::MAX) {
-                self.stack.push(top);
-                break;
-            }
-        }
+        let Some(idx) = self
+            .stack
+            .iter()
+            .rposition(|&id| self.doc.tag_name(id) == tag)
+        else {
+            return;
+        };
+        self.stack.truncate(idx);
     }
 
     fn end_tag(&mut self, tag: &str) -> Result<(), Error> {
@@ -1293,6 +1293,20 @@ mod tests {
             dump.contains("\"a\"") && dump.contains("\"b\""),
             "dump: {dump}"
         );
+    }
+
+    #[test]
+    fn nested_divs_keep_parent_child_structure() {
+        let (doc, _) = parse("<div class=col><div class=a>a</div><div class=b>b</div></div>");
+        let col = doc.find_first_by_tag("div").expect("outer div");
+        let children: Vec<_> = doc
+            .children_of(col)
+            .iter()
+            .filter(|&&id| doc.tag_name(id) == "div")
+            .collect();
+        assert_eq!(children.len(), 2, "dump: {}", doc.dump());
+        assert_eq!(doc.get_attr(*children[0], "class"), Some("a"));
+        assert_eq!(doc.get_attr(*children[1], "class"), Some("b"));
     }
 
     #[test]

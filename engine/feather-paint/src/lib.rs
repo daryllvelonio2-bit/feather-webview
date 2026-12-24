@@ -1,10 +1,11 @@
 //! `feather-paint` — paint list + software rasterizer (A8, COMPONENTS §feather-paint).
 //!
 //! Rasterizer: CPU, RGBA u32 buffer, source-over alpha (integer math),
-//! clipping stack clamped to the buffer. Text is rendered as a
-//! deterministic block-glyph approximation (solid ink rects scaled by
-//! measured advance) until real glyph rasterization lands with fontdue
-//! in A6 — layout already measured real text widths via `feather-text`.
+//! clipping clamped to the buffer. Paint ops cover solid fills, per-side
+//! borders, outer box shadows with blur, and text runs. Text is rendered as
+//! a deterministic block-glyph approximation (solid ink rects scaled by
+//! measured advance) until real glyph rasterization lands with fontdue in
+//! A6 — layout already measured real text widths via `feather-text`.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -24,14 +25,49 @@ pub enum Error {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaintOp {
     /// Solid fill of `rect` with `color`.
-    FillRect { rect: Rect, color: Color },
-    /// Text run at (x, y) baseline-ish top, with font size/bold/color.
-    TextRun {
-        x: f32,
-        y: f32,
-        text: String,
+    FillRect {
+        /// Rectangle to fill.
+        rect: Rect,
+        /// Fill color (alpha respected).
         color: Color,
+    },
+    /// Per-side border stroke around `rect` (widths/colors top,right,bottom,left).
+    Border {
+        /// Border-box rectangle.
+        rect: Rect,
+        /// Border widths top/right/bottom/left in px.
+        widths: (f32, f32, f32, f32),
+        /// Border colors top/right/bottom/left.
+        colors: (Color, Color, Color, Color),
+    },
+    /// Outer box shadow (offset/blur/spread in px).
+    BoxShadow {
+        /// Origin border-box rectangle.
+        rect: Rect,
+        /// Horizontal offset.
+        offset_x: f32,
+        /// Vertical offset.
+        offset_y: f32,
+        /// Blur radius.
+        blur_radius: f32,
+        /// Spread radius.
+        spread_radius: f32,
+        /// Shadow color (alpha respected).
+        color: Color,
+    },
+    /// Text run at (x, y) top-left, with font size/bold/color.
+    TextRun {
+        /// Left edge.
+        x: f32,
+        /// Top edge.
+        y: f32,
+        /// Run text.
+        text: String,
+        /// Text color.
+        color: Color,
+        /// Font size in px.
         font_size: f32,
+        /// Bold flag.
         bold: bool,
     },
 }
@@ -64,41 +100,95 @@ fn union_rect(a: Rect, b: Rect) -> Rect {
     }
 }
 
-/// Walk a layout tree producing paint ops: background fills first
-/// (parent before children), then text runs.
+fn with_opacity(mut color: Color, factor: f32) -> Color {
+    let factor = factor.clamp(0.0, 1.0);
+    color.a = ((color.a as f32) * factor).round().clamp(0.0, 255.0) as u8;
+    color
+}
+
+/// Walk a layout tree producing paint ops: box shadows, background fills,
+/// borders, then children; text runs are emitted at text boxes. Opacity
+/// from ancestor boxes multiplies into child paints.
 pub fn build_paint_list(root: &LayoutBox) -> PaintList {
     let mut list = PaintList::default();
-    fn walk(b: &LayoutBox, list: &mut PaintList) {
-        if b.background.a > 0 {
-            let rect = b.rect;
-            list.damage = union_rect(list.damage, rect);
-            list.ops.push(PaintOp::FillRect {
-                rect,
-                color: b.background,
-            });
-        }
-        match b.kind {
-            BoxKind::Text => {
-                if !b.text.is_empty() {
+    fn walk(b: &LayoutBox, list: &mut PaintList, inherited_opacity: f32) {
+        let opacity = inherited_opacity * b.opacity.clamp(0.0, 1.0);
+        if b.visible {
+            if let Some(shadow) = b.box_shadow {
+                let color = with_opacity(shadow.color, opacity);
+                if color.a > 0 {
+                    let shadow_rect = Rect {
+                        x: b.rect.x + shadow.offset_x - shadow.spread_radius,
+                        y: b.rect.y + shadow.offset_y - shadow.spread_radius,
+                        width: (b.rect.width + shadow.spread_radius * 2.0).max(0.0),
+                        height: (b.rect.height + shadow.spread_radius * 2.0).max(0.0),
+                    };
+                    let blur = shadow.blur_radius.max(0.0);
+                    let damage_rect = Rect {
+                        x: shadow_rect.x - blur,
+                        y: shadow_rect.y - blur,
+                        width: shadow_rect.width + blur * 2.0,
+                        height: shadow_rect.height + blur * 2.0,
+                    };
+                    list.damage = union_rect(list.damage, damage_rect);
+                    list.ops.push(PaintOp::BoxShadow {
+                        rect: b.rect,
+                        offset_x: shadow.offset_x,
+                        offset_y: shadow.offset_y,
+                        blur_radius: blur,
+                        spread_radius: shadow.spread_radius,
+                        color,
+                    });
+                }
+            }
+            if b.background.a > 0 {
+                let color = with_opacity(b.background, opacity);
+                if color.a > 0 {
+                    list.damage = union_rect(list.damage, b.rect);
+                    list.ops.push(PaintOp::FillRect {
+                        rect: b.rect,
+                        color,
+                    });
+                }
+            }
+            let any_border =
+                b.border.0 > 0.0 || b.border.1 > 0.0 || b.border.2 > 0.0 || b.border.3 > 0.0;
+            if any_border {
+                let colors = (
+                    with_opacity(b.border_color.0, opacity),
+                    with_opacity(b.border_color.1, opacity),
+                    with_opacity(b.border_color.2, opacity),
+                    with_opacity(b.border_color.3, opacity),
+                );
+                list.damage = union_rect(list.damage, b.rect);
+                list.ops.push(PaintOp::Border {
+                    rect: b.rect,
+                    widths: b.border,
+                    colors,
+                });
+            }
+            if b.kind == BoxKind::Text && !b.text.is_empty() {
+                let color = with_opacity(b.color, opacity);
+                if color.a > 0 {
                     list.ops.push(PaintOp::TextRun {
                         x: b.rect.x,
                         y: b.rect.y,
                         text: b.text.clone(),
-                        color: b.color,
+                        color,
                         font_size: b.font_size,
                         bold: b.bold,
                     });
                     list.damage = union_rect(list.damage, b.rect);
                 }
             }
-            _ => {
-                for child in &b.children {
-                    walk(child, list);
-                }
+        }
+        if b.kind != BoxKind::Text {
+            for child in &b.children {
+                walk(child, list, opacity);
             }
         }
     }
-    walk(root, &mut list);
+    walk(root, &mut list, 1.0);
     list
 }
 
@@ -122,9 +212,6 @@ fn blend_over(dst: u32, src: Color) -> u32 {
     let (dr, dg, db, da) = unpack_rgba(dst);
     let sa = src.a as u32;
     let inv = 255 - sa;
-    // dst alpha treated as opaque for P0 screenshot determinism when
-    // the page background is present; general case keeps dst alpha math
-    // simple and stable: out_a = sa + da*(255-sa)/255.
     let out_a = sa + (da as u32 * inv) / 255;
     let comp = |s: u32, d: u8| -> u8 {
         if out_a == 0 {
@@ -174,6 +261,33 @@ pub fn rasterize_with_background(
             PaintOp::FillRect { rect, color } => {
                 fill_rect(&mut pixels, w, h, *rect, *color);
             }
+            PaintOp::Border {
+                rect,
+                widths,
+                colors,
+            } => {
+                draw_border(&mut pixels, w, h, *rect, *widths, *colors);
+            }
+            PaintOp::BoxShadow {
+                rect,
+                offset_x,
+                offset_y,
+                blur_radius,
+                spread_radius,
+                color,
+            } => {
+                draw_box_shadow(
+                    &mut pixels,
+                    w,
+                    h,
+                    *rect,
+                    *offset_x,
+                    *offset_y,
+                    *blur_radius,
+                    *spread_radius,
+                    *color,
+                );
+            }
             PaintOp::TextRun {
                 x,
                 y,
@@ -198,15 +312,170 @@ fn fill_rect(pixels: &mut [u32], buffer_w: usize, buffer_h: usize, rect: Rect, c
     if buffer_w == 0 || buffer_h == 0 || color.a == 0 {
         return;
     }
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
     let x0 = rect.x.floor().max(0.0) as i64;
     let y0 = rect.y.floor().max(0.0) as i64;
     let x1 = (rect.x + rect.width).ceil().min(buffer_w as f32) as i64;
     let y1 = (rect.y + rect.height).ceil().min(buffer_h as f32) as i64;
+    if x1 < 0 || y1 < 0 || x0 >= buffer_w as i64 || y0 >= buffer_h as i64 {
+        return;
+    }
+    let x0 = x0.max(0);
+    let y0 = y0.max(0);
     for y in y0..y1 {
         for x in x0..x1 {
             let idx = (y as usize) * buffer_w + x as usize;
             if let Some(dst) = pixels.get_mut(idx) {
                 *dst = blend_over(*dst, color);
+            }
+        }
+    }
+}
+
+fn draw_border(
+    pixels: &mut [u32],
+    buffer_w: usize,
+    buffer_h: usize,
+    rect: Rect,
+    widths: (f32, f32, f32, f32),
+    colors: (Color, Color, Color, Color),
+) {
+    let (top, right, bottom, left) = widths;
+    let (ct, cr, cb, cl) = colors;
+    if top > 0.0 && ct.a > 0 {
+        fill_rect(
+            pixels,
+            buffer_w,
+            buffer_h,
+            Rect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: top,
+            },
+            ct,
+        );
+    }
+    if bottom > 0.0 && cb.a > 0 {
+        fill_rect(
+            pixels,
+            buffer_w,
+            buffer_h,
+            Rect {
+                x: rect.x,
+                y: rect.y + rect.height - bottom,
+                width: rect.width,
+                height: bottom,
+            },
+            cb,
+        );
+    }
+    let mid_y = rect.y + top;
+    let mid_h = rect.height - top - bottom;
+    if mid_h > 0.0 {
+        if left > 0.0 && cl.a > 0 {
+            fill_rect(
+                pixels,
+                buffer_w,
+                buffer_h,
+                Rect {
+                    x: rect.x,
+                    y: mid_y,
+                    width: left,
+                    height: mid_h,
+                },
+                cl,
+            );
+        }
+        if right > 0.0 && cr.a > 0 {
+            fill_rect(
+                pixels,
+                buffer_w,
+                buffer_h,
+                Rect {
+                    x: rect.x + rect.width - right,
+                    y: mid_y,
+                    width: right,
+                    height: mid_h,
+                },
+                cr,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_box_shadow(
+    pixels: &mut [u32],
+    buffer_w: usize,
+    buffer_h: usize,
+    rect: Rect,
+    offset_x: f32,
+    offset_y: f32,
+    blur_radius: f32,
+    spread_radius: f32,
+    color: Color,
+) {
+    if buffer_w == 0 || buffer_h == 0 || color.a == 0 {
+        return;
+    }
+    let sx0 = rect.x + offset_x - spread_radius;
+    let sy0 = rect.y + offset_y - spread_radius;
+    let sx1 = sx0 + rect.width + spread_radius * 2.0;
+    let sy1 = sy0 + rect.height + spread_radius * 2.0;
+    if sx1 <= sx0 || sy1 <= sy0 {
+        return;
+    }
+    let blur = blur_radius.max(0.0);
+    let pad = blur.ceil();
+    let bx0 = (sx0 - pad).floor().max(0.0) as i64;
+    let by0 = (sy0 - pad).floor().max(0.0) as i64;
+    let bx1 = (sx1 + pad).ceil().min(buffer_w as f32) as i64;
+    let by1 = (sy1 + pad).ceil().min(buffer_h as f32) as i64;
+    if bx0 >= bx1 || by0 >= by1 {
+        return;
+    }
+    for y in by0..by1 {
+        for x in bx0..bx1 {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let coverage = if blur <= 0.0 {
+                if px >= sx0 && px <= sx1 && py >= sy0 && py <= sy1 {
+                    1.0
+                } else {
+                    0.0
+                }
+            } else {
+                let dx = if px < sx0 {
+                    sx0 - px
+                } else if px > sx1 {
+                    px - sx1
+                } else {
+                    0.0
+                };
+                let dy = if py < sy0 {
+                    sy0 - py
+                } else if py > sy1 {
+                    py - sy1
+                } else {
+                    0.0
+                };
+                let dist = (dx * dx + dy * dy).sqrt();
+                ((blur - dist) / blur).clamp(0.0, 1.0)
+            };
+            if coverage <= 0.0 {
+                continue;
+            }
+            let alpha = ((color.a as f32) * coverage).round().clamp(0.0, 255.0) as u8;
+            if alpha == 0 {
+                continue;
+            }
+            let src = Color { a: alpha, ..color };
+            let idx = (y as usize) * buffer_w + x as usize;
+            if let Some(dst) = pixels.get_mut(idx) {
+                *dst = blend_over(*dst, src);
             }
         }
     }
@@ -396,6 +665,40 @@ mod tests {
                 b: 127,
                 a: 255
             })
+        );
+    }
+
+    #[test]
+    fn border_draws_each_side() {
+        let list = PaintList {
+            ops: vec![PaintOp::Border {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+                widths: (2.0, 2.0, 2.0, 2.0),
+                colors: (
+                    Color::rgb(255, 0, 0),
+                    Color::rgb(0, 255, 0),
+                    Color::rgb(0, 0, 255),
+                    Color::rgb(255, 255, 0),
+                ),
+            }],
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+        };
+        let rgba = rasterize_with_background(&list, 10, 10, Color::rgb(255, 255, 255));
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+        let bottom_left_idx = 9 * 10 * 4;
+        assert_eq!(
+            &rgba[bottom_left_idx..bottom_left_idx + 4],
+            &[0, 0, 255, 255]
         );
     }
 }
