@@ -6,6 +6,11 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **A6 P0-LTR text PASS (feat/a6-text-fontdue-a7-images):** `feather-text`
+  uses `fontdue` 0.9 with bundled Open Sans Regular/Bold fallback
+  (Apache-2.0) for real advances and cached glyph alpha masks (4 MB cap);
+  `feather-paint` blits real glyph coverage tinted by text color;
+  `deny.toml` allows Zlib for the transitive `foldhash` license.
 - **A4/A5/A8 layout + paint complete (PASS, feat/a4-flex-float-paint-complete):**
   `feather-layout` now covers box-sizing content/border-box, border widths
   in the box model, inline `text-align`, floats (`float`/`clear` + line

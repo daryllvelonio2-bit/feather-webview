@@ -44,15 +44,15 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (A6 IN_PROGRESS — fontdue LTR metrics + glyph masks on feat/a6-text-fontdue-a7-images; PASS pending CI E-007)
+Last updated: 2026-12-24 (A6 P0-LTR PASS — fontdue metrics + glyph masks on feat/a6-text-fontdue-a7-images; E-007 CI green; bidi/complex P4 leg remains scheduled)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 57 |
-| IN_PROGRESS | 1 |
+| NOT_STARTED | 56 |
+| IN_PROGRESS | 0 |
 | FAIL | 0 |
 | BLOCKED | 0 |
-| PASS | 7 |
+| PASS | 8 |
 | WAIVED | 1 |
 | DEFERRED | 8 |
 | **Total tracked** | **74** |
@@ -75,7 +75,7 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 | A3 | CSS parser, cascade, specificity, inheritance | M/P0 | FR-A2 | unit + WPT css subset + corpus | PASS | E-004 | feather-css parser/selectors/cascade/inheritance + UA sheet merged via PR #3; full CI green run 51582978781 |
 | A4 | Layout: block, inline, flexbox (grid later) | M/P0 | FR-A3, FR-A4 | screenshot corpus + layout unit | PASS | E-006 | feather-layout block/inline + row/column flex, wrap, justify-content, align-items/self, grow/shrink/basis, text-align; corpus flex.html + layout tests; CI green 51593979088 (grid/table remain later) |
 | A5 | Box model, normal flow, floats basics | M/P0 | FR-A3 | screenshot corpus | PASS | E-006 | box-sizing content/border-box, borders in box model, margin collapsing, floats left/right + clear + line shortening, relative offsets; corpus box-floats.html; CI green 51593979088 |
-| A6 | Text shaping/bidi (complex scripts), line breaking | S/P0/P4 | FR-A5 (partial) | unit (simple LTR) → corpus (bidi) P4 | IN_PROGRESS | — | P0-LTR fontdue metrics + glyph masks from bundled Open Sans fallback landed on feat/a6-text-fontdue-a7-images; bidi/complex shaping still gates at P4 |
+| A6 | Text shaping/bidi (complex scripts), line breaking | S/P0/P4 | FR-A5 (partial) | unit (simple LTR) → corpus (bidi) P4 | PASS | E-007 | P0-LTR leg PASS: fontdue metrics + cached glyph masks from bundled Open Sans fallback (Apache-2.0), real glyph rasterization, line breaking; bidi/complex shaping remains P4 (R4) |
 | A7 | Images (PNG/JPEG/GIF/WebP/SVG), `<img>` sizing | S/P0 | FR-A6 | corpus + unit (decode) | NOT_STARTED | — | PNG/JPEG in FR-A6; GIF/WebP = P0 stretch; SVG later (STANDARDS) |
 | A8 | Painting: backgrounds, borders, shadows, opacity | M/P0 | FR-A3, FR-A7 | screenshot corpus | PASS | E-006 | feather-paint paint list + rasterizer: fills, per-side borders, outer box-shadow with blur, opacity propagation, visibility; corpus paint.html; CI green 51593979088 |
 | A9 | Transforms, animations/transitions | C/P4 | TBD — write before PASS | corpus | NOT_STARTED | — | P4 |
@@ -260,6 +260,13 @@ e (browser/ absent). A3 → PASS (squash-merge PR #3 to main follows).
 - Coverage: layout unit tests (flex wrap/space-between, column + flex-grow, border-box sizing/borders, float text shortening + clear, relative offsets) + deterministic screenshot-corpus pixel checks (engine/tests/corpus/ordinary/{flex,box-floats,paint}.html via engine/feather-webview/tests/render_corpus.rs). Parser fix: autoclose_for no longer closes an ancestor div when no p is open (nested divs retain parent/child structure).
 - Remaining later-phase tracks: Grid/Table (P3+), bidi/complex shaping (A6 P4), image paint (A7). Rows A4/A5/A8 → PASS (squash-merge PR #5 to main follows).
 - Follow-up: A6 LTR/fontdue + A7 image decode, then M1 Android host leg in the P0 gate.
+
+### E-007 — 2026-12-24 — A6 — PASS (P0-LTR fontdue metrics + glyph masks)
+- Commit: 25fedf9 (branch feat/a6-text-fontdue-a7-images) · Runner: CI run 51596593177 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51596593177
+- Command: GitHub Actions CI (fmt, clippy -D warnings, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android) — all 10 jobs green
+- Result: feather-text uses fontdue 0.9 with bundled Open Sans Regular/Bold fallback (Apache-2.0, assets/README.md); measure_text real advances, glyph() cached alpha masks (4 MB byte cap); feather-paint blits real glyph masks tinted/alpha; unit + corpus glyph test green. deny.toml allows Zlib (foldhash transitive).
+- Partial: bidi/complex-script shaping remains P4 (R4); A6 P0-LTR leg is PASS.
+- Follow-up: A7 images (PNG/JPEG decode + <img> sizing), then M1 Android host leg in the P0 gate.
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
