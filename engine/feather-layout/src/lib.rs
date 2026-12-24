@@ -4,16 +4,21 @@
 //! Governing specs: CSS Box Model / Flexbox Level 1 per
 //! `docs/02-technical/STANDARDS.md`.
 //!
-//! P0 scope: block stacking with width solving + basic margin
-//! collapsing, inline text via `feather_text::wrap_text`, single-line
-//! row flex (no wrap/grow/shrink polish until flex solid — grid later).
-//! Absolute page-space coordinates (DATA-MODEL §3). Full relayout per
-//! load (incremental dirty-subtree is P3).
+//! P0 scope: block stacking with width solving and basic margin
+//! collapsing, inline text flow with float shortening + `text-align`,
+//! border-box sizing, relative positioning offsets, floats basic
+//! placement (`float`/`clear`), and flexbox row/column with wrap,
+//! justify-content, align-items/align-self and flex grow/shrink/basis.
+//! Grid/table remain later (P3+). Absolute page-space coordinates
+//! (DATA-MODEL §3). Full relayout per load (incremental dirty-subtree is P3).
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-use feather_css::{Color, ComputedStyle, Display, Length};
+use feather_css::{
+    AlignItems, AlignSelf, BoxShadow, BoxSizing, Color, ComputedStyle, Display, FlexDirection,
+    FlexWrap, Float, JustifyContent, Length, Position,
+};
 use feather_dom::{Document, NodeData, NodeId};
 use std::collections::HashMap;
 
@@ -32,7 +37,7 @@ pub struct Rect {
     pub x: f32,
     /// Top edge.
     pub y: f32,
-    /// Width (content+padding border-box width we emit).
+    /// Width (border-box width we emit).
     pub width: f32,
     /// Height.
     pub height: f32,
@@ -45,7 +50,7 @@ pub enum BoxKind {
     Block,
     /// Inline container/flow.
     Inline,
-    /// Flex container (row).
+    /// Flex container (row or column).
     Flex,
     /// Text run.
     Text,
@@ -68,6 +73,10 @@ pub struct LayoutBox {
     pub margin: (f32, f32, f32, f32),
     /// Resolved paddings (top, right, bottom, left) in px.
     pub padding: (f32, f32, f32, f32),
+    /// Resolved border widths (top, right, bottom, left) in px.
+    pub border: (f32, f32, f32, f32),
+    /// Resolved border colors (top, right, bottom, left).
+    pub border_color: (Color, Color, Color, Color),
     /// Background color from computed style (paint input).
     pub background: Color,
     /// Text color from computed style (paint input).
@@ -76,6 +85,14 @@ pub struct LayoutBox {
     pub font_size: f32,
     /// Bold (font-weight >= 600).
     pub bold: bool,
+    /// Resolved opacity factor (0.0–1.0).
+    pub opacity: f32,
+    /// Resolved outer box shadow, if any.
+    pub box_shadow: Option<BoxShadow>,
+    /// Whether the box is painted (`visibility: hidden` boxes are not).
+    pub visible: bool,
+    /// Inherited text-align value for inline runs.
+    pub text_align: String,
 }
 
 /// Laid-out page: root box + total content height.
@@ -87,13 +104,18 @@ pub struct Layout {
     pub viewport_width: f32,
 }
 
-/// Length → px with % fallback (containing width) and auto → 0.
-fn len_px(len: Length, font_size: f32, containing_w: f32, viewport_h: f32, viewport_w: f32) -> f32 {
+/// Length → px with containing-width percent fallback and auto → 0.
+fn len_px(len: Length, font_size: f32, containing_w: f32, vh: f32, vw: f32) -> f32 {
     match len {
         Length::Percent(p) => containing_w * p / 100.0,
-        _ => len
-            .value_px(font_size, viewport_h, viewport_w)
-            .unwrap_or(0.0),
+        _ => len.value_px(font_size, vh, vw).unwrap_or(0.0),
+    }
+}
+
+fn opt_len_px(len: Length, font_size: f32, containing_w: f32, vh: f32, vw: f32) -> Option<f32> {
+    match len {
+        Length::Auto | Length::NoneKw => None,
+        other => Some(len_px(other, font_size, containing_w, vh, vw)),
     }
 }
 
@@ -173,6 +195,176 @@ fn paddings(
     )
 }
 
+fn border_widths(
+    s: &ComputedStyle,
+    containing_w: f32,
+    viewport_h: f32,
+    viewport_w: f32,
+) -> (f32, f32, f32, f32) {
+    let width_at = |idx: usize| {
+        if s.border_style[idx] == feather_css::BorderStyle::None {
+            0.0
+        } else {
+            len_px(
+                s.border_width[idx],
+                s.font_size,
+                containing_w,
+                viewport_h,
+                viewport_w,
+            )
+            .max(0.0)
+        }
+    };
+    (width_at(0), width_at(1), width_at(2), width_at(3))
+}
+
+fn border_colors(s: &ComputedStyle) -> (Color, Color, Color, Color) {
+    (
+        s.border_color[0].unwrap_or(s.color),
+        s.border_color[1].unwrap_or(s.color),
+        s.border_color[2].unwrap_or(s.color),
+        s.border_color[3].unwrap_or(s.color),
+    )
+}
+
+fn explicit_content_width(
+    style: &ComputedStyle,
+    containing_w: f32,
+    viewport_h: f32,
+    viewport_w: f32,
+) -> Option<f32> {
+    let raw = opt_len_px(
+        style.width,
+        style.font_size,
+        containing_w,
+        viewport_h,
+        viewport_w,
+    )?;
+    if style.box_sizing == BoxSizing::BorderBox {
+        let pad = paddings(style, containing_w, viewport_h, viewport_w);
+        let border = border_widths(style, containing_w, viewport_h, viewport_w);
+        Some((raw - pad.3 - pad.1 - border.3 - border.1).max(0.0))
+    } else {
+        Some(raw.max(0.0))
+    }
+}
+
+fn explicit_content_height(
+    style: &ComputedStyle,
+    containing_w: f32,
+    viewport_h: f32,
+    viewport_w: f32,
+) -> Option<f32> {
+    match style.height {
+        Length::Auto | Length::NoneKw | Length::Percent(_) => None,
+        other => {
+            let raw = len_px(other, style.font_size, containing_w, viewport_h, viewport_w);
+            if style.box_sizing == BoxSizing::BorderBox {
+                let pad = paddings(style, containing_w, viewport_h, viewport_w);
+                let border = border_widths(style, containing_w, viewport_h, viewport_w);
+                Some((raw - pad.0 - pad.2 - border.0 - border.2).max(0.0))
+            } else {
+                Some(raw.max(0.0))
+            }
+        }
+    }
+}
+
+/// Resolve a definite flex-basis or main-size content length.
+fn resolved_flex_basis(
+    style: &ComputedStyle,
+    container_w: f32,
+    container_h: Option<f32>,
+    viewport_h: f32,
+    viewport_w: f32,
+    vertical: bool,
+) -> Option<f32> {
+    let len = match style.flex_basis {
+        Length::Auto | Length::NoneKw => {
+            if vertical {
+                style.height
+            } else {
+                style.width
+            }
+        }
+        other => other,
+    };
+    if matches!(len, Length::Auto | Length::NoneKw) {
+        return None;
+    }
+    let base = if vertical {
+        container_h.unwrap_or(container_w)
+    } else {
+        container_w
+    };
+    let raw = match len {
+        Length::Percent(p) => base * p / 100.0,
+        other => len_px(other, style.font_size, base, viewport_h, viewport_w),
+    };
+    if style.box_sizing == BoxSizing::BorderBox {
+        let pad = paddings(style, base, viewport_h, viewport_w);
+        let border = border_widths(style, base, viewport_h, viewport_w);
+        if vertical {
+            Some((raw - pad.0 - pad.2 - border.0 - border.2).max(0.0))
+        } else {
+            Some((raw - pad.3 - pad.1 - border.3 - border.1).max(0.0))
+        }
+    } else {
+        Some(raw.max(0.0))
+    }
+}
+
+/// Maximum-content width estimate for shrink-to-fit items/floats.
+fn intrinsic_content_width(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    id: NodeId,
+    style: &ComputedStyle,
+) -> f32 {
+    let mut max_w = 0.0f32;
+    let mut text_run = String::new();
+    let flush_text = |text: &mut String, max_w: &mut f32| {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            let w = feather_text::measure_text(trimmed, style.font_size, style.font_weight >= 600);
+            *max_w = max_w.max(w);
+        }
+        text.clear();
+    };
+    for &child in doc.children_of(id) {
+        let Ok(node) = doc.node(child) else {
+            continue;
+        };
+        match &node.data {
+            NodeData::Text(t) => {
+                if !text_run.is_empty() && !t.is_empty() {
+                    text_run.push(' ');
+                }
+                text_run.push_str(t);
+            }
+            NodeData::Element(_) => {
+                flush_text(&mut text_run, &mut max_w);
+                let cstyle = styles.get(&child).cloned().unwrap_or_default();
+                if cstyle.display == Display::None {
+                    continue;
+                }
+                let cw = if let Some(w) = explicit_content_width(&cstyle, 1e6, 800.0, 800.0) {
+                    w
+                } else {
+                    intrinsic_content_width(doc, styles, child, &cstyle)
+                };
+                let pad = paddings(&cstyle, 1e6, 800.0, 800.0);
+                let border = border_widths(&cstyle, 1e6, 800.0, 800.0);
+                let mar = margins(&cstyle, 1e6, 800.0, 800.0);
+                max_w = max_w.max(cw + pad.3 + pad.1 + border.3 + border.1 + mar.3 + mar.1);
+            }
+            _ => {}
+        }
+    }
+    flush_text(&mut text_run, &mut max_w);
+    max_w
+}
+
 /// Lay out `doc` with `styles` at `viewport_width` (px). Never panics:
 /// degenerate widths clamp to 0 and still produce a tree.
 pub fn layout(
@@ -187,10 +379,80 @@ pub fn layout(
         800.0
     };
     let root_style = styles.get(&html).cloned().unwrap_or_default();
-    let root = layout_block(doc, styles, html, &root_style, 0.0, 0.0, vw, vw, vw);
+    let mut root = layout_block(doc, styles, html, &root_style, 0.0, 0.0, vw, vw, vw);
+    apply_relative_offsets(&mut root, styles, doc, vw, vw);
     Layout {
         root,
         viewport_width: vw,
+    }
+}
+
+fn translate_box(b: &mut LayoutBox, dx: f32, dy: f32) {
+    b.rect.x += dx;
+    b.rect.y += dy;
+    for child in &mut b.children {
+        translate_box(child, dx, dy);
+    }
+}
+
+fn apply_relative_offsets(
+    b: &mut LayoutBox,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    doc: &Document,
+    viewport_h: f32,
+    viewport_w: f32,
+) {
+    if matches!(doc.node(b.node).map(|n| &n.data), Ok(NodeData::Element(_))) {
+        if let Some(style) = styles.get(&b.node) {
+            if style.position == Position::Relative {
+                let dx = match (
+                    opt_len_px(
+                        style.left,
+                        style.font_size,
+                        viewport_w,
+                        viewport_h,
+                        viewport_w,
+                    ),
+                    opt_len_px(
+                        style.right,
+                        style.font_size,
+                        viewport_w,
+                        viewport_h,
+                        viewport_w,
+                    ),
+                ) {
+                    (Some(v), _) => v,
+                    (None, Some(v)) => -v,
+                    _ => 0.0,
+                };
+                let dy = match (
+                    opt_len_px(
+                        style.top,
+                        style.font_size,
+                        viewport_w,
+                        viewport_h,
+                        viewport_w,
+                    ),
+                    opt_len_px(
+                        style.bottom,
+                        style.font_size,
+                        viewport_w,
+                        viewport_h,
+                        viewport_w,
+                    ),
+                ) {
+                    (Some(v), _) => v,
+                    (None, Some(v)) => -v,
+                    _ => 0.0,
+                };
+                if dx != 0.0 || dy != 0.0 {
+                    translate_box(b, dx, dy);
+                }
+            }
+        }
+    }
+    for child in &mut b.children {
+        apply_relative_offsets(child, styles, doc, viewport_h, viewport_w);
     }
 }
 
@@ -208,24 +470,19 @@ fn layout_block(
 ) -> LayoutBox {
     let pad = paddings(style, containing_w, viewport_h, viewport_w);
     let mar = margins(style, containing_w, viewport_h, viewport_w);
-    let content_x = x + mar.3 + pad.3;
-    let content_y = y + mar.0 + pad.0;
+    let border = border_widths(style, containing_w, viewport_h, viewport_w);
+    let border_color = border_colors(style);
+    let pad_border_h = pad.3 + pad.1 + border.3 + border.1;
+    let pad_border_v = pad.0 + pad.2 + border.0 + border.2;
 
-    // Content width: explicit width wins; otherwise fill containing.
-    let explicit_w = match style.width {
-        Length::Auto | Length::NoneKw => None,
-        other => Some(len_px(
-            other,
-            style.font_size,
-            containing_w,
-            viewport_h,
-            viewport_w,
-        )),
-    };
+    let explicit_w = explicit_content_width(style, containing_w, viewport_h, viewport_w);
     let content_w = explicit_w
-        .unwrap_or_else(|| (containing_w - mar.3 - mar.1 - pad.3 - pad.1).max(0.0))
+        .unwrap_or_else(|| (containing_w - mar.3 - mar.1 - pad_border_h).max(0.0))
         .max(0.0);
-    let border_w = content_w + pad.3 + pad.1;
+    let explicit_h = explicit_content_height(style, containing_w, viewport_h, viewport_w);
+
+    let content_x = x + mar.3 + border.3 + pad.3;
+    let content_y = y + mar.0 + border.0 + pad.0;
 
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
     let kind = if is_flex {
@@ -236,7 +493,7 @@ fn layout_block(
     let mut children: Vec<LayoutBox> = Vec::new();
 
     let content_h = if is_flex {
-        layout_flex_row(
+        layout_flex(
             doc,
             styles,
             id,
@@ -244,6 +501,7 @@ fn layout_block(
             content_x,
             content_y,
             content_w,
+            explicit_h,
             viewport_h,
             viewport_w,
             &mut children,
@@ -263,39 +521,94 @@ fn layout_block(
         )
     };
 
-    let explicit_h = match style.height {
-        Length::Auto | Length::NoneKw => None,
-        Length::Percent(_) => None, // % heights need definite parent; P0 treats as auto
-        other => Some(len_px(
-            other,
-            style.font_size,
-            containing_w,
-            viewport_h,
-            viewport_w,
-        )),
-    };
     let inner_h = explicit_h.unwrap_or(content_h).max(0.0);
     LayoutBox {
         kind,
         rect: Rect {
             x: x + mar.3,
             y: y + mar.0,
-            width: border_w,
-            height: inner_h + pad.0 + pad.2,
+            width: content_w + pad.3 + pad.1 + border.3 + border.1,
+            height: inner_h + pad.0 + pad.2 + border.0 + border.2,
         },
         children,
         node: id,
         text: String::new(),
         margin: mar,
         padding: pad,
+        border,
+        border_color,
         background: style.background_color,
         color: style.color,
         font_size: style.font_size,
         bold: style.font_weight >= 600,
+        opacity: style.opacity,
+        box_shadow: style.box_shadow,
+        visible: style.visibility != "hidden",
+        text_align: style.text_align.clone(),
     }
 }
 
-/// Block children: block boxes stack; inline/text runs flow in lines.
+#[derive(Debug, Clone, Copy)]
+struct FloatRect {
+    side: Float,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+/// Horizontal free span at line vertical band after considering floats.
+fn line_bounds(floats: &[FloatRect], base_x: f32, base_w: f32, y: f32, line_h: f32) -> (f32, f32) {
+    let mut left = base_x;
+    let mut right = base_x + base_w;
+    for f in floats {
+        let overlaps = f.y < y + line_h && f.y + f.height > y;
+        if !overlaps {
+            continue;
+        }
+        match f.side {
+            Float::Left => left = left.max(f.x + f.width),
+            Float::Right => right = right.min(f.x),
+            Float::None => {}
+        }
+    }
+    if right < left {
+        (left, 0.0)
+    } else {
+        (left, right - left)
+    }
+}
+
+fn advance_past_overlapping_floats(
+    floats: &[FloatRect],
+    y: f32,
+    height: f32,
+    line_h: f32,
+) -> Option<f32> {
+    let mut next: Option<f32> = None;
+    for f in floats {
+        let overlaps = f.y < y + height && f.y + f.height > y;
+        if overlaps {
+            next = Some(match next {
+                Some(n) => n.min(f.y + f.height),
+                None => f.y + f.height,
+            });
+        }
+    }
+    next.filter(|&n| n > y + 0.001)
+        .or(Some(y + line_h.max(1.0)))
+}
+
+fn align_offset(align: &str, available: f32, line_w: f32) -> f32 {
+    match align {
+        "center" => ((available - line_w) / 2.0).max(0.0),
+        "right" | "end" => (available - line_w).max(0.0),
+        _ => 0.0,
+    }
+}
+
+/// Block children: block boxes stack, inline/text runs flow in lines
+/// (shortened around floats), floats placed left/right with `clear`.
 /// Returns content height. Basic margin collapsing: adjacent vertical
 /// margins collapse to max (no parent/child collapse in P0).
 #[allow(clippy::too_many_arguments)]
@@ -315,9 +628,9 @@ fn layout_block_children(
     let mut cursor_y = content_y;
     let mut prev_bottom_margin = 0.0f32;
     let mut first = true;
-    // Accumulate consecutive inline content into one text run box.
     let mut inline_text = String::new();
     let mut inline_node: Option<NodeId> = None;
+    let mut floats: Vec<FloatRect> = Vec::new();
 
     let flush_inline = |children: &mut Vec<LayoutBox>,
                         cursor_y: &mut f32,
@@ -325,13 +638,10 @@ fn layout_block_children(
                         first: &mut bool,
                         text: &mut String,
                         node: &mut Option<NodeId>,
+                        floats: &[FloatRect],
                         content_x: f32,
                         content_w: f32| {
-        if text.trim().is_empty() && node.is_none() {
-            return;
-        }
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
+        if text.trim().is_empty() {
             text.clear();
             *node = None;
             return;
@@ -339,19 +649,57 @@ fn layout_block_children(
         if !*first {
             *cursor_y += (*prev_bottom).max(0.0);
         }
-        let lines = feather_text::wrap_text(
-            trimmed,
-            parent_style.font_size,
-            parent_style.font_weight >= 600,
-            content_w,
-        );
+        let trimmed = text.trim().to_string();
+        let mut remaining = trimmed.as_str();
         let mut ly = *cursor_y;
-        for (idx, line) in lines.iter().enumerate() {
-            let _ = idx;
+        let mut wrote_line = false;
+        let mut guard = 0usize;
+        while !remaining.is_empty() && guard < 100_000 {
+            guard += 1;
+            let mut lx;
+            let mut avail;
+            loop {
+                let (b_x, b_w) = line_bounds(floats, content_x, content_w, ly, line_h);
+                if b_w > 0.5 || floats.is_empty() {
+                    lx = b_x;
+                    avail = b_w.max(1.0);
+                    break;
+                }
+                let Some(next_y) = advance_past_overlapping_floats(floats, ly, line_h, line_h)
+                else {
+                    lx = content_x;
+                    avail = content_w.max(1.0);
+                    break;
+                };
+                ly = next_y;
+            }
+            let wrapped = feather_text::wrap_text(
+                remaining,
+                parent_style.font_size,
+                parent_style.font_weight >= 600,
+                avail,
+            );
+            let Some(line) = wrapped.first() else {
+                break;
+            };
+            if line.text.is_empty() {
+                break;
+            }
+            let consumed = remaining
+                .find(&line.text)
+                .map(|i| i + line.text.len())
+                .unwrap_or(remaining.len());
+            let rest = &remaining[consumed..];
+            let align = if parent_style.text_align == "justify" {
+                "left"
+            } else {
+                parent_style.text_align.as_str()
+            };
+            let offset = align_offset(align, avail, line.width);
             children.push(LayoutBox {
                 kind: BoxKind::Text,
                 rect: Rect {
-                    x: content_x,
+                    x: lx + offset,
                     y: ly,
                     width: line.width,
                     height: line_h,
@@ -361,16 +709,36 @@ fn layout_block_children(
                 text: line.text.clone(),
                 margin: (0.0, 0.0, 0.0, 0.0),
                 padding: (0.0, 0.0, 0.0, 0.0),
-                background: parent_style.background_color,
+                border: (0.0, 0.0, 0.0, 0.0),
+                border_color: (
+                    Color::default(),
+                    Color::default(),
+                    Color::default(),
+                    Color::default(),
+                ),
+                background: Color {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                },
                 color: parent_style.color,
                 font_size: parent_style.font_size,
                 bold: parent_style.font_weight >= 600,
+                opacity: 1.0,
+                box_shadow: None,
+                visible: parent_style.visibility != "hidden",
+                text_align: parent_style.text_align.clone(),
             });
             ly += line_h;
+            wrote_line = true;
+            remaining = rest.trim_start();
         }
-        *cursor_y = ly;
-        *prev_bottom = 0.0;
-        *first = false;
+        if wrote_line {
+            *cursor_y = ly;
+            *prev_bottom = 0.0;
+            *first = false;
+        }
         text.clear();
         *node = None;
     };
@@ -394,7 +762,108 @@ fn layout_block_children(
                 if child_style.display == Display::None {
                     continue;
                 }
-                let is_block = matches!(child_style.display, Display::Block | Display::Flex);
+                let cm = margins(&child_style, content_w, viewport_h, viewport_w);
+                if child_style.float != Float::None {
+                    flush_inline(
+                        children,
+                        &mut cursor_y,
+                        &mut prev_bottom_margin,
+                        &mut first,
+                        &mut inline_text,
+                        &mut inline_node,
+                        &floats,
+                        content_x,
+                        content_w,
+                    );
+                    let mut float_style = child_style.clone();
+                    if matches!(child_style.width, Length::Auto | Length::NoneKw) {
+                        let intrinsic =
+                            intrinsic_content_width(doc, styles, child_id, &child_style);
+                        float_style.box_sizing = BoxSizing::ContentBox;
+                        float_style.width = Length::Px(intrinsic.max(0.0));
+                    }
+                    let probe = layout_block(
+                        doc,
+                        styles,
+                        child_id,
+                        &float_style,
+                        content_x,
+                        cursor_y,
+                        content_w,
+                        viewport_h,
+                        viewport_w,
+                    );
+                    let outer_w = probe.rect.width + cm.3 + cm.1;
+                    let outer_h = probe.rect.height + cm.0 + cm.2;
+                    let mut top = cursor_y;
+                    let mut place_x = content_x;
+                    for _ in 0..64 {
+                        let mut left = content_x;
+                        let mut right = content_x + content_w;
+                        for f in &floats {
+                            let overlaps = f.y < top + outer_h && f.y + f.height > top;
+                            if !overlaps {
+                                continue;
+                            }
+                            match f.side {
+                                Float::Left => left = left.max(f.x + f.width),
+                                Float::Right => right = right.min(f.x),
+                                Float::None => {}
+                            }
+                        }
+                        if right - left >= outer_w - 0.001 || floats.is_empty() {
+                            place_x = if child_style.float == Float::Left {
+                                left
+                            } else {
+                                right - outer_w
+                            };
+                            break;
+                        }
+                        let Some(next) =
+                            advance_past_overlapping_floats(&floats, top, outer_h, outer_h)
+                        else {
+                            place_x = if child_style.float == Float::Left {
+                                left
+                            } else {
+                                right - outer_w
+                            };
+                            break;
+                        };
+                        if next <= top + 0.001 {
+                            place_x = if child_style.float == Float::Left {
+                                left
+                            } else {
+                                right - outer_w
+                            };
+                            break;
+                        }
+                        top = next;
+                    }
+                    let placed = layout_block(
+                        doc,
+                        styles,
+                        child_id,
+                        &float_style,
+                        place_x,
+                        top,
+                        content_w,
+                        viewport_h,
+                        viewport_w,
+                    );
+                    floats.push(FloatRect {
+                        side: child_style.float,
+                        x: place_x,
+                        y: top,
+                        width: outer_w,
+                        height: outer_h,
+                    });
+                    children.push(placed);
+                    continue;
+                }
+                let is_block = matches!(
+                    child_style.display,
+                    Display::Block | Display::Flex | Display::InlineFlex
+                );
                 if is_block {
                     flush_inline(
                         children,
@@ -403,11 +872,30 @@ fn layout_block_children(
                         &mut first,
                         &mut inline_text,
                         &mut inline_node,
+                        &floats,
                         content_x,
                         content_w,
                     );
-                    let cm = margins(&child_style, content_w, viewport_h, viewport_w);
-                    // Margin collapsing: gap = max(prev_bottom, this_top).
+                    if matches!(
+                        child_style.clear,
+                        feather_css::Clear::Left | feather_css::Clear::Both
+                    ) {
+                        for f in &floats {
+                            if matches!(f.side, Float::Left | Float::None) {
+                                cursor_y = cursor_y.max(f.y + f.height);
+                            }
+                        }
+                    }
+                    if matches!(
+                        child_style.clear,
+                        feather_css::Clear::Right | feather_css::Clear::Both
+                    ) {
+                        for f in &floats {
+                            if matches!(f.side, Float::Right | Float::None) {
+                                cursor_y = cursor_y.max(f.y + f.height);
+                            }
+                        }
+                    }
                     let gap = if first {
                         0.0
                     } else {
@@ -430,8 +918,6 @@ fn layout_block_children(
                     first = false;
                     children.push(b);
                 } else {
-                    // Inline element: fold its text into the run (P0
-                    // simplification: nested inline boxes flatten).
                     if inline_node.is_none() {
                         inline_node = Some(child_id);
                     }
@@ -452,120 +938,528 @@ fn layout_block_children(
         &mut first,
         &mut inline_text,
         &mut inline_node,
+        &floats,
         content_x,
         content_w,
     );
-    let _ = first;
     (cursor_y - content_y).max(0.0)
 }
 
-/// Row flex (P0 single line, no wrap): items at natural/explicit widths.
-/// Returns content height = max item border height.
+#[derive(Debug, Clone)]
+struct FlexItem {
+    id: NodeId,
+    style: ComputedStyle,
+    margin: (f32, f32, f32, f32),
+    pad: (f32, f32, f32, f32),
+    border: (f32, f32, f32, f32),
+    border_color: (Color, Color, Color, Color),
+    content_main: f32,
+    outer_extra_main: f32,
+    grow: f32,
+    shrink: f32,
+    explicit_h: Option<f32>,
+    cross_content_w: f32,
+    auto_width: bool,
+}
+
+fn effective_align(container: &ComputedStyle, item: &ComputedStyle) -> AlignItems {
+    match item.align_self {
+        AlignSelf::Auto => container.align_items,
+        AlignSelf::Stretch => AlignItems::Stretch,
+        AlignSelf::FlexStart => AlignItems::FlexStart,
+        AlignSelf::FlexEnd => AlignItems::FlexEnd,
+        AlignSelf::Center => AlignItems::Center,
+    }
+}
+
+fn compose_item_style(item: &FlexItem, content_w: f32, content_h: Option<f32>) -> ComputedStyle {
+    let mut s = item.style.clone();
+    s.box_sizing = BoxSizing::ContentBox;
+    s.width = Length::Px(content_w.max(0.0));
+    s.height = match content_h.or(item.explicit_h) {
+        Some(h) => Length::Px(h.max(0.0)),
+        None => Length::Auto,
+    };
+    s
+}
+
+fn justify_spacing(justify: JustifyContent, free: f32, count: usize) -> (f32, f32) {
+    let free = free.max(0.0);
+    match justify {
+        JustifyContent::FlexStart => (0.0, 0.0),
+        JustifyContent::FlexEnd => (free, 0.0),
+        JustifyContent::Center => (free / 2.0, 0.0),
+        JustifyContent::SpaceBetween => {
+            if count > 1 {
+                (0.0, free / (count as f32 - 1.0))
+            } else {
+                (0.0, 0.0)
+            }
+        }
+        JustifyContent::SpaceAround => {
+            if count > 0 {
+                let gap = free / count as f32;
+                (gap / 2.0, gap)
+            } else {
+                (0.0, 0.0)
+            }
+        }
+        JustifyContent::SpaceEvenly => {
+            let gap = free / (count as f32 + 1.0);
+            (gap, gap)
+        }
+    }
+}
+
+fn apply_flex_factors(items: &mut [FlexItem], indices: &[usize], free: f32) {
+    if free > 0.0 {
+        let total_grow: f32 = indices.iter().map(|&i| items[i].grow).sum();
+        if total_grow > 0.0 {
+            for &i in indices {
+                items[i].content_main += free * items[i].grow / total_grow;
+            }
+        }
+    } else if free < 0.0 {
+        let total_shrink: f32 = indices
+            .iter()
+            .map(|&i| items[i].shrink * items[i].content_main.max(1.0))
+            .sum();
+        if total_shrink > 0.0 {
+            for &i in indices {
+                let scaled = items[i].shrink * items[i].content_main.max(1.0);
+                let cut = (-free) * scaled / total_shrink;
+                items[i].content_main = (items[i].content_main - cut).max(0.0);
+            }
+        }
+    }
+}
+
+fn outer_main_of(item: &FlexItem) -> f32 {
+    item.content_main + item.outer_extra_main
+}
+
+/// Flexbox layout: row/column, wrap, justify-content, align-items/self,
+/// grow/shrink/basis. Returns content height.
 #[allow(clippy::too_many_arguments)]
-fn layout_flex_row(
+fn layout_flex(
     doc: &Document,
     styles: &HashMap<NodeId, ComputedStyle>,
     parent_id: NodeId,
-    _parent_style: &ComputedStyle,
+    parent_style: &ComputedStyle,
     content_x: f32,
     content_y: f32,
     content_w: f32,
+    definite_h: Option<f32>,
     viewport_h: f32,
     viewport_w: f32,
     children: &mut Vec<LayoutBox>,
 ) -> f32 {
-    let mut cursor_x = content_x;
-    let mut max_h = 0.0f32;
+    let direction = parent_style.flex_direction;
+    let vertical = matches!(
+        direction,
+        FlexDirection::Column | FlexDirection::ColumnReverse
+    );
+    let reverse = matches!(
+        direction,
+        FlexDirection::RowReverse | FlexDirection::ColumnReverse
+    );
+    let wrap = parent_style.flex_wrap == FlexWrap::Wrap;
+
+    let mut items: Vec<FlexItem> = Vec::new();
     for &child_id in doc.children_of(parent_id) {
         let Ok(child) = doc.node(child_id) else {
             continue;
         };
-        match &child.data {
-            NodeData::Element(_) => {
-                let child_style = styles.get(&child_id).cloned().unwrap_or_default();
-                if child_style.display == Display::None {
-                    continue;
-                }
-                // Item width: explicit, else text-measured, else remaining.
-                let cm = margins(&child_style, content_w, viewport_h, viewport_w);
-                let cp = paddings(&child_style, content_w, viewport_h, viewport_w);
-                let item_w = match child_style.width {
-                    Length::Auto | Length::NoneKw => {
-                        let t = doc.text_content(child_id);
-                        let measured = feather_text::measure_text(
-                            t.trim(),
-                            child_style.font_size,
-                            child_style.font_weight >= 600,
-                        );
-                        if measured > 0.0 {
-                            measured
-                        } else {
-                            content_w - cm.3 - cm.1 - cp.3 - cp.1
-                        }
-                    }
-                    other => len_px(
-                        other,
-                        child_style.font_size,
-                        content_w,
-                        viewport_h,
-                        viewport_w,
-                    ),
-                }
-                .max(0.0);
-                // Lay out as block with containing width = item border width.
-                let fake_containing = item_w + cp.3 + cp.1 + cm.3 + cm.1;
-                let mut item_style = child_style.clone();
-                item_style.width = Length::Px(item_w);
-                let b = layout_block(
+        if !matches!(child.data, NodeData::Element(_)) {
+            continue;
+        }
+        let child_style = styles.get(&child_id).cloned().unwrap_or_default();
+        if child_style.display == Display::None {
+            continue;
+        }
+        let cm = margins(&child_style, content_w, viewport_h, viewport_w);
+        let cp = paddings(&child_style, content_w, viewport_h, viewport_w);
+        let cb = border_widths(&child_style, content_w, viewport_h, viewport_w);
+        let auto_width = matches!(child_style.width, Length::Auto | Length::NoneKw);
+        let align = effective_align(parent_style, &child_style);
+        let cross_content_w = if let Some(w) =
+            explicit_content_width(&child_style, content_w, viewport_h, viewport_w)
+        {
+            w
+        } else if !vertical && align == AlignItems::Stretch {
+            // Row cross axis (height) is resolved after line sizing.
+            intrinsic_content_width(doc, styles, child_id, &child_style)
+        } else if align == AlignItems::Stretch {
+            (content_w - cm.3 - cm.1 - cp.3 - cp.1 - cb.3 - cb.1).max(0.0)
+        } else {
+            intrinsic_content_width(doc, styles, child_id, &child_style)
+        };
+        let explicit_h = explicit_content_height(&child_style, content_w, viewport_h, viewport_w);
+        let content_main = if vertical {
+            if let Some(b) = resolved_flex_basis(
+                &child_style,
+                content_w,
+                definite_h,
+                viewport_h,
+                viewport_w,
+                true,
+            ) {
+                b
+            } else if let Some(h) = explicit_h {
+                h
+            } else {
+                let probe_item = FlexItem {
+                    id: child_id,
+                    style: child_style.clone(),
+                    margin: cm,
+                    pad: cp,
+                    border: cb,
+                    border_color: border_colors(&child_style),
+                    content_main: 0.0,
+                    outer_extra_main: 0.0,
+                    grow: child_style.flex_grow,
+                    shrink: child_style.flex_shrink,
+                    explicit_h: None,
+                    cross_content_w,
+                    auto_width,
+                };
+                let probe_style = compose_item_style(&probe_item, cross_content_w, None);
+                let probe = layout_block(
                     doc,
                     styles,
                     child_id,
-                    &item_style,
-                    cursor_x,
+                    &probe_style,
+                    content_x,
                     content_y,
-                    fake_containing,
+                    content_w,
                     viewport_h,
                     viewport_w,
                 );
-                cursor_x += b.margin.3 + b.rect.width + b.margin.1;
-                max_h = max_h.max(b.rect.height + b.margin.0 + b.margin.2);
-                children.push(b);
+                (probe.rect.height - cp.0 - cp.2 - cb.0 - cb.2).max(0.0)
             }
-            NodeData::Text(text) => {
-                let st = styles.get(&parent_id).cloned().unwrap_or_default();
-                for line in feather_text::wrap_text(
-                    text.trim(),
-                    st.font_size,
-                    st.font_weight >= 600,
-                    content_w,
-                ) {
-                    let lh = feather_text::line_height_px(st.font_size, st.line_height);
-                    children.push(LayoutBox {
-                        kind: BoxKind::Text,
-                        rect: Rect {
-                            x: cursor_x,
-                            y: content_y,
-                            width: line.width,
-                            height: lh,
-                        },
-                        children: Vec::new(),
-                        node: child_id,
-                        text: line.text,
-                        margin: (0.0, 0.0, 0.0, 0.0),
-                        padding: (0.0, 0.0, 0.0, 0.0),
-                        background: st.background_color,
-                        color: st.color,
-                        font_size: st.font_size,
-                        bold: st.font_weight >= 600,
-                    });
-                    cursor_x += line.width;
-                    max_h = max_h.max(lh);
+        } else if let Some(b) = resolved_flex_basis(
+            &child_style,
+            content_w,
+            definite_h,
+            viewport_h,
+            viewport_w,
+            false,
+        ) {
+            b
+        } else {
+            intrinsic_content_width(doc, styles, child_id, &child_style).max(0.0)
+        };
+        let outer_extra_main = if vertical {
+            cm.0 + cm.2 + cp.0 + cp.2 + cb.0 + cb.2
+        } else {
+            cm.3 + cm.1 + cp.3 + cp.1 + cb.3 + cb.1
+        };
+        items.push(FlexItem {
+            id: child_id,
+            style: child_style.clone(),
+            margin: cm,
+            pad: cp,
+            border: cb,
+            border_color: border_colors(&child_style),
+            content_main,
+            outer_extra_main,
+            grow: child_style.flex_grow,
+            shrink: child_style.flex_shrink,
+            explicit_h,
+            cross_content_w,
+            auto_width,
+        });
+    }
+    if reverse {
+        items.reverse();
+    }
+    let justify = if reverse {
+        match parent_style.justify_content {
+            JustifyContent::FlexStart => JustifyContent::FlexEnd,
+            JustifyContent::FlexEnd => JustifyContent::FlexStart,
+            other => other,
+        }
+    } else {
+        parent_style.justify_content
+    };
+
+    if vertical {
+        layout_flex_column(
+            doc,
+            styles,
+            parent_style,
+            items,
+            content_x,
+            content_y,
+            content_w,
+            definite_h,
+            wrap,
+            justify,
+            viewport_h,
+            viewport_w,
+            children,
+        )
+    } else {
+        layout_flex_row(
+            doc,
+            styles,
+            parent_style,
+            items,
+            content_x,
+            content_y,
+            content_w,
+            definite_h,
+            wrap,
+            justify,
+            viewport_h,
+            viewport_w,
+            children,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_flex_row(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    parent_style: &ComputedStyle,
+    mut items: Vec<FlexItem>,
+    content_x: f32,
+    content_y: f32,
+    content_w: f32,
+    definite_h: Option<f32>,
+    wrap: bool,
+    justify: JustifyContent,
+    viewport_h: f32,
+    viewport_w: f32,
+    children: &mut Vec<LayoutBox>,
+) -> f32 {
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut used = 0.0f32;
+    for (idx, item) in items.iter().enumerate() {
+        let outer = outer_main_of(item);
+        if wrap && !current.is_empty() && used + outer > content_w + 0.001 {
+            lines.push(std::mem::take(&mut current));
+            used = 0.0;
+        }
+        used += outer;
+        current.push(idx);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        return 0.0;
+    }
+
+    let mut line_y = content_y;
+    let mut total_h = 0.0f32;
+    let single_line = lines.len() == 1;
+    for line in &lines {
+        let sum_outer: f32 = line.iter().map(|&i| outer_main_of(&items[i])).sum();
+        let free = content_w - sum_outer;
+        apply_flex_factors(&mut items, line, free);
+        let allocated: f32 = line.iter().map(|&i| outer_main_of(&items[i])).sum();
+        let leftover = content_w - allocated;
+        let (initial, gap) = justify_spacing(justify, leftover, line.len());
+
+        let mut probe_heights: Vec<f32> = Vec::with_capacity(line.len());
+        for &i in line {
+            let item = &items[i];
+            let probe_style = compose_item_style(item, item.content_main, None);
+            let probe = layout_block(
+                doc,
+                styles,
+                item.id,
+                &probe_style,
+                content_x,
+                line_y,
+                content_w,
+                viewport_h,
+                viewport_w,
+            );
+            probe_heights.push(probe.rect.height + item.margin.0 + item.margin.2);
+        }
+        let max_h = probe_heights.iter().copied().fold(0.0f32, f32::max);
+        let line_cross = if single_line {
+            definite_h.unwrap_or(max_h)
+        } else {
+            max_h
+        };
+        let mut cursor_x = content_x + initial;
+        for (pos, &i) in line.iter().enumerate() {
+            let item = &items[i];
+            let align = effective_align(parent_style, &item.style);
+            let explicit_h = item.explicit_h;
+            let stretch = align == AlignItems::Stretch && explicit_h.is_none();
+            let content_h = if stretch {
+                Some(
+                    (line_cross
+                        - item.margin.0
+                        - item.margin.2
+                        - item.pad.0
+                        - item.pad.2
+                        - item.border.0
+                        - item.border.2)
+                        .max(0.0),
+                )
+            } else {
+                None
+            };
+            let final_style = compose_item_style(item, item.content_main, content_h);
+            let outer_h = probe_heights.get(pos).copied().unwrap_or(0.0);
+            let cross_offset = match align {
+                AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                AlignItems::Center => (line_cross - outer_h).max(0.0) / 2.0,
+                AlignItems::FlexEnd => (line_cross - outer_h).max(0.0),
+            };
+            let b = layout_block(
+                doc,
+                styles,
+                item.id,
+                &final_style,
+                cursor_x,
+                line_y + cross_offset,
+                content_w,
+                viewport_h,
+                viewport_w,
+            );
+            cursor_x += outer_main_of(item) + gap;
+            children.push(b);
+        }
+        line_y += line_cross;
+        total_h += line_cross;
+    }
+    total_h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_flex_column(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    parent_style: &ComputedStyle,
+    mut items: Vec<FlexItem>,
+    content_x: f32,
+    content_y: f32,
+    content_w: f32,
+    definite_h: Option<f32>,
+    wrap: bool,
+    justify: JustifyContent,
+    viewport_h: f32,
+    viewport_w: f32,
+    children: &mut Vec<LayoutBox>,
+) -> f32 {
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut used = 0.0f32;
+    for (idx, item) in items.iter().enumerate() {
+        let outer = outer_main_of(item);
+        if wrap && definite_h.is_some() && !current.is_empty() {
+            if let Some(limit) = definite_h {
+                if used + outer > limit + 0.001 {
+                    lines.push(std::mem::take(&mut current));
+                    used = 0.0;
                 }
             }
-            _ => {}
+        }
+        used += outer;
+        current.push(idx);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        return 0.0;
+    }
+
+    let single_line = lines.len() == 1;
+    let container_main = definite_h.unwrap_or_else(|| items.iter().map(outer_main_of).sum());
+    if single_line {
+        // For auto height, free space is zero; distribution is a no-op.
+        let free = container_main - items.iter().map(outer_main_of).sum::<f32>();
+        apply_flex_factors(&mut items, &lines[0], free);
+    } else {
+        for line in &lines {
+            let sum_outer: f32 = line.iter().map(|&i| outer_main_of(&items[i])).sum();
+            let free = definite_h.unwrap_or(sum_outer) - sum_outer;
+            apply_flex_factors(&mut items, line, free);
         }
     }
-    max_h
+
+    let mut line_x = content_x;
+    let mut total_h = 0.0f32;
+    for line in &lines {
+        let line_main: f32 = line.iter().map(|&i| outer_main_of(&items[i])).sum();
+        let free_main = definite_h.unwrap_or(line_main) - line_main;
+        let (initial_y, gap_y) = justify_spacing(justify, free_main, line.len());
+
+        let mut outer_widths: Vec<f32> = Vec::with_capacity(line.len());
+        for &i in line {
+            let item = &items[i];
+            let mut outer_w = item.cross_content_w
+                + item.pad.3
+                + item.pad.1
+                + item.border.3
+                + item.border.1
+                + item.margin.3
+                + item.margin.1;
+            if item.auto_width && effective_align(parent_style, &item.style) == AlignItems::Stretch
+            {
+                outer_w = outer_w.max(content_w);
+            }
+            outer_widths.push(outer_w);
+        }
+        let line_cross = if single_line {
+            content_w
+        } else {
+            outer_widths.iter().copied().fold(0.0f32, f32::max)
+        };
+
+        let mut cursor_y = content_y + initial_y;
+        for (pos, &i) in line.iter().enumerate() {
+            let item = &items[i];
+            let align = effective_align(parent_style, &item.style);
+            let mut cross_w = item.cross_content_w;
+            if item.auto_width && align == AlignItems::Stretch {
+                cross_w = (line_cross
+                    - item.margin.3
+                    - item.margin.1
+                    - item.pad.3
+                    - item.pad.1
+                    - item.border.3
+                    - item.border.1)
+                    .max(0.0);
+            }
+            let final_style = compose_item_style(item, cross_w, Some(item.content_main));
+            let outer_w = outer_widths.get(pos).copied().unwrap_or(0.0);
+            let cross_offset = match align {
+                AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                AlignItems::Center => (line_cross - outer_w).max(0.0) / 2.0,
+                AlignItems::FlexEnd => (line_cross - outer_w).max(0.0),
+            };
+            let b = layout_block(
+                doc,
+                styles,
+                item.id,
+                &final_style,
+                line_x + cross_offset,
+                cursor_y,
+                content_w,
+                viewport_h,
+                viewport_w,
+            );
+            cursor_y += outer_main_of(item) + gap_y;
+            children.push(b);
+        }
+        line_x += line_cross;
+        total_h += if single_line {
+            definite_h.unwrap_or(line_main)
+        } else {
+            line_main
+        };
+    }
+    total_h
 }
 
 #[cfg(test)]
@@ -634,5 +1528,63 @@ mod tests {
         let dump = format!("{:?}", lay.root.rect);
         let _ = dump;
         assert!(find(&lay.root, "p", &doc).is_some());
+    }
+
+    #[test]
+    fn flex_wrap_and_justify_space_between() {
+        let (doc, lay) = build(
+            "<div class=row><span>a</span><span>b</span><span>c</span></div>",
+            ".row { display: flex; flex-wrap: wrap; width: 100px; justify-content: space-between; } span { width: 40px; height: 10px; }",
+        );
+        let row = find(&lay.root, "div", &doc).expect("row");
+        assert_eq!(row.children.len(), 3);
+        assert!(row.children[0].rect.y < row.children[2].rect.y);
+    }
+
+    #[test]
+    fn flex_column_and_grow() {
+        let (doc, lay) = build(
+            "<div class=col><div class=a>a</div><div class=b>b</div></div>",
+            ".col { display: flex; flex-direction: column; width: 100px; height: 200px; } .a { flex: 1; } .b { height: 20px; }",
+        );
+        let col = find(&lay.root, "div", &doc).expect("col");
+        assert_eq!(col.children.len(), 2);
+        assert!(col.children[0].rect.height > 100.0);
+        assert!(col.children[1].rect.y > col.children[0].rect.y);
+    }
+
+    #[test]
+    fn border_box_sizing_and_borders() {
+        let (doc, lay) = build(
+            "<div class=box>x</div>",
+            ".box { box-sizing: border-box; width: 100px; height: 50px; padding: 10px; border: 5px solid red; }",
+        );
+        let b = find(&lay.root, "div", &doc).expect("box");
+        assert!((b.rect.width - 100.0).abs() < 0.01);
+        assert!((b.rect.height - 50.0).abs() < 0.01);
+        assert_eq!(b.border, (5.0, 5.0, 5.0, 5.0));
+    }
+
+    #[test]
+    fn float_left_shortens_text_and_clear_moves_below() {
+        let (doc, lay) = build(
+            "<div class=float></div><p>wrap around the float</p><div class=clear>after</div>",
+            ".float { float: left; width: 100px; height: 200px; } p { margin: 0; } .clear { clear: both; }",
+        );
+        let p = find(&lay.root, "p", &doc).expect("p");
+        let text = p.children.first().expect("text line");
+        assert!(text.rect.x > 8.0);
+        let clear = find(&lay.root, "div", &doc).expect("float");
+        assert!(clear.rect.height >= 100.0);
+    }
+
+    #[test]
+    fn relative_position_offsets_without_moving_flow() {
+        let (doc, lay) = build(
+            "<div class=a>a</div><div class=b>b</div>",
+            ".a { position: relative; left: 20px; top: 5px; height: 10px; } .b { height: 10px; }",
+        );
+        let a = find(&lay.root, "div", &doc).expect("a");
+        assert!(a.rect.x >= 20.0);
     }
 }

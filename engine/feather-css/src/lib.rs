@@ -182,6 +182,204 @@ pub enum Display {
     InlineFlex,
 }
 
+/// `box-sizing` computed value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxSizing {
+    /// Width/height apply to the content box.
+    ContentBox,
+    /// Width/height apply to the border box.
+    BorderBox,
+}
+
+/// `float` computed value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Float {
+    None,
+    Left,
+    Right,
+}
+
+/// `clear` computed value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clear {
+    None,
+    Left,
+    Right,
+    Both,
+}
+
+/// `position` computed value (P0: static/relative; absolute/fixed later).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    Static,
+    Relative,
+}
+
+/// `flex-direction` computed value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlexDirection {
+    Row,
+    RowReverse,
+    Column,
+    ColumnReverse,
+}
+
+/// `flex-wrap` computed value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlexWrap {
+    NoWrap,
+    Wrap,
+}
+
+/// `justify-content` computed value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JustifyContent {
+    FlexStart,
+    FlexEnd,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// `align-items` computed value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignItems {
+    Stretch,
+    FlexStart,
+    FlexEnd,
+    Center,
+}
+
+/// `align-self` computed value (`auto` inherits `align-items`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignSelf {
+    Auto,
+    Stretch,
+    FlexStart,
+    FlexEnd,
+    Center,
+}
+
+/// `border-style` subset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BorderStyle {
+    None,
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+}
+
+/// One outer box shadow (`box-shadow` P0 subset).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoxShadow {
+    /// Horizontal offset in px.
+    pub offset_x: f32,
+    /// Vertical offset in px.
+    pub offset_y: f32,
+    /// Blur radius in px.
+    pub blur_radius: f32,
+    /// Spread radius in px.
+    pub spread_radius: f32,
+    /// Shadow color (premultiplied alpha applied by paint).
+    pub color: Color,
+}
+
+impl Float {
+    fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(Self::None),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+}
+
+impl Clear {
+    fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(Self::None),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "both" => Some(Self::Both),
+            _ => None,
+        }
+    }
+}
+
+impl Position {
+    fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "static" => Some(Self::Static),
+            "relative" => Some(Self::Relative),
+            _ => None,
+        }
+    }
+}
+
+impl FlexDirection {
+    fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "row" => Some(Self::Row),
+            "row-reverse" => Some(Self::RowReverse),
+            "column" => Some(Self::Column),
+            "column-reverse" => Some(Self::ColumnReverse),
+            _ => None,
+        }
+    }
+}
+
+impl FlexWrap {
+    fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "nowrap" => Some(Self::NoWrap),
+            "wrap" => Some(Self::Wrap),
+            _ => None,
+        }
+    }
+}
+
+impl JustifyContent {
+    fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "flex-start" | "start" => Some(Self::FlexStart),
+            "flex-end" | "end" => Some(Self::FlexEnd),
+            "center" => Some(Self::Center),
+            "space-between" => Some(Self::SpaceBetween),
+            "space-around" => Some(Self::SpaceAround),
+            "space-evenly" => Some(Self::SpaceEvenly),
+            _ => None,
+        }
+    }
+}
+
+impl AlignItems {
+    fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "stretch" => Some(Self::Stretch),
+            "flex-start" | "start" => Some(Self::FlexStart),
+            "flex-end" | "end" => Some(Self::FlexEnd),
+            "center" => Some(Self::Center),
+            _ => None,
+        }
+    }
+}
+
+impl AlignSelf {
+    fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "stretch" => Some(Self::Stretch),
+            "flex-start" | "start" => Some(Self::FlexStart),
+            "flex-end" | "end" => Some(Self::FlexEnd),
+            "center" => Some(Self::Center),
+            _ => None,
+        }
+    }
+}
+
 impl Display {
     fn parse(v: &str) -> Option<Self> {
         match v.trim().to_ascii_lowercase().as_str() {
@@ -237,6 +435,48 @@ pub struct ComputedStyle {
     pub padding_bottom: Length,
     /// Padding left.
     pub padding_left: Length,
+    /// `box-sizing`.
+    pub box_sizing: BoxSizing,
+    /// `float`.
+    pub float: Float,
+    /// `clear`.
+    pub clear: Clear,
+    /// `position`.
+    pub position: Position,
+    /// Relative offsets top/right/bottom/left.
+    pub top: Length,
+    /// Relative offset right.
+    pub right: Length,
+    /// Relative offset bottom.
+    pub bottom: Length,
+    /// Relative offset left.
+    pub left: Length,
+    /// `flex-direction`.
+    pub flex_direction: FlexDirection,
+    /// `flex-wrap`.
+    pub flex_wrap: FlexWrap,
+    /// `justify-content`.
+    pub justify_content: JustifyContent,
+    /// `align-items`.
+    pub align_items: AlignItems,
+    /// `align-self`.
+    pub align_self: AlignSelf,
+    /// `flex-grow`.
+    pub flex_grow: f32,
+    /// `flex-shrink`.
+    pub flex_shrink: f32,
+    /// `flex-basis`.
+    pub flex_basis: Length,
+    /// Border widths top/right/bottom/left (0 = no border).
+    pub border_width: [Length; 4],
+    /// Border styles top/right/bottom/left.
+    pub border_style: [BorderStyle; 4],
+    /// Border colors top/right/bottom/left (`None` = currentColor).
+    pub border_color: [Option<Color>; 4],
+    /// `opacity` (0.0–1.0).
+    pub opacity: f32,
+    /// `box-shadow` (outer, single shadow P0).
+    pub box_shadow: Option<BoxShadow>,
 }
 
 /// Default UA display per tag (very small P0 table).
@@ -278,6 +518,27 @@ impl Default for ComputedStyle {
             padding_right: Length::Px(0.0),
             padding_bottom: Length::Px(0.0),
             padding_left: Length::Px(0.0),
+            box_sizing: BoxSizing::ContentBox,
+            float: Float::None,
+            clear: Clear::None,
+            position: Position::Static,
+            top: Length::Auto,
+            right: Length::Auto,
+            bottom: Length::Auto,
+            left: Length::Auto,
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::NoWrap,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            align_self: AlignSelf::Auto,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: Length::Auto,
+            border_width: [Length::Px(0.0); 4],
+            border_style: [BorderStyle::None; 4],
+            border_color: [None; 4],
+            opacity: 1.0,
+            box_shadow: None,
         }
     }
 }
@@ -552,11 +813,243 @@ pub fn parse_declarations(block: &str) -> Vec<Declaration> {
             "margin" | "padding" => {
                 out.extend(expand_box_shorthand(&property, &value, important));
             }
+            "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+                out.extend(expand_border_shorthand(&property, &value, important));
+            }
+            "border-width" | "border-style" | "border-color" => {
+                out.extend(expand_border_sides(&property, &value, important));
+            }
+            "flex" => {
+                out.extend(expand_flex_shorthand(&value, important));
+            }
+            "flex-flow" => {
+                out.extend(expand_flex_flow_shorthand(&value, important));
+            }
             _ => out.push(Declaration {
                 property,
                 value,
                 important,
             }),
+        }
+    }
+    out
+}
+
+/// Format a parsed color back to a declaration value.
+fn format_color(c: Color) -> String {
+    format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a)
+}
+
+fn parse_border_style(value: &str) -> Option<BorderStyle> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "none" | "hidden" => Some(BorderStyle::None),
+        "solid" => Some(BorderStyle::Solid),
+        "dashed" => Some(BorderStyle::Dashed),
+        "dotted" => Some(BorderStyle::Dotted),
+        "double" => Some(BorderStyle::Double),
+        _ => None,
+    }
+}
+
+fn parse_border_width(value: &str) -> Option<Length> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "thin" => Some(Length::Px(1.0)),
+        "medium" => Some(Length::Px(3.0)),
+        "thick" => Some(Length::Px(5.0)),
+        _ => parse_length(value).filter(|l| {
+            !matches!(l, Length::Px(v) | Length::Em(v) | Length::Rem(v) | Length::Percent(v)
+                | Length::Vw(v) | Length::Vh(v) if *v < 0.0)
+        }),
+    }
+}
+
+fn format_length(len: Length) -> String {
+    match len {
+        Length::Px(v) => format!("{v}px"),
+        Length::Em(v) => format!("{v}em"),
+        Length::Rem(v) => format!("{v}rem"),
+        Length::Percent(v) => format!("{v}%"),
+        Length::Vw(v) => format!("{v}vw"),
+        Length::Vh(v) => format!("{v}vh"),
+        Length::Auto => "auto".to_string(),
+        Length::NoneKw => "none".to_string(),
+    }
+}
+
+/// Expand `border`, `border-top` etc. into width/style/color declarations.
+fn expand_border_shorthand(property: &str, value: &str, important: bool) -> Vec<Declaration> {
+    let mut width: Option<Length> = None;
+    let mut style: Option<BorderStyle> = None;
+    let mut color: Option<Color> = None;
+    for token in value.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        if style.is_none() {
+            if let Some(s) = parse_border_style(token) {
+                style = Some(s);
+                continue;
+            }
+        }
+        if width.is_none() {
+            if let Some(w) = parse_border_width(token) {
+                width = Some(w);
+                continue;
+            }
+        }
+        if color.is_none() && lower != "currentcolor" {
+            if let Some(c) = parse_color(token) {
+                color = Some(c);
+            }
+        }
+    }
+    let sides: &[&str] = match property {
+        "border" => &["top", "right", "bottom", "left"],
+        "border-top" => &["top"],
+        "border-right" => &["right"],
+        "border-bottom" => &["bottom"],
+        _ => &["left"],
+    };
+    let width_val = format_length(width.unwrap_or(Length::Px(3.0)));
+    let style_val = match style.unwrap_or(BorderStyle::None) {
+        BorderStyle::None => "none",
+        BorderStyle::Solid => "solid",
+        BorderStyle::Dashed => "dashed",
+        BorderStyle::Dotted => "dotted",
+        BorderStyle::Double => "double",
+    };
+    let color_val = color
+        .map(format_color)
+        .unwrap_or_else(|| "currentcolor".to_string());
+    let mut out = Vec::with_capacity(sides.len() * 3);
+    for side in sides {
+        out.push(Declaration {
+            property: format!("border-{side}-width"),
+            value: width_val.clone(),
+            important,
+        });
+        out.push(Declaration {
+            property: format!("border-{side}-style"),
+            value: style_val.to_string(),
+            important,
+        });
+        out.push(Declaration {
+            property: format!("border-{side}-color"),
+            value: color_val.clone(),
+            important,
+        });
+    }
+    out
+}
+
+/// Expand `border-width` / `border-style` / `border-color` 1–4 values.
+fn expand_border_sides(property: &str, value: &str, important: bool) -> Vec<Declaration> {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return Vec::new();
+    }
+    let (t, r, b, l) = match parts.len() {
+        1 => (parts[0], parts[0], parts[0], parts[0]),
+        2 => (parts[0], parts[1], parts[0], parts[1]),
+        3 => (parts[0], parts[1], parts[2], parts[1]),
+        _ => (parts[0], parts[1], parts[2], parts[3]),
+    };
+    let vals = [t, r, b, l];
+    let sides = ["top", "right", "bottom", "left"];
+    let validate = |v: &str| -> bool {
+        match property {
+            "border-width" => parse_border_width(v).is_some(),
+            "border-style" => parse_border_style(v).is_some(),
+            _ => parse_color(v).is_some() || v.eq_ignore_ascii_case("currentcolor"),
+        }
+    };
+    if vals.iter().any(|v| !validate(v)) {
+        return Vec::new();
+    }
+    sides
+        .iter()
+        .zip(vals.iter())
+        .map(|(side, v)| Declaration {
+            property: format!("border-{side}-{}", property.trim_start_matches("border-")),
+            value: (*v).to_string(),
+            important,
+        })
+        .collect()
+}
+
+fn expand_flex_shorthand(value: &str, important: bool) -> Vec<Declaration> {
+    let tokens: Vec<&str> = value.split_whitespace().collect();
+    let lower = value.trim().to_ascii_lowercase();
+    let (grow, shrink, basis) = match (tokens.len(), lower.as_str()) {
+        (_, "none") => (0.0, 0.0, "auto".to_string()),
+        (_, "auto") => (1.0, 1.0, "auto".to_string()),
+        (_, "initial") => (0.0, 1.0, "auto".to_string()),
+        (1, _) => {
+            if let Ok(g) = tokens[0].parse::<f32>() {
+                (g, 1.0, "0%".to_string())
+            } else {
+                (1.0, 1.0, tokens[0].to_string())
+            }
+        }
+        (2, _) => {
+            if let (Ok(g), Ok(s)) = (tokens[0].parse::<f32>(), tokens[1].parse::<f32>()) {
+                (g, s, "0%".to_string())
+            } else if let Ok(g) = tokens[0].parse::<f32>() {
+                (g, 1.0, tokens[1].to_string())
+            } else {
+                return Vec::new();
+            }
+        }
+        (3, _) => {
+            let (Ok(g), Ok(s)) = (tokens[0].parse::<f32>(), tokens[1].parse::<f32>()) else {
+                return Vec::new();
+            };
+            (g, s, tokens[2].to_string())
+        }
+        _ => return Vec::new(),
+    };
+    vec![
+        Declaration {
+            property: "flex-grow".to_string(),
+            value: grow.to_string(),
+            important,
+        },
+        Declaration {
+            property: "flex-shrink".to_string(),
+            value: shrink.to_string(),
+            important,
+        },
+        Declaration {
+            property: "flex-basis".to_string(),
+            value: basis,
+            important,
+        },
+    ]
+}
+
+fn expand_flex_flow_shorthand(value: &str, important: bool) -> Vec<Declaration> {
+    let mut out = Vec::new();
+    for token in value.split_whitespace() {
+        if let Some(d) = FlexDirection::parse(token) {
+            out.push(Declaration {
+                property: "flex-direction".to_string(),
+                value: match d {
+                    FlexDirection::Row => "row",
+                    FlexDirection::RowReverse => "row-reverse",
+                    FlexDirection::Column => "column",
+                    FlexDirection::ColumnReverse => "column-reverse",
+                }
+                .to_string(),
+                important,
+            });
+        } else if let Some(w) = FlexWrap::parse(token) {
+            out.push(Declaration {
+                property: "flex-wrap".to_string(),
+                value: match w {
+                    FlexWrap::NoWrap => "nowrap",
+                    FlexWrap::Wrap => "wrap",
+                }
+                .to_string(),
+                important,
+            });
         }
     }
     out
@@ -1253,7 +1746,170 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_
                 style.padding_left = l;
             }
         }
+        "box-sizing" => match decl.value.trim().to_ascii_lowercase().as_str() {
+            "content-box" => style.box_sizing = BoxSizing::ContentBox,
+            "border-box" => style.box_sizing = BoxSizing::BorderBox,
+            _ => {}
+        },
+        "float" => {
+            if let Some(f) = Float::parse(&decl.value) {
+                style.float = f;
+            }
+        }
+        "clear" => {
+            if let Some(c) = Clear::parse(&decl.value) {
+                style.clear = c;
+            }
+        }
+        "position" => {
+            if let Some(p) = Position::parse(&decl.value) {
+                style.position = p;
+            }
+        }
+        "top" => {
+            if let Some(l) = parse_length(&decl.value) {
+                style.top = l;
+            }
+        }
+        "right" => {
+            if let Some(l) = parse_length(&decl.value) {
+                style.right = l;
+            }
+        }
+        "bottom" => {
+            if let Some(l) = parse_length(&decl.value) {
+                style.bottom = l;
+            }
+        }
+        "left" => {
+            if let Some(l) = parse_length(&decl.value) {
+                style.left = l;
+            }
+        }
+        "flex-direction" => {
+            if let Some(d) = FlexDirection::parse(&decl.value) {
+                style.flex_direction = d;
+            }
+        }
+        "flex-wrap" => {
+            if let Some(w) = FlexWrap::parse(&decl.value) {
+                style.flex_wrap = w;
+            }
+        }
+        "justify-content" => {
+            if let Some(j) = JustifyContent::parse(&decl.value) {
+                style.justify_content = j;
+            }
+        }
+        "align-items" => {
+            if let Some(a) = AlignItems::parse(&decl.value) {
+                style.align_items = a;
+            }
+        }
+        "align-self" => {
+            if let Some(a) = AlignSelf::parse(&decl.value) {
+                style.align_self = a;
+            }
+        }
+        "flex-grow" => {
+            if let Ok(v) = decl.value.trim().parse::<f32>() {
+                if v.is_finite() {
+                    style.flex_grow = v.max(0.0);
+                }
+            }
+        }
+        "flex-shrink" => {
+            if let Ok(v) = decl.value.trim().parse::<f32>() {
+                if v.is_finite() {
+                    style.flex_shrink = v.max(0.0);
+                }
+            }
+        }
+        "flex-basis" => {
+            if let Some(l) = parse_length(&decl.value) {
+                style.flex_basis = l;
+            }
+        }
+        "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" => {
+            let idx = border_side_index(&decl.property);
+            if let Some(l) = parse_border_width(&decl.value) {
+                style.border_width[idx] = l;
+            }
+        }
+        "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" => {
+            let idx = border_side_index(&decl.property);
+            if let Some(s) = parse_border_style(&decl.value) {
+                style.border_style[idx] = s;
+            }
+        }
+        "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => {
+            let idx = border_side_index(&decl.property);
+            if decl.value.trim().eq_ignore_ascii_case("currentcolor") {
+                style.border_color[idx] = None;
+            } else if let Some(c) = parse_color(&decl.value) {
+                style.border_color[idx] = Some(c);
+            }
+        }
+        "opacity" => {
+            if let Ok(v) = decl.value.trim().parse::<f32>() {
+                if v.is_finite() {
+                    style.opacity = v.clamp(0.0, 1.0);
+                }
+            }
+        }
+        "box-shadow" => {
+            let v = decl.value.trim().to_ascii_lowercase();
+            if v == "none" {
+                style.box_shadow = None;
+            } else {
+                let mut lengths: Vec<f32> = Vec::new();
+                let mut color: Option<Color> = None;
+                let mut ok = true;
+                for token in v.split_whitespace() {
+                    if let Some(len) = parse_length(token) {
+                        match len {
+                            Length::Px(x) => lengths.push(x),
+                            _ => lengths.push(0.0),
+                        }
+                    } else if let Some(c) = parse_color(token) {
+                        color = Some(c);
+                    } else if token != "inset" {
+                        ok = false;
+                    }
+                }
+                if ok && (lengths.len() == 2 || lengths.len() == 3 || lengths.len() == 4) {
+                    let ox = lengths[0];
+                    let oy = lengths[1];
+                    let blur = lengths.get(2).copied().unwrap_or(0.0).max(0.0);
+                    let spread = lengths.get(3).copied().unwrap_or(0.0);
+                    style.box_shadow = Some(BoxShadow {
+                        offset_x: ox,
+                        offset_y: oy,
+                        blur_radius: blur,
+                        spread_radius: spread,
+                        color: color.unwrap_or(Color {
+                            r: 0,
+                            g: 0,
+                            b: 0,
+                            a: 64,
+                        }),
+                    });
+                }
+            }
+        }
         _ => {}
+    }
+}
+
+fn border_side_index(property: &str) -> usize {
+    if property.contains("-top-") {
+        0
+    } else if property.contains("-right-") {
+        1
+    } else if property.contains("-bottom-") {
+        2
+    } else {
+        3
     }
 }
 
