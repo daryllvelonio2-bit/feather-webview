@@ -15,13 +15,11 @@
 //! Boa's `!Send` Context (single-threaded GC internals).
 //! `unsafe impl Send` is forbidden in `engine/**` (boundary job,
 //! ADR-007), so the P0 `Send` contract is honestly downgraded;
-//! headless CI use is single-threaded per process. (`Send` access
+//! headless CI use is single-threaded per process. Restoring
+//! `Send` needs an `unsafe` impl under ADR-007 with a documented
+//! contract -- tracked as a P4 hardening item, not a silent
+//! weakening.
 //!
-
-[tool argument clipped when replayed: middle omitted]
-
-w under ADR-007 with a documented contract — tracked as a P4
-//! hardening item, not a silent weakening.)
 //!
 //! # Example
 //!
