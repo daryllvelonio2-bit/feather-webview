@@ -1,12 +1,17 @@
 //! `feather-dom` — arena DOM + events (COMPONENTS.md §feather-dom).
 //!
 //! Governing specs: WHATWG DOM, `docs/02-technical/DATA-MODEL.md` §1.
-//! Foundation stub (W-0011): `Document`/`NodeId` land with feature A2 (P0).
+//! Arena: `Vec<Node>` with `NodeId = u32` index (single-threaded DOM;
+//! stale ids are a bug caught in debug asserts, never a panic in release).
+//! Mutations bump `Document::version` so style/layout can invalidate
+//! precisely the dirty scope instead of the whole tree.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-/// Arena node handle: index into `Document`'s node arena.
+use std::fmt;
+
+/// Arena node handle: index into [`Document`]'s node arena.
 pub type NodeId = u32;
 
 /// Errors returned by DOM operations.
@@ -17,13 +22,498 @@ pub enum Error {
     InvalidNode(NodeId),
 }
 
+/// Node payload kinds (DATA-MODEL §1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum NodeData {
+    /// The document node itself (arena slot 0 of a fresh document).
+    Document,
+    /// A `<!doctype ...>` node (name recorded lowercased).
+    Doctype(String),
+    /// An element node.
+    Element(ElementData),
+    /// Character data.
+    Text(String),
+    /// A comment node's data (without the `<!-- -->` markers).
+    Comment(String),
+}
+
+/// Element payload: tag name (lowercased by the parser) + attributes.
+///
+/// Attributes are stored in source order; duplicate names keep the first
+/// value (HTML spec). String interning is a later optimization
+/// (PERFORMANCE) and does not change this public shape.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ElementData {
+    /// Lowercased tag name (e.g. `"div"`).
+    pub tag: String,
+    /// `(name, value)` pairs in source order; names lowercased.
+    pub attrs: Vec<(String, String)>,
+}
+
+/// One arena slot: payload plus tree links.
+#[derive(Debug, Clone)]
+pub struct Node {
+    /// Parent node, `None` only for the document node.
+    pub parent: Option<NodeId>,
+    /// Child nodes in document order.
+    pub children: Vec<NodeId>,
+    /// Node payload.
+    pub data: NodeData,
+}
+
+/// Event propagation phase (COMPONENTS §feather-dom).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventPhase {
+    /// Travelling from the document down to the target's ancestors.
+    Capture,
+    /// Invoking listeners registered on the target itself.
+    Target,
+    /// Travelling from the target's ancestors back up to the document.
+    Bubble,
+}
+
+/// A DOM event in flight (A2 core; full WHATWG EventInit lands with B3/P1).
+pub struct Event {
+    /// Event type string (e.g. `"click"`).
+    pub kind: String,
+    /// Whether the event propagates past the target (bubble phase).
+    pub bubbles: bool,
+    /// Set by listeners via [`Event::prevent_default`].
+    pub default_prevented: bool,
+    /// Propagation phase at the currently invoked listener.
+    pub phase: EventPhase,
+}
+
+impl Event {
+    /// Create an event of `kind`; `bubbles` controls the bubble phase.
+    pub fn new(kind: impl Into<String>, bubbles: bool) -> Self {
+        Self {
+            kind: kind.into(),
+            bubbles,
+            default_prevented: false,
+            phase: EventPhase::Target,
+        }
+    }
+
+    /// Mark the default action prevented (stops navigation/defaults, FR-B3).
+    pub fn prevent_default(&mut self) {
+        self.default_prevented = true;
+    }
+}
+
+impl fmt::Debug for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Event")
+            .field("kind", &self.kind)
+            .field("bubbles", &self.bubbles)
+            .field("default_prevented", &self.default_prevented)
+            .field("phase", &self.phase)
+            .finish()
+    }
+}
+
+type Listener = Box<dyn FnMut(&mut Event)>;
+
+/// The in-memory document tree (DATA-MODEL §1).
+///
+/// Stylesheet rules are owned by `feather-css` (A3) and are not stored
+/// here yet. `version` is the mutation counter style/layout invalidate on.
+#[derive(Default)]
+pub struct Document {
+    arena: Vec<Node>,
+    /// Event listeners parallel to `arena` (per-node, registration order).
+    /// Each entry is `(type, capture, handler)`.
+    listeners: Vec<Vec<(String, bool, Listener)>>,
+    version: u64,
+}
+
+impl Document {
+    /// Create an empty document containing just the document node (id 0).
+    pub fn new() -> Self {
+        let mut doc = Self {
+            arena: Vec::new(),
+            listeners: Vec::new(),
+            version: 0,
+        };
+        doc.arena.push(Node {
+            parent: None,
+            children: Vec::new(),
+            data: NodeData::Document,
+        });
+        doc.listeners.push(Vec::new());
+        doc
+    }
+
+    /// The document node id (always 0).
+    pub fn document_node(&self) -> NodeId {
+        0
+    }
+
+    /// Mutation counter (bumped by every structural mutation).
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Number of arena slots.
+    pub fn node_count(&self) -> usize {
+        self.arena.len()
+    }
+
+    /// Look up a node, erroring on a stale id (never panics).
+    pub fn node(&self, id: NodeId) -> Result<&Node, Error> {
+        self.arena.get(id as usize).ok_or(Error::InvalidNode(id))
+    }
+
+    /// Mutable lookup (internal mutation paths).
+    fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, Error> {
+        self.arena
+            .get_mut(id as usize)
+            .ok_or(Error::InvalidNode(id))
+    }
+
+    /// Append a new node with `data` under `parent`; bumps `version`.
+    pub fn append_child(&mut self, parent: NodeId, data: NodeData) -> Result<NodeId, Error> {
+        self.node(parent)?;
+        let id = self.arena.len() as NodeId;
+        self.arena.push(Node {
+            parent: Some(parent),
+            children: Vec::new(),
+            data,
+        });
+        self.listeners.push(Vec::new());
+        self.node_mut(parent)?.children.push(id);
+        self.version = self.version.wrapping_add(1);
+        Ok(id)
+    }
+
+    /// Append an element node under `parent`.
+    pub fn append_element(
+        &mut self,
+        parent: NodeId,
+        tag: impl Into<String>,
+        attrs: Vec<(String, String)>,
+    ) -> Result<NodeId, Error> {
+        self.append_child(
+            parent,
+            NodeData::Element(ElementData {
+                tag: tag.into(),
+                attrs,
+            }),
+        )
+    }
+
+    /// Append character data under `parent`, merging into a trailing text
+    /// node when one exists (tokenizers emit many small runs).
+    pub fn append_text(&mut self, parent: NodeId, text: &str) -> Result<NodeId, Error> {
+        if text.is_empty() {
+            return self.node(parent).map(|_| parent);
+        }
+        let trailing: Option<NodeId> = self
+            .node(parent)?
+            .children
+            .last()
+            .copied()
+            .filter(|last| matches!(self.node(*last).map(|n| &n.data), Ok(NodeData::Text(_))));
+        if let Some(last) = trailing {
+            if let NodeData::Text(existing) = &mut self.node_mut(last)?.data {
+                existing.push_str(text);
+            }
+            self.version = self.version.wrapping_add(1);
+            return Ok(last);
+        }
+        self.append_child(parent, NodeData::Text(text.to_owned()))
+    }
+
+    /// Tag name of an element node (`""` for non-elements/stale ids).
+    pub fn tag_name(&self, id: NodeId) -> &str {
+        match self.node(id) {
+            Ok(node) => match &node.data {
+                NodeData::Element(el) => &el.tag,
+                _ => "",
+            },
+            Err(_) => "",
+        }
+    }
+
+    /// First attribute value of an element (`None` when absent).
+    pub fn get_attr(&self, id: NodeId, name: &str) -> Option<&str> {
+        match self.node(id) {
+            Ok(node) => match &node.data {
+                NodeData::Element(el) => el
+                    .attrs
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v.as_str()),
+                _ => None,
+            },
+            Err(_) => None,
+        }
+    }
+
+    /// Concatenated text of a node subtree (document order).
+    pub fn text_content(&self, id: NodeId) -> String {
+        let mut out = String::new();
+        self.collect_text(id, &mut out);
+        out
+    }
+
+    fn collect_text(&self, id: NodeId, out: &mut String) {
+        let Ok(node) = self.node(id) else {
+            return;
+        };
+        match &node.data {
+            NodeData::Text(text) => out.push_str(text),
+            _ => {
+                let children = node.children.clone();
+                for child in children {
+                    self.collect_text(child, out);
+                }
+            }
+        }
+    }
+
+    /// First element (depth-first, document order) with `tag`, if any.
+    pub fn find_first_by_tag(&self, tag: &str) -> Option<NodeId> {
+        fn walk(doc: &Document, id: NodeId, tag: &str) -> Option<NodeId> {
+            let node = doc.node(id).ok()?;
+            if doc.tag_name(id).eq_ignore_ascii_case(tag) {
+                return Some(id);
+            }
+            node.children
+                .iter()
+                .find_map(|&child| walk(doc, child, tag))
+        }
+        walk(self, self.document_node(), tag)
+    }
+
+    /// Document title: text of the first `<title>` element, if present.
+    pub fn title(&self) -> Option<String> {
+        let id = self.find_first_by_tag("title")?;
+        Some(self.text_content(id))
+    }
+
+    /// Register `handler` for events of `kind` on `node`.
+    ///
+    /// `capture = true` runs in the capture phase; `false` runs at target
+    /// and (when the event bubbles) in the bubble phase.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidNode`] for a stale id.
+    pub fn add_event_listener(
+        &mut self,
+        node: NodeId,
+        kind: impl Into<String>,
+        capture: bool,
+        handler: Listener,
+    ) -> Result<(), Error> {
+        self.node(node)?;
+        self.listeners[node as usize].push((kind.into(), capture, handler));
+        Ok(())
+    }
+
+    /// Dispatch `event` at `target`: capture (root → parent), target,
+    /// then bubble (parent → root) when `event.bubbles`. Listeners receive
+    /// `&mut Event` and may call [`Event::prevent_default`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidNode`] for a stale target id.
+    pub fn dispatch_event(&mut self, target: NodeId, event: &mut Event) -> Result<(), Error> {
+        self.node(target)?;
+        // Ancestor chain from the document down to just above the target.
+        let mut chain: Vec<NodeId> = Vec::new();
+        let mut cursor = self.node(target).expect("target checked above").parent;
+        while let Some(id) = cursor {
+            chain.push(id);
+            cursor = self.node(id).map(|n| n.parent).unwrap_or(None);
+        }
+        chain.reverse();
+
+        let kind = event.kind.clone();
+        // Capture phase: document down to the target's parent.
+        for &id in &chain {
+            event.phase = EventPhase::Capture;
+            self.invoke(id, &kind, true, event);
+        }
+        // Target phase: capture and bubble listeners on the target itself.
+        event.phase = EventPhase::Target;
+        self.invoke(target, &kind, true, event);
+        self.invoke(target, &kind, false, event);
+        // Bubble phase: parent back up to the document.
+        if event.bubbles {
+            for &id in chain.iter().rev() {
+                event.phase = EventPhase::Bubble;
+                self.invoke(id, &kind, false, event);
+            }
+        }
+        Ok(())
+    }
+
+    fn invoke(&mut self, node: NodeId, kind: &str, capture: bool, event: &mut Event) {
+        let Some(list) = self.listeners.get_mut(node as usize) else {
+            return;
+        };
+        for (listener_kind, is_capture, handler) in list.iter_mut() {
+            if listener_kind == kind && *is_capture == capture {
+                handler(event);
+            }
+        }
+    }
+
+    /// Indented tree dump (tests / `--dump-dom`; DATA-MODEL §8).
+    pub fn dump(&self) -> String {
+        let mut out = String::new();
+        self.dump_node(self.document_node(), 0, &mut out);
+        out
+    }
+
+    fn dump_node(&self, id: NodeId, depth: usize, out: &mut String) {
+        let Ok(node) = self.node(id) else {
+            return;
+        };
+        let indent = "  ".repeat(depth);
+        match &node.data {
+            NodeData::Document => out.push_str("#document\n"),
+            NodeData::Doctype(name) => {
+                out.push_str(&format!("{indent}<!doctype {name}>\n"));
+            }
+            NodeData::Element(el) => {
+                out.push_str(&format!("{indent}<{}", el.tag));
+                for (name, value) in &el.attrs {
+                    out.push_str(&format!(" {name}=\"{value}\""));
+                }
+                out.push_str(">\n");
+            }
+            NodeData::Text(text) => {
+                out.push_str(&format!("{indent}{text:?}\n"));
+            }
+            NodeData::Comment(text) => {
+                out.push_str(&format!("{indent}<!--{text}-->\n"));
+            }
+        }
+        let children = node.children.clone();
+        for child in children {
+            self.dump_node(child, depth + 1, out);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn sample() -> (Document, NodeId, NodeId, NodeId) {
+        let mut doc = Document::new();
+        let html = doc.append_element(0, "html", vec![]).expect("append html");
+        let head = doc.append_element(html, "head", vec![]).expect("head");
+        let title_el = doc.append_element(head, "title", vec![]).expect("title");
+        doc.append_text(title_el, "Hi").expect("text");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        (doc, html, head, body)
+    }
 
     #[test]
-    fn node_id_is_u32_index() {
-        let id: NodeId = 0;
-        assert_eq!(id, 0);
+    fn builds_tree_and_reads_title() {
+        let (doc, html, head, body) = sample();
+        assert_eq!(doc.tag_name(html), "html");
+        assert_eq!(doc.tag_name(head), "head");
+        assert_eq!(doc.tag_name(body), "body");
+        assert_eq!(doc.title().as_deref(), Some("Hi"));
+        assert_eq!(doc.node_count(), 6);
+        assert!(doc.version() > 0);
+    }
+
+    #[test]
+    fn attrs_and_text_content() {
+        let mut doc = Document::new();
+        let div = doc
+            .append_element(
+                0,
+                "div",
+                vec![("id".into(), "main".into()), ("hidden".into(), "".into())],
+            )
+            .expect("div");
+        let p = doc.append_element(div, "p", vec![]).expect("p");
+        doc.append_text(p, "Hello ").expect("text");
+        doc.append_text(p, "world").expect("merge text");
+        assert_eq!(doc.get_attr(div, "ID"), Some("main"));
+        assert_eq!(doc.get_attr(div, "missing"), None);
+        assert_eq!(doc.text_content(div), "Hello world");
+        // Merged text stays one node.
+        assert_eq!(doc.node(p).expect("p").children.len(), 1);
+    }
+
+    #[test]
+    fn invalid_ids_error_not_panic() {
+        let mut doc = Document::new();
+        assert!(matches!(doc.node(99), Err(Error::InvalidNode(99))));
+        assert!(matches!(
+            doc.append_child(99, NodeData::Text("x".into())),
+            Err(Error::InvalidNode(99))
+        ));
+        assert_eq!(doc.text_content(99), "");
+        assert_eq!(doc.title(), None);
+    }
+
+    #[test]
+    fn dispatch_capture_target_bubble_and_prevent_default() {
+        let (mut doc, html, _head, body) = sample();
+        let log: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&log);
+        doc.add_event_listener(
+            html,
+            "click",
+            true,
+            Box::new(move |ev: &mut Event| {
+                sink.borrow_mut().push(format!("capture:{:?}", ev.phase));
+            }),
+        )
+        .expect("listener");
+        let sink = Rc::clone(&log);
+        doc.add_event_listener(
+            body,
+            "click",
+            false,
+            Box::new(move |ev: &mut Event| {
+                sink.borrow_mut().push(format!("target:{:?}", ev.phase));
+                ev.prevent_default();
+            }),
+        )
+        .expect("listener");
+        let sink = Rc::clone(&log);
+        doc.add_event_listener(
+            html,
+            "click",
+            false,
+            Box::new(move |ev: &mut Event| {
+                sink.borrow_mut().push(format!("bubble:{:?}", ev.phase));
+            }),
+        )
+        .expect("listener");
+
+        let mut ev = Event::new("click", true);
+        doc.dispatch_event(body, &mut ev).expect("dispatch");
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                "capture:Capture".to_string(),
+                "target:Target".to_string(),
+                "bubble:Bubble".to_string()
+            ]
+        );
+        assert!(ev.default_prevented);
+    }
+
+    #[test]
+    fn dump_renders_tree() {
+        let (doc, _, _, _) = sample();
+        let dump = doc.dump();
+        assert!(dump.contains("#document"));
+        assert!(dump.contains("<html>"));
+        assert!(dump.contains("<title>"));
+        assert!(dump.contains("\"Hi\""));
     }
 }

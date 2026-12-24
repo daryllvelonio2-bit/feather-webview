@@ -48,8 +48,8 @@ Last updated: 2026-12-24 (H1 PASS with CI evidence E-002 — foundation scaffold
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 64 |
-| IN_PROGRESS | 0 |
+| NOT_STARTED | 62 |
+| IN_PROGRESS | 2 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 1 |
@@ -70,8 +70,8 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| A1 | HTML tokenizer + tree construction (WHATWG) | M/P0 | FR-A1 | WPT `html/` subset + unit + fuzz (no-panic) | NOT_STARTED | — | feather-html; fuzz from P0 |
-| A2 | DOM (elements, text, attributes, events) | M/P0 | FR-A2* | unit + integration | NOT_STARTED | — | *FR-A2 covers cascade; DOM ops proven via A1/criteria in FUNCTIONAL-SPEC — write DOM-specific cases at start |
+| A1 | HTML tokenizer + tree construction (WHATWG) | M/P0 | FR-A1 | WPT `html/` subset + unit + fuzz (no-panic) | IN_PROGRESS | E-003 (pending CI) | feather-html; WHATWG tokenizer + tree builder (insertion modes, void, rawtext/RCDATA, char refs) landed on feat/a1-html-parser-a2-dom; PASS pending fully-green CI |
+| A2 | DOM (elements, text, attributes, events) | M/P0 | FR-A2* | unit + integration | IN_PROGRESS | E-003 (pending CI) | feather-dom arena landed (Document/Element/Text/Comment/Doctype, attrs, textContent, capture/target/bubble events, dump); PASS pending fully-green CI |
 | A3 | CSS parser, cascade, specificity, inheritance | M/P0 | FR-A2 | unit + WPT css subset + corpus | NOT_STARTED | — | feather-css |
 | A4 | Layout: block, inline, flexbox (grid later) | M/P0 | FR-A3, FR-A4 | screenshot corpus + layout unit | NOT_STARTED | — | grid is post-P0; flex is the P0 gate |
 | A5 | Box model, normal flow, floats basics | M/P0 | FR-A3 | screenshot corpus | NOT_STARTED | — | margin collapsing basic rules P0 |
