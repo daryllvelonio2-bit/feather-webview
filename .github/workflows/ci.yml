@@ -395,6 +395,7 @@ jobs:
           yes | sdkmanager --sdk_root="$sdk_root" "ndk;27.2.12479018" >/dev/null
           export ANDROID_NDK_HOME="$sdk_root/ndk/27.2.12479018"
           export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
           export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo build -p feather-webview --target aarch64-linux-android --lib --no-default-features
