@@ -14,6 +14,7 @@ use std::time::Duration;
 use feather_webview::{WebViewBuilder, WebViewEvent};
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 struct CapturedRequest {
     method: String,
     path: String,
