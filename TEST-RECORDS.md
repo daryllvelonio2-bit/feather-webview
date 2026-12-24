@@ -44,15 +44,15 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (foundation scaffolding started — H1 IN_PROGRESS, W-0007–W-0036)
+Last updated: 2026-12-24 (H1 PASS with CI evidence E-002 — foundation scaffolding merged)
 
 | Status | Count |
 |---|---|
 | NOT_STARTED | 64 |
-| IN_PROGRESS | 1 |
+| IN_PROGRESS | 0 |
 | FAIL | 0 |
 | BLOCKED | 0 |
-| PASS | 0 |
+| PASS | 1 |
 | WAIVED | 1 |
 | DEFERRED | 8 |
 | **Total tracked** | **74** |
@@ -162,7 +162,7 @@ on shell E2E/manual QA — never by reaching into engine internals.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| H1 | Cargo workspace, examples/, bench/, fuzz targets | M/P0 | FR-E0 (partial) | CI gates (build/test/fuzz scheduled) | IN_PROGRESS | — | foundation scaffolding W-0007–W-0036 landed on feat/foundation-scaffolding (workspace, 9 engine crates + feather-webview facade + feather-browser, examples/headless/static, benches/, engine/fuzz/, corpus/wpt/fonts skeletons, CI/release/nightly workflows); PASS pending CI-green evidence (W-0034/W-0035) |
+| H1 | Cargo workspace, examples/, bench/, fuzz targets | M/P0 | FR-E0 (partial) | CI gates (build/test/fuzz scheduled) | PASS | E-002 | foundation scaffolding W-0007–W-0036 merged via PR #1 (workspace, 9 engine crates + feather-webview facade + feather-browser, examples/headless/static, benches/, engine/fuzz/, corpus/wpt/fonts skeletons, CI/release/nightly workflows); full CI green run 51560534273 |
 | H2 | WPT conformance runner + dashboard | S/P1 | TBD — runner exists + WPT-STATUS.md | CI (subset per PR, full nightly) | NOT_STARTED | — | pass-rate regressions block merge (waiver via ADR) |
 | H3 | Console logs, error overlay (dev builds) | S/P1 | FR-B1 (logging part) | integration (console capture) | NOT_STARTED | — | dev builds only; release = no raw panic text |
 | H4 | `cargo install`/release binaries via GitHub Actions | M/P2 | TBD — release pipeline green (CI-CD §3) | CI release job | NOT_STARTED | — | online builds: push → poll CI → install artifacts |
@@ -227,6 +227,12 @@ the first entry.
 - Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android)
 - Result: 9/10 jobs pass; audit job blocks merge (deny.toml schema under correction). H1 stays IN_PROGRESS until a fully green run is recorded.
 - Follow-up: fix deny.toml, re-run, then flip H1 to PASS with the green run URL.
+
+### E-002 — 2026-12-24 — H1/X6 — PASS (foundation scaffolding)
+- Commit: fff84ed (branch feat/foundation-scaffolding) · Runner: CI run 51560534273 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51560534273
+- Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android) — all 10 jobs green
+- Result: workspace builds/tests standalone (browser/ absent), boundary scan clean, shell smoke passes on public API only, size/audit/docs/android legs pass. H1 → PASS (squash-merge to main follows).
+- Follow-up: P0 features next (A1 HTML parser, M1 Android host leg).
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
