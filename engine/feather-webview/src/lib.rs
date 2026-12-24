@@ -591,7 +591,7 @@ fn collect_images(
                             let h = match (attr_h, attr_w) {
                                 (Some(h), _) => h,
                                 (None, Some(w)) if iw > 0.0 => w * ih / iw,
-                                (None, None) => ih,
+                                (None, _) => ih,
                             };
                             style.height = feather_css::Length::Px(h);
                         }
