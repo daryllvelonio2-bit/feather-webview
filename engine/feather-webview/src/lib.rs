@@ -11,7 +11,15 @@
 //! # Threading (API-SPEC §7)
 //!
 //! [`WebView`] is `!Send` in P0 (UI-thread affinity on every platform).
-//! [`HeadlessWebView`] is `Send` for test/CI/server use.
+//! [`HeadlessWebView`] is `!Send` since P1: it transitively holds
+//! Boa's `!Send` Context (single-threaded GC internals).
+//! An unsafe Send impl is forbidden in `engine/**` (boundary job,
+//! ADR-007), so the P0 `Send` contract is honestly downgraded;
+//! headless CI use is single-threaded per process. Restoring
+//! `Send` needs an `unsafe` impl under ADR-007 with a documented
+//! contract -- tracked as a P4 hardening item, not a silent
+//! weakening.
+//!
 //!
 //! # Example
 //!
@@ -246,6 +254,17 @@ pub struct WebView {
     loader: Option<feather_net::Loader>,
     /// IME composition text (M1): pending text entry, capped.
     ime_text: String,
+    /// JS engine (B1/P1): created lazily on first script execution so
+    /// the static/no-JS path never pays Boa init (X3 static budget).
+    /// Boa's `Context` is `!Send`, so this makes `WebView` (and
+    /// `HeadlessWebView`) `!Send` — see Threading note at crate root.
+    #[cfg(feature = "js")]
+    js_engine: Option<feather_js::BoaEngine>,
+    /// Script bodies collected from the page during load (B1):
+    /// classic `<script>` blocks in document order; executed on
+    /// load when JS is enabled, deferred otherwise (FR-B5).
+    #[cfg(feature = "js")]
+    page_scripts: Vec<String>,
 }
 
 impl WebView {
@@ -273,6 +292,10 @@ impl WebView {
                 ..feather_net::ClientOptions::default()
             })),
             ime_text: String::new(),
+            #[cfg(feature = "js")]
+            js_engine: None,
+            #[cfg(feature = "js")]
+            page_scripts: Vec::new(),
         }
     }
 
@@ -492,6 +515,80 @@ impl WebView {
         #[cfg(not(feature = "net"))]
         let images = collect_images(&doc, &mut self.styles, &url, None);
         self.images = images;
+        // B1: collect classic <script> bodies (document order) and
+        // run them against the bridged document when JS is enabled.
+        // Errors are page errors (FR-B1): logged, never fatal.
+        #[cfg(feature = "js")]
+        {
+            fn collect_scripts(
+                doc: &feather_dom::Document,
+                id: feather_dom::NodeId,
+                out: &mut Vec<String>,
+            ) {
+                // Skip non-executable types (module/json/etc.);
+                // empty/absent/text/javascript types run (B6 leg).
+                if doc.tag_name(id) == "script" {
+                    let ty = doc
+                        .get_attr(id, "type")
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if ty.is_empty() || ty == "text/javascript" || ty == "application/javascript" {
+                        let body = doc.text_content(id);
+                        if !body.trim().is_empty() {
+                            out.push(body);
+                        }
+                    }
+                }
+                for &child in doc.children_of(id) {
+                    collect_scripts(doc, child, out);
+                }
+            }
+            let mut scripts = Vec::new();
+            collect_scripts(&doc, doc.document_node(), &mut scripts);
+            self.page_scripts = scripts;
+            if self.javascript_enabled && !self.page_scripts.is_empty() {
+                use feather_js::JsEngine as _;
+                // Bridge the freshly parsed document so scripts see
+                // the page (mutation reflects in layout/paint, FR-B2).
+                let bridge_doc = doc.clone_without_listeners();
+                let engine = self
+                    .js_engine
+                    .get_or_insert_with(feather_js::BoaEngine::new);
+                engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_document(bridge_doc);
+                for script in &self.page_scripts {
+                    if let Err(e) = engine.eval(script) {
+                        tracing::warn!(target: "feather_webview", "page script failed: {e}");
+                    }
+                }
+                // Adopt script-mutated document (FR-B2 round-trip).
+                let mutated = engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .with_document_clone();
+                self.document = mutated;
+                self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
+                // Re-collect images against the adopted document:
+                // compute_styles above wiped the intrinsic-size
+                // hints collect_images injected into styles.
+                #[cfg(feature = "net")]
+                {
+                    let loader_slot = self.loader.as_mut();
+                    let adopted = self.document.clone_without_listeners();
+                    self.images = collect_images(&adopted, &mut self.styles, &url, loader_slot);
+                }
+                #[cfg(not(feature = "net"))]
+                {
+                    let adopted = self.document.clone_without_listeners();
+                    self.images = collect_images(&adopted, &mut self.styles, &url, None);
+                }
+            }
+        }
         let found_title = doc.title();
         self.document = doc;
         if let Some(title) = &found_title {
@@ -504,20 +601,60 @@ impl WebView {
         Ok(())
     }
 
-    /// Evaluate JavaScript, returning its JSON value (P1+).
+    /// Evaluate JavaScript, returning its JSON value (B1/P1).
+    ///
+    /// With scripts enabled (`javascript_enabled`), the lazily
+    /// created Boa engine runs against the bridged document; page
+    /// errors surface as [`Error::Js`] and never crash the host
+    /// (FR-B1). With JS disabled, returns [`Error::Js`] and the
+    /// document keeps its `<noscript>` content (FR-B5).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Js`] when JavaScript is disabled or unavailable
-    /// in this build, and [`Error::Closed`] when closed.
+    /// Returns [`Error::Js`] when JavaScript is disabled or the
+    /// script raises, [`Error::Closed`] when closed.
     pub fn eval(&mut self, script: &str) -> Result<JsValue, Error> {
         self.ensure_open()?;
         if !self.javascript_enabled {
             return Err(Error::Js("javascript disabled".into()));
         }
-        Err(Error::Js(format!(
-            "script engine not initialized yet (P1): {script}"
-        )))
+        #[cfg(feature = "js")]
+        {
+            use feather_js::JsEngine as _;
+            let engine = self
+                .js_engine
+                .get_or_insert_with(feather_js::BoaEngine::new);
+            match engine.eval(script) {
+                Ok(json) => {
+                    let value: JsValue = serde_json::from_str(&json).unwrap_or(JsValue::Null);
+                    Ok(value)
+                }
+                Err(e) => Err(Error::Js(e.to_string())),
+            }
+        }
+        #[cfg(not(feature = "js"))]
+        {
+            Err(Error::Js("javascript support not compiled in".into()))
+        }
+    }
+
+    /// Run one event-loop turn (timers/microtasks, B4/G1): executes
+    /// due timers against the bridged document. Returns tasks run.
+    pub fn run_event_loop_turn(&mut self) -> usize {
+        #[cfg(feature = "js")]
+        {
+            if !self.javascript_enabled {
+                return 0;
+            }
+            let engine = self
+                .js_engine
+                .get_or_insert_with(feather_js::BoaEngine::new);
+            engine.run_event_loop_turn()
+        }
+        #[cfg(not(feature = "js"))]
+        {
+            0
+        }
     }
 
     /// Deliver a host→JS invocation (API-SPEC §3/§4).
@@ -718,7 +855,8 @@ impl Default for WebView {
 
 /// Headless/offscreen webview for CI/tests/servers (API-SPEC §7, E8).
 ///
-/// Unlike [`WebView`], `HeadlessWebView` is `Send`: it owns no host window.
+/// Unlike [`WebView`], `HeadlessWebView` owns no host window (but is
+/// still `!Send` since P1 — see Threading note at crate root).
 pub struct HeadlessWebView {
     inner: WebView,
 }
@@ -1082,9 +1220,12 @@ mod tests {
     }
 
     #[test]
-    fn headless_is_send_and_renders_buffer() {
-        fn assert_send<T: Send>() {}
-        assert_send::<HeadlessWebView>();
+    fn headless_renders_buffer() {
+        // NOTE: `HeadlessWebView` is `!Send` (not `Send`) since P1:
+        // it transitively holds Boa's `!Send` Context (single-
+        // threaded GC). An unsafe Send impl is forbidden in
+        // `engine/**` (boundary job), so the P0 `Send` contract is
+        // honestly downgraded — see API-SPEC §7 note in lib docs.
         let mut headless = HeadlessWebView::new((4, 3));
         let (w, h, rgba) = headless.load_and_render("<p>x</p>").expect("render");
         assert_eq!((w, h), (4, 3));
