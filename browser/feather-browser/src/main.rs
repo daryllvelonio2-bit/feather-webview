@@ -1,0 +1,173 @@
+//! `feather-browser` — the literal Feather browser shell (browser/).
+//!
+//! One consumer of the engine: it depends **only** on the
+//! `feather-webview` public API (ENGINE-BOUNDARY E3, ADR-005) and contains
+//! zero parsing/layout/rendering/networking logic of its own. Tabs, address
+//! bar, history, bookmarks, downloads and settings UI live here (P3+);
+//! the Android consumer shell (M2) is the first of these.
+//!
+//! Foundation stub (W-0011): the binary parses the API-SPEC §5 CLI surface
+//! and reports status; the windowed shell lands at P3/M2.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+Usage: feather-browser [OPTIONS] [URL]
+
+Options:
+  --headless               render without a window (foundation stub)
+  --dump-dom               print the DOM of the loaded page (P0)
+  --screenshot=PATH        write a screenshot to PATH (P0)
+  --print-pdf=PATH         print to PDF at PATH (P3)
+  --width=N --height=N     viewport size in pixels
+  --no-js                  run with JavaScript disabled (static viewer)
+  --user-agent=UA          override the user agent
+  --profile=DIR            profile/data directory
+  --version                print version and exit
+  --help                   print this help and exit
+
+Exit codes: 0 ok, 1 load error, 2 usage error (API-SPEC §5).
+";
+
+/// Parsed command-line options (API-SPEC §5).
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Options {
+    url: Option<String>,
+    headless: bool,
+    dump_dom: bool,
+    screenshot: Option<String>,
+    print_pdf: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    no_js: bool,
+    user_agent: Option<String>,
+    profile: Option<String>,
+    version: bool,
+    help: bool,
+}
+
+/// Parse `args` (excluding program name); `Err(())` means usage error (exit 2).
+fn parse_args(args: &[String]) -> Result<Options, ()> {
+    let mut opts = Options::default();
+    for arg in args {
+        if arg == "--help" || arg == "-h" {
+            opts.help = true;
+        } else if arg == "--version" || arg == "-V" {
+            opts.version = true;
+        } else if arg == "--headless" {
+            opts.headless = true;
+        } else if arg == "--dump-dom" {
+            opts.dump_dom = true;
+        } else if arg == "--no-js" {
+            opts.no_js = true;
+        } else if let Some(v) = arg.strip_prefix("--screenshot=") {
+            opts.screenshot = Some(v.to_owned());
+        } else if let Some(v) = arg.strip_prefix("--print-pdf=") {
+            opts.print_pdf = Some(v.to_owned());
+        } else if let Some(v) = arg.strip_prefix("--width=") {
+            opts.width = Some(v.parse().map_err(|_| ())?);
+        } else if let Some(v) = arg.strip_prefix("--height=") {
+            opts.height = Some(v.parse().map_err(|_| ())?);
+        } else if let Some(v) = arg.strip_prefix("--user-agent=") {
+            opts.user_agent = Some(v.to_owned());
+        } else if let Some(v) = arg.strip_prefix("--profile=") {
+            opts.profile = Some(v.to_owned());
+        } else if arg.starts_with('-') {
+            return Err(());
+        } else if opts.url.is_none() {
+            opts.url = Some(arg.clone());
+        } else {
+            return Err(());
+        }
+    }
+    Ok(opts)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let opts = match parse_args(&args) {
+        Ok(opts) => opts,
+        Err(()) => {
+            eprint!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    if opts.help {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if opts.version {
+        // CARGO_PKG_VERSION is injected by Cargo at build time (CI builds).
+        println!("feather-browser {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+
+    // Foundation stub: exercise the public API only (E3). The windowed
+    // shell (tabs/address bar/history) lands at P3; Android consumer M2.
+    let builder = feather_webview::WebViewBuilder {
+        javascript_enabled: !opts.no_js,
+        user_agent: opts.user_agent.clone(),
+        size: (opts.width.unwrap_or(1280), opts.height.unwrap_or(800)),
+        ..feather_webview::WebViewBuilder::new()
+    };
+    let mut webview = match builder.build() {
+        Ok(webview) => webview,
+        Err(err) => {
+            eprintln!("feather-browser: failed to create webview: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let load_result = match &opts.url {
+        Some(url) => webview.load_url(url).map(|_| ()),
+        None => webview.load_html("<h1>Feather</h1><p>New tab (foundation stub).</p>", None),
+    };
+    if let Err(err) = load_result {
+        eprintln!("feather-browser: load failed: {err}");
+        return ExitCode::from(1);
+    }
+
+    let (width, height, _rgba) = webview.render_offscreen();
+    println!(
+        "feather-browser: foundation stub loaded {} (headless={}, render {}x{}, js={})",
+        opts.url.as_deref().unwrap_or("about:blank"),
+        opts.headless,
+        width,
+        height,
+        !opts.no_js,
+    );
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_url_and_flags() {
+        let opts = parse_args(&[
+            "--headless".into(),
+            "--width=800".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert_eq!(opts.url.as_deref(), Some("https://example.org"));
+        assert!(opts.headless);
+        assert_eq!(opts.width, Some(800));
+    }
+
+    #[test]
+    fn rejects_unknown_flags_and_extra_urls() {
+        assert!(parse_args(&["--nope".into()]).is_err());
+        assert!(parse_args(&["a".into(), "b".into()]).is_err());
+    }
+
+    #[test]
+    fn version_and_help_are_recognized() {
+        assert!(parse_args(&["--version".into()]).expect("parse").version);
+        assert!(parse_args(&["--help".into()]).expect("parse").help);
+    }
+}

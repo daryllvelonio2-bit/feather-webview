@@ -1,0 +1,17 @@
+[package]
+name = "headless-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Offscreen RGBA rendering with no window (W-0027)"
+
+[[bin]]
+name = "headless-render"
+path = "src/main.rs"
+
+[dependencies]
+feather-webview = { path = "../../engine/feather-webview", version = "0.1" }
+
+[lints]
+workspace = true

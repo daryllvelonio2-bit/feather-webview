@@ -1,0 +1,17 @@
+[package]
+name = "static-viewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Static viewer built with --no-default-features (W-0027)"
+
+[[bin]]
+name = "static-viewer"
+path = "src/main.rs"
+
+[dependencies]
+feather-webview = { path = "../../engine/feather-webview", version = "0.1" }
+
+[lints]
+workspace = true

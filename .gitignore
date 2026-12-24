@@ -1,3 +1,19 @@
-target/
+# Per-worktree build output — never shared between worktrees (W-0013).
+/target/
+
+# Benchmark results are committed only under benches/results/<date>-<commit>/.
+# (Everything else under target/ stays ignored.)
+
+# Fuzz crash artifacts stay local; minimized reproducers are promoted to
+# engine/tests/ regression corpus via reviewed PRs.
+engine/fuzz/artifacts/
+engine/fuzz/corpus/
+
 *.rs.bk
 .DS_Store
+
+# Local editor / OS files
+.idea/
+.vscode/
+*.swp
+*~

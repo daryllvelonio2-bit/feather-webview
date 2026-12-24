@@ -1,0 +1,21 @@
+[package]
+name = "feather-paint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Paint list, software rasterizer and Surface trait for the Feather engine"
+keywords = ["webview", "browser", "html", "engine"]
+categories = ["rendering::engine"]
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+
+[features]
+default = []
+
+[lints]
+workspace = true

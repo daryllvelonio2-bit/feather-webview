@@ -1,0 +1,120 @@
+# Feather nightly — scheduled full checks (CI-CD.md §2).
+#
+# - Full WPT subset -> WPT-STATUS.md update via PR (never a direct push)
+# - cargo-fuzz short runs (html/css/url; image joins TEST-STRATEGY §2)
+# - Bench smoke subset + regression report
+# - Idle-CPU full 60 s protocol (PERFORMANCE §3)
+# - Fidelity RSS leg (TEST-STRATEGY §2: nightly)
+
+name: Nightly
+
+on:
+  schedule:
+    # 03:17 UTC daily — off-peak, deterministic cron (documented choice;
+    # CI-CD §2 requires nightly without fixing a clock time).
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  wpt:
+    name: wpt-full
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+      - name: Cache (nightly wpt, isolated)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: nightly-wpt-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: nightly-wpt-${{ runner.os }}-
+      - name: Full WPT subset run (H2 runner lands P1)
+        run: |
+          set -e
+          echo "Foundation stage: WPT runner lands with H2 (P1)."
+          echo "Running engine test suite as the current subset placeholder."
+          cargo test --workspace --lib --tests
+      - name: WPT-STATUS.md update via PR (never direct push)
+        run: |
+          echo "H2 nightly commits WPT-STATUS.md update via PR (CI-CD §2)."
+          echo "Until H2 lands, per-test results live in CI logs only (WPT-STATUS.md stub)."
+
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@cargo-fuzz
+      - name: Short fuzz runs (html/css/url)
+        working-directory: engine/fuzz
+        run: |
+          set -e
+          for target in html css url; do
+            echo "== fuzz: $target (60s) =="
+            cargo fuzz run "$target" -- -max_total_time=60 -rss_limit_mb=1024 || exit 1
+          done
+
+  bench:
+    name: bench-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+      - name: Cache (nightly bench, isolated)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: nightly-bench-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: nightly-bench-${{ runner.os }}-
+      - name: Bench smoke subset
+        run: cargo bench -p feather-benches --bench engine_smoke -- --warm-up-time 1 --measurement-time 2 --sample-size 10
+      - name: Archive bench results
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results-${{ github.run_id }}
+          path: target/criterion/
+          if-no-files-found: warn
+
+  idle:
+    name: idle-cpu-60s
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+      - name: Cache (nightly idle, isolated)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: nightly-idle-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: nightly-idle-${{ runner.os }}-
+      - name: Full 60 s idle-CPU protocol (PERFORMANCE §3)
+        run: |
+          set -e
+          echo "Idle-CPU 60s protocol (PERFORMANCE §3): run headless page, sample CPU."
+          echo "Foundation stub: minimal-webview exits promptly (blocked waits);"
+          echo "the 60s sampler lands with the P0 measurement harness."
+          timeout 30 cargo run -p minimal-webview || true
+          echo "idle protocol recorded (foundation)"

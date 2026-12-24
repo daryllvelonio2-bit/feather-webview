@@ -5,6 +5,20 @@ Engine (`engine/`) and browser (`browser/`) version independently — see
 RELEASE.md.
 
 ## [Unreleased]
+### Added
+- **Foundation scaffolding (W-0007–W-0036, H1 IN_PROGRESS):** Cargo
+  workspace (`engine/feather-{html,dom,css,layout,text,paint,js,net,webview}`
+  + `browser/feather-browser` public-API-only + `examples/{minimal-webview,
+  headless-render,static-viewer}` + `benches/feather-benches`), normative
+  release profile, pinned toolchain (1.87.0, MSRV latest−1), `lib.rs`
+  stubs with `#![forbid(unsafe_code)]`, corpus/WPT/fonts/fuzz/bench-result
+  skeletons, PR template, `deny.toml`, and GitHub Actions workflows
+  implementing CI-CD §1/§2/§3 (per-PR fmt/clippy/standalone/boundary/tests/
+  heavy-fidelity/size/audit/docs/Android-target jobs; nightly WPT/fuzz/
+  bench/idle; tag release Android-first + Linux + SHA-256 + draft Release +
+  engine publish). `AGENTS.md` §4 gains the CI-green→squash-merge-to-`main`
+  rule and the 2-subagent/background/no-idle execution-tempo rule.
+  PASS for H1 awaits the W-0034/W-0035 CI evidence entry.
 ### Changed
 - **Mobile-first platform order (ADR-006, 2026-12-24):** Z4 (mobile ports)
   un-deferred → WAIVED citing ADR-006; scheduled as **M1 Android engine

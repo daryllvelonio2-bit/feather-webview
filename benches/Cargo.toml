@@ -1,0 +1,23 @@
+[package]
+name = "feather-benches"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Feather engine micro-benchmarks (html parse, css cascade, layout, paint, text measure)"
+
+[lib]
+path = "src/lib.rs"
+
+[[bench]]
+name = "engine_smoke"
+harness = false
+
+[dependencies]
+feather-webview = { path = "../engine/feather-webview", version = "0.1" }
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["html_reports"] }
+
+[lints]
+workspace = true

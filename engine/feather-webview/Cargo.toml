@@ -1,0 +1,38 @@
+[package]
+name = "feather-webview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Feather — lightweight pure-Rust embeddable webview engine (public API)"
+keywords = ["webview", "browser", "embed", "html", "engine"]
+categories = ["rendering::engine"]
+
+[dependencies]
+feather-html = { path = "../feather-html", version = "0.1" }
+feather-dom = { path = "../feather-dom", version = "0.1" }
+feather-css = { path = "../feather-css", version = "0.1" }
+feather-layout = { path = "../feather-layout", version = "0.1" }
+feather-text = { path = "../feather-text", version = "0.1" }
+feather-paint = { path = "../feather-paint", version = "0.1" }
+feather-js = { path = "../feather-js", version = "0.1", optional = true }
+feather-net = { path = "../feather-net", version = "0.1", optional = true }
+thiserror.workspace = true
+tracing.workspace = true
+serde_json.workspace = true
+
+[features]
+default = ["js", "net"]
+# JavaScript execution (Boa behind the JsEngine trait, ADR-004; lands P1).
+js = ["dep:feather-js"]
+# Networking: HTTP/HTTPS via rustls (lands P2).
+net = ["dep:feather-net"]
+# Offscreen/headless rendering (HeadlessWebView, render_offscreen). Lands P0.
+offscreen = []
+# Optional GPU surface (P5 evaluation only, Z7 deferred; never default).
+wgpu-surface = []
+
+[lints]
+workspace = true

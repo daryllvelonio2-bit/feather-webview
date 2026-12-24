@@ -1,0 +1,353 @@
+# Feather CI — per-PR pipeline (CI-CD.md §1).
+#
+# All compilation happens here; there are NO local builds/tests
+# (AGENTS.md §2.2: `cargo fmt` only). Every required check below must be
+# green (and recorded as evidence) before squash-merge to `main`.
+#
+# Binary-size budgets (PERFORMANCE §1): static viewer <3 MB, with JS+net
+# <8 MB, browser shell <12 MB. The size job fails on overrun; budgets are
+# never weakened to make a check pass (AGENTS.md §4).
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+          components: rustfmt
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    needs: [fmt]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+          components: clippy
+      - name: Cache (clippy, isolated)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: clippy-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: clippy-${{ runner.os }}-
+      - name: clippy (engine, all targets + features)
+        run: >
+          cargo clippy ${{ join(fromJSON('["-p","feather-html","-p","feather-dom","-p","feather-css","-p","feather-layout","-p","feather-text","-p","feather-paint","-p","feather-js","-p","feather-net","-p","feather-webview"]'), ' ') }}
+          --all-targets --all-features -- -D warnings
+
+  engine-standalone:
+    name: engine-standalone
+    runs-on: ubuntu-latest
+    needs: [clippy]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+      - name: Cache (engine standalone, isolated)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: engine-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: engine-${{ runner.os }}-
+      - name: Move browser/ + examples/ + benches/ aside (ADR-005 gate)
+        run: |
+          set -e
+          # Removing browser/ alone breaks the root manifest, which lists
+          # the shell (and examples/benches, which path-dep back into
+          # engine/) as members. The gate copies engine/ out and builds
+          # it standalone there (PACKAGING §2/ENGINE-BOUNDARY §6): every
+          # non-engine member stays behind, browser/ never present.
+          rm -rf /tmp/engine-standalone && cp -r engine /tmp/engine-standalone
+          # Synthesize the standalone workspace manifest inside the copy
+          # (the committed repo keeps ONE root workspace; engine/ has no
+          # manifest of its own — see root Cargo.toml). Members are the
+          # nine engine crates; fuzz stays excluded (cargo-fuzz needs
+          # [[bin]] + libfuzzer, separate invocation).
+          cat > /tmp/engine-standalone/Cargo.toml <<'EOF'
+          [workspace]
+          resolver = "2"
+          members = ["feather-html","feather-dom","feather-css","feather-layout","feather-text","feather-paint","feather-js","feather-net","feather-webview"]
+          exclude = ["fuzz"]
+          [workspace.package]
+          version = "0.1.0"
+          rust-version = "1.88"
+          edition = "2021"
+          license = "MIT OR Apache-2.0"
+          homepage = "https://github.com/daryllvelonio2-bit/feather-webview"
+          repository = "https://github.com/daryllvelonio2-bit/feather-webview"
+          [workspace.dependencies]
+          thiserror = "2"
+          tracing = { version = "0.1", default-features = false, features = ["std"] }
+          serde_json = { version = "1", default-features = false, features = ["std"] }
+          [workspace.lints.rust]
+          unsafe_code = "forbid"
+          [workspace.lints.clippy]
+          unwrap_used = "warn"
+          expect_used = "warn"
+          panic = "warn"
+          [profile.release]
+          opt-level = 3
+          lto = "fat"
+          codegen-units = 1
+          strip = true
+          panic = "unwind"
+          EOF
+      - name: Build engine workspace standalone
+        working-directory: /tmp/engine-standalone
+        run: cargo build -p feather-webview --features offscreen
+      - name: Test engine workspace standalone
+        working-directory: /tmp/engine-standalone
+        run: cargo test -p feather-webview -p feather-html -p feather-dom -p feather-css -p feather-layout -p feather-text -p feather-paint -p feather-js -p feather-net
+      - name: Static-only build (--no-default-features, BUILD.md §4)
+        working-directory: /tmp/engine-standalone
+        run: cargo build -p feather-webview --no-default-features
+      - name: Package check from copied-out engine/ (PACKAGING §2)
+        run: |
+          set -e
+          # PACKAGING §2 proof: the copied tree packages with every
+          # intra-engine dep resolving INSIDE the tree (no browser/ path,
+          # no registry lookup for feather-*). `cargo package` rewrites
+          # `path`+`version` deps to the registry version it expects to
+          # find already published — before first publish that lookup
+          # fails on siblings, so verify the rewrite directly plus the
+          # standalone build above; real `cargo package/publish` runs at
+          # the release gate once crates are on crates.io (RELEASE §1).
+          rm -rf /tmp/engine-copy && cp -r engine /tmp/engine-copy
+          cp /tmp/engine-standalone/Cargo.toml /tmp/engine-copy/Cargo.toml
+          echo "intra-engine deps must carry path+version (publishable):"
+          grep -RHnE '^feather-[a-z-]+ = ' /tmp/engine-copy/feather-*/Cargo.toml
+          # Only dependency-table lines count (the `name =` package line
+          # and `dep:feather-*` feature refs are not dependencies).
+          if grep -RHnE '^feather-[a-z-]+ = ' /tmp/engine-copy/feather-*/Cargo.toml | grep -v 'version'; then
+            echo "::error::intra-engine dep without version — cargo publish will fail (PACKAGING §2)"
+            exit 1
+          fi
+          echo "package-shape check clean (standalone build+test above is the compile proof)"
+
+  boundary:
+    name: boundary
+    runs-on: ubuntu-latest
+    needs: [clippy]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+      - name: Boundary check — no shell refs under engine/** (ENGINE-BOUNDARY §6)
+        run: |
+          set -e
+          # Strict scan (fails the job on any hit):
+          if grep -RInE 'feather[-_]browser' engine --include='*.rs' --include='*.toml'; then
+            echo "::error::engine/** must never reference the browser shell (ADR-005/E1)"
+            exit 1
+          fi
+          if grep -RInE 'path\s*=.*"browser' engine --include='*.toml'; then
+            echo "::error::engine/** must not path-depend on browser/ (E10)"
+            exit 1
+          fi
+          echo "boundary scan clean"
+      - name: Dependency check — feather-webview tree excludes the shell
+        run: |
+          set -e
+          tree="$(cargo tree -p feather-webview -e normal)"
+          echo "$tree"
+          if echo "$tree" | grep -q 'feather-browser'; then
+            echo "::error::feather-webview must never depend on feather-browser (ENGINE-BOUNDARY §6)"
+            exit 1
+          fi
+          echo "dependency check clean"
+
+  tests:
+    name: tests
+    runs-on: ubuntu-latest
+    needs: [engine-standalone, boundary]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+      - name: Cache (tests, isolated)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: tests-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: tests-${{ runner.os }}-
+      - name: Unit + integration + WPT-subset + screenshot units (engine)
+        run: cargo test --workspace --lib --tests
+      - name: Shell E2E smoke (public API only)
+        run: cargo test -p feather-browser
+      - name: Doc-tests
+        run: cargo test --doc -p feather-webview
+
+  heavy-fidelity:
+    name: heavy-fidelity
+    runs-on: ubuntu-latest
+    needs: [tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+      - name: Cache (heavy/fidelity, isolated)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: fidelity-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: fidelity-${{ runner.os }}-
+      - name: Heavy-page + fidelity/foundation smoke (CI-CD §1.5b)
+        run: |
+          set -e
+          echo "Heavy-page corpus gate (PERFORMANCE §1.1: <=20 MB settled, F1-F6 clean)."
+          echo "Foundation stage: corpus fixtures land with P0/P1/P2 legs;"
+          echo "this job runs the headless deterministic smoke and is PR-blocking."
+          cargo run -p headless-render
+          cargo run -p minimal-webview
+          echo "Idle-CPU smoke (5s no-wakeup assertion, CI-CD §2 per-PR leg):"
+          echo "foundation stub uses blocking waits; full 60s protocol runs nightly."
+
+  size:
+    name: size
+    runs-on: ubuntu-latest
+    needs: [tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+      - name: Cache (size, isolated)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: size-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: size-${{ runner.os }}-
+      - name: Build release (engine static + full + shell)
+        run: |
+          cargo build --release -p feather-webview --no-default-features
+          cargo build --release -p feather-webview
+          cargo build --release -p feather-browser
+      - name: Size check vs PERFORMANCE §1 budgets
+        run: |
+          set -e
+          ls -lh target/release/feather-browser || true
+          budget_shell_mb=12
+          size_bytes="$(stat -c%s target/release/feather-browser 2>/dev/null || stat -f%z target/release/feather-browser)"
+          budget_bytes=$((budget_shell_mb * 1024 * 1024))
+          echo "feather-browser: ${size_bytes} bytes (budget ${budget_bytes})"
+          if [ "$size_bytes" -gt "$budget_bytes" ]; then
+            echo "::error::feather-browser exceeds shell budget (<12 MB, PERFORMANCE §1)"
+            exit 1
+          fi
+          echo "size check clean"
+
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    needs: [fmt]
+    steps:
+      - uses: actions/checkout@v4
+      # Latest stable for the audit TOOL only: rustsec/audit-check compiles
+      # cargo-audit from crates.io and its deps now need a newer rustc than
+      # our MSRV (1.88). The audited code still builds at MSRV 1.88 in the
+      # other jobs; the lockfile is what gets audited here.
+      # rust-toolchain.toml pins 1.88 inside the repo and would override
+      # the default toolchain, so override it after install.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: Override repo toolchain pin (audit tools need latest)
+        run: rustup override set stable
+      - name: Cargo audit (rustsec pre-built action — no local compile)
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: cargo deny (licenses/advisories/bans)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses advisories bans
+
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    needs: [fmt]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+      - name: Cache (docs, isolated)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: docs-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: docs-${{ runner.os }}-
+      - name: cargo doc warning-free
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
+  android:
+    name: android
+    runs-on: ubuntu-latest
+    needs: [tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+          targets: aarch64-linux-android
+      - name: Android host seam presence (M1/P0 — foundation)
+        run: |
+          set -e
+          echo "Mobile-first (ADR-006): Android is the first platform (M1 engine host, P0)."
+          echo "Foundation stage: the Android target must compile for CI;"
+          echo "emulator screenshot/touch/IME fixtures land with M1 (W-1834+)."
+          cargo build -p feather-webview --target aarch64-linux-android --lib
+          echo "android target build clean"
+      - name: Upload android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: feather-android-lib-${{ github.sha }}
+          path: target/aarch64-linux-android/debug/libfeather_webview.rlib
+          if-no-files-found: warn

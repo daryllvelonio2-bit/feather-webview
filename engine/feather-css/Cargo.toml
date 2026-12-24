@@ -1,0 +1,22 @@
+[package]
+name = "feather-css"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "CSS parser, cascade and values for the Feather engine"
+keywords = ["webview", "browser", "html", "engine"]
+categories = ["rendering::engine"]
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+feather-dom = { path = "../feather-dom", version = "0.1" }
+
+[features]
+default = []
+
+[lints]
+workspace = true
