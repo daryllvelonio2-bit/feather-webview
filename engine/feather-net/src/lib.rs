@@ -362,11 +362,9 @@ fn map_ureq_error(err: ureq::Error) -> Error {
     match err {
         ureq::Error::TooManyRedirects => Error::TooManyRedirects,
         ureq::Error::BadUri(msg) => Error::InvalidUrl(msg),
-        ureq::Error::Rustls(_)
-        | ureq::Error::NativeTls(_)
-        | ureq::Error::Der(_)
-        | ureq::Error::Pem(_)
-        | ureq::Error::Tls(_) => Error::Cert(err.to_string()),
+        ureq::Error::Rustls(_) | ureq::Error::Pem(_) | ureq::Error::Tls(_) => {
+            Error::Cert(err.to_string())
+        }
         ureq::Error::BodyExceedsLimit(limit) => Error::BodyTooLarge(limit),
         other => Error::Transport(other.to_string()),
     }
@@ -523,7 +521,7 @@ fn path_matches(request_path: &str, cookie_path: &str) -> bool {
             return true;
         }
         let next = request_path.as_bytes().get(cookie_path.len());
-        return *next == Some(&b'/');
+        return next == Some(&b'/');
     }
     false
 }
