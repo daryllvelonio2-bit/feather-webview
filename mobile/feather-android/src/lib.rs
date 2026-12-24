@@ -44,8 +44,9 @@ fn jstring_to_string(env: &mut JNIEnv<'_>, value: jstring) -> Option<String> {
     }
     // SAFETY: `value` is a live JVM string reference per the JNI calling
     // convention; checked non-null above.
-    let jstr = unsafe { JString::from_raw(env, value) };
-    env.get_string(&jstr).ok().map(|s| s.to_string())
+    let jstr = unsafe { JString::from_raw(value) };
+    let java_str = env.get_string(&jstr).ok()?;
+    Some(java_str.to_str().ok()?.to_owned())
 }
 
 #[unsafe(no_mangle)]
@@ -60,9 +61,6 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeCreate(
             u32::try_from(width).unwrap_or(360),
             u32::try_from(height).unwrap_or(640),
         );
-        match WebViewBuilder {
-            _ => {}
-        }
         let mut builder = WebViewBuilder::new();
         builder.size = size;
         match builder.build() {
@@ -129,13 +127,9 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
             return -4;
         }
         let (_w, _h, rgba) = webview.render_offscreen();
-        let env2 = &mut env;
-        let _ = env2;
         // Copy into the host buffer; truncation is reported, not UB.
-        let len = env.access(|env| {
-            let cur = env.get_array_length(&out).unwrap_or(0);
-            cur.min(rgba.len() as i32)
-        });
+        let cur = env.get_array_length(&out).unwrap_or(0);
+        let len = cur.min(rgba.len() as i32);
         if len <= 0 {
             return -5;
         }
