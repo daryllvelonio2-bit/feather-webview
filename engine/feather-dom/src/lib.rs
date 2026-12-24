@@ -112,7 +112,7 @@ impl fmt::Debug for Event {
     }
 }
 
-type Listener = Box<dyn FnMut(&mut Event)>;
+type Listener = Box<dyn FnMut(&mut Event) + Send>;
 
 /// The in-memory document tree (DATA-MODEL §1).
 ///
