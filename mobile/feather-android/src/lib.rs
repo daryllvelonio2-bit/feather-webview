@@ -133,7 +133,10 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
         if len <= 0 {
             return -5;
         }
-        let _ = env.set_byte_array_region(&out, 0, &rgba[..len as usize]);
+        // JNI byte arrays are signed in Rust (i8); transmute is avoided —
+        // reinterpret the byte slice via chunk copy.
+        let signed: Vec<i8> = rgba[..len as usize].iter().map(|b| *b as i8).collect();
+        let _ = env.set_byte_array_region(&out, 0, &signed);
         0
     })
 }
