@@ -22,7 +22,7 @@ exclude = ["engine/fuzz"]
 [workspace.package]
 version = "0.1.0"
 # MSRV = latest stable - 1 (build-time normative; see docs/06-developer/BUILD.md §1).
-rust-version = "1.87"
+rust-version = "1.88"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 homepage = "https://github.com/daryllvelonio2-bit/feather-webview"

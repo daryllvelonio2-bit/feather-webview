@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
       - name: Cache (nightly wpt, isolated)
         uses: actions/cache@v4
         with:
@@ -74,7 +74,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
       - name: Cache (nightly bench, isolated)
         uses: actions/cache@v4
         with:
@@ -100,7 +100,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
       - name: Cache (nightly idle, isolated)
         uses: actions/cache@v4
         with:

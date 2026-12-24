@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
           components: rustfmt
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
           components: clippy
       - name: Cache (clippy, isolated)
         uses: actions/cache@v4
@@ -69,7 +69,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
       - name: Cache (engine standalone, isolated)
         uses: actions/cache@v4
         with:
@@ -79,27 +79,69 @@ jobs:
             target
           key: engine-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: engine-${{ runner.os }}-
-      - name: Move browser/ away (ADR-005 gate)
-        run: mv browser /tmp/feather-browser-aside
+      - name: Move browser/ + examples/ + benches/ aside (ADR-005 gate)
+        run: |
+          set -e
+          # Removing browser/ alone breaks the root manifest, which lists
+          # the shell (and examples/benches, which path-dep back into
+          # engine/) as members. The gate copies engine/ out and builds
+          # it standalone there (PACKAGING §2/ENGINE-BOUNDARY §6): every
+          # non-engine member stays behind, browser/ never present.
+          rm -rf /tmp/engine-standalone && cp -r engine /tmp/engine-standalone
+          # Synthesize the standalone workspace manifest inside the copy
+          # (the committed repo keeps ONE root workspace; engine/ has no
+          # manifest of its own — see root Cargo.toml). Members are the
+          # nine engine crates; fuzz stays excluded (cargo-fuzz needs
+          # [[bin]] + libfuzzer, separate invocation).
+          cat > /tmp/engine-standalone/Cargo.toml <<'EOF'
+          [workspace]
+          resolver = "2"
+          members = ["feather-html","feather-dom","feather-css","feather-layout","feather-text","feather-paint","feather-js","feather-net","feather-webview"]
+          exclude = ["fuzz"]
+          [workspace.package]
+          version = "0.1.0"
+          rust-version = "1.88"
+          edition = "2021"
+          license = "MIT OR Apache-2.0"
+          homepage = "https://github.com/daryllvelonio2-bit/feather-webview"
+          repository = "https://github.com/daryllvelonio2-bit/feather-webview"
+          [workspace.dependencies]
+          thiserror = "2"
+          tracing = { version = "0.1", default-features = false, features = ["std"] }
+          serde_json = { version = "1", default-features = false, features = ["std"] }
+          [workspace.lints.rust]
+          unsafe_code = "forbid"
+          [workspace.lints.clippy]
+          unwrap_used = "warn"
+          expect_used = "warn"
+          panic = "warn"
+          [profile.release]
+          opt-level = 3
+          lto = "fat"
+          codegen-units = 1
+          strip = true
+          panic = "unwind"
+          EOF
       - name: Build engine workspace standalone
+        working-directory: /tmp/engine-standalone
         run: cargo build -p feather-webview --features offscreen
       - name: Test engine workspace standalone
+        working-directory: /tmp/engine-standalone
         run: cargo test -p feather-webview -p feather-html -p feather-dom -p feather-css -p feather-layout -p feather-text -p feather-paint -p feather-js -p feather-net
       - name: Static-only build (--no-default-features, BUILD.md §4)
+        working-directory: /tmp/engine-standalone
         run: cargo build -p feather-webview --no-default-features
       - name: Package check from copied-out engine/ (PACKAGING §2)
         run: |
           set -e
           rm -rf /tmp/engine-copy && cp -r engine /tmp/engine-copy
+          cp /tmp/engine-standalone/Cargo.toml /tmp/engine-copy/Cargo.toml
           # Copied-out engine/ must stand alone (browser/ absent): each
           # crate packages with its README/license resolved inside engine/.
           for crate in feather-dom feather-html feather-css feather-layout feather-text feather-paint feather-js feather-net feather-webview; do
             echo "== cargo package -p $crate (copied-out engine) =="
-            (cd engine && cargo package -p "$crate" --allow-dirty --no-verify)
+            (cd /tmp/engine-copy && cargo package -p "$crate" --allow-dirty --no-verify)
           done
-      - name: Restore browser/
-        if: always()
-        run: mv /tmp/feather-browser-aside browser
 
   boundary:
     name: boundary
@@ -109,7 +151,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
       - name: Boundary check — no shell refs under engine/** (ENGINE-BOUNDARY §6)
         run: |
           set -e
@@ -142,7 +184,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
       - name: Cache (tests, isolated)
         uses: actions/cache@v4
         with:
@@ -167,7 +209,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
       - name: Cache (heavy/fidelity, isolated)
         uses: actions/cache@v4
         with:
@@ -196,7 +238,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
       - name: Cache (size, isolated)
         uses: actions/cache@v4
         with:
@@ -233,7 +275,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
       - name: cargo audit
         uses: rustsec/audit-check@v2
         with:
@@ -251,7 +293,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
       - name: Cache (docs, isolated)
         uses: actions/cache@v4
         with:
@@ -274,7 +316,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.87.0"
+          toolchain: "1.88.0"
           targets: aarch64-linux-android
       - name: Android host seam presence (M1/P0 — foundation)
         run: |

@@ -49,7 +49,7 @@ struct Options {
     help: bool,
 }
 
-/// Parse `args` (excluding argv[0]); `Err(())` means usage error (exit 2).
+/// Parse `args` (excluding program name); `Err(())` means usage error (exit 2).
 fn parse_args(args: &[String]) -> Result<Options, ()> {
     let mut opts = Options::default();
     for arg in args {
