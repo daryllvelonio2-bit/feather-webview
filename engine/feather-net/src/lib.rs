@@ -153,7 +153,7 @@ pub fn parse_http_url(input: &str) -> Result<Url, Error> {
         "http" | "https" => {}
         other => return Err(Error::InvalidUrl(format!("unsupported scheme: {other}"))),
     }
-    if url.host_str().is_none() {
+    if url.host_str().is_none_or(|host| host.is_empty()) {
         return Err(Error::InvalidUrl(format!("missing host: {input}")));
     }
     Ok(url)
@@ -180,6 +180,9 @@ pub fn resolve_url(base: &str, reference: &str) -> Result<String, Error> {
     match joined.scheme() {
         "http" | "https" => {}
         other => return Err(Error::InvalidUrl(format!("unsupported scheme: {other}"))),
+    }
+    if joined.host_str().is_none_or(|host| host.is_empty()) {
+        return Err(Error::InvalidUrl("missing host after resolution".into()));
     }
     joined.set_fragment(None);
     Ok(joined.to_string())
@@ -631,7 +634,13 @@ fn parse_set_cookie(header_value: &str, request_url: &Url) -> Option<StoredCooki
                 .or(expires_attr)
         }
     } else {
-        expires_attr
+        // A past Expires (date parses but is already expired) deletes;
+        // an unparseable Expires is ignored in RFC 6265 §5.1.1
+        // tokenization, leaving a session cookie.
+        match expires_attr {
+            Some(t) if t <= SystemTime::now() => Some(UNIX_EPOCH),
+            other => other,
+        }
     };
 
     Some(StoredCookie {
@@ -898,6 +907,9 @@ mod tests {
             loader.get("ftp://example.test/"),
             Err(Error::InvalidUrl(_))
         ));
+        // `http:///no-host` fails at parse time in some url versions
+        // and at resolution time (empty authority) in others — either
+        // way it must be InvalidUrl before any I/O.
         assert!(matches!(
             loader.get("http:///no-host"),
             Err(Error::InvalidUrl(_))
