@@ -6,6 +6,16 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **P2 networking leg (feat/p2-net):** `feather-net` implements HTTPS
+  GET via ureq + rustls (ADR-008: verify-always, webpki-roots, gzip),
+  manual redirect following (≤20, loop-detected, FR-C2), an RFC 6265
+  cookie-jar subset (FR-C3), 32 MB body cap, and cert failures that
+  block as `Error::Cert` (FR-C1). `WebView::load_url` now fetches
+  http(s) HTML plus linked stylesheets and `<img>` subresources
+  against the final URL; https→http mixed content is blocked and
+  cert failures emit `CertError` with a block page. Integration tests
+  run against local `TcpListener` fixtures (no external network).
+  C1/C2 stay IN_PROGRESS pending CI evidence (E-013).
 - **M1 Android host app (feat/mobile-android-host):** JNI seam crate
   (`mobile/feather-android`, ADR-007), Kotlin host `MainActivity`
   (window/touch/IME/lifecycle), Gradle assembly. CI builds the arm64

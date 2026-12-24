@@ -372,14 +372,6 @@ jobs:
         with:
           toolchain: "1.88.0"
           targets: aarch64-linux-android
-      - name: Android host seam presence (M1/P0 — foundation)
-        run: |
-          set -e
-          echo "Mobile-first (ADR-006): Android is the first platform (M1 engine host, P0)."
-          echo "Foundation stage: the Android target must compile for CI;"
-          echo "emulator screenshot/touch/IME fixtures land with M1 (W-1834+)."
-          cargo build -p feather-webview --target aarch64-linux-android --lib
-          echo "android target build clean"
       - name: Setup JDK 17 (Kotlin 2.1.20 cannot parse newer runtimes)
         uses: actions/setup-java@v4
         with:
@@ -389,12 +381,33 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: "cmdline-tools;latest platform-tools platforms;android-36 build-tools;36.0.0"
-      - name: Install NDK + cargo-ndk
+      - name: Android host seam presence (M1/P0 — foundation)
         run: |
           set -e
+          echo "Mobile-first (ADR-006): Android is the first platform (M1 engine host, P0)."
+          echo "Foundation stage: the Android target must compile for CI;"
+          echo "emulator screenshot/touch/IME fixtures land with M1 (W-1834+)."
+          # The default-feature build now includes feather-net (ureq +
+          # rustls/aws-lc-sys, P2); aws-lc-sys needs the NDK clang at
+          # build time, so install the NDK first and point cc at it.
+          # The static build (no net) must still compile without it.
           sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           yes | sdkmanager --sdk_root="$sdk_root" "ndk;27.2.12479018" >/dev/null
-          echo "NDK installed at $sdk_root/ndk/27.2.12479018"
+          export ANDROID_NDK_HOME="$sdk_root/ndk/27.2.12479018"
+          export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo build -p feather-webview --target aarch64-linux-android --lib --no-default-features
+          cargo build -p feather-webview --target aarch64-linux-android --lib
+          echo "android target build clean"
+      - name: Install cargo-ndk
+        run: |
+          set -e
+          # NDK was installed by the seam-presence step above
+          # (aws-lc-sys needs clang before the first target build).
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          ls "$sdk_root/ndk/27.2.12479018" >/dev/null
+          echo "NDK already installed at $sdk_root/ndk/27.2.12479018"
           cargo install cargo-ndk --locked
       - name: Build native engine library (arm64-v8a cdylib)
         env:
