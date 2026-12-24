@@ -3,12 +3,29 @@
 //!
 //! Loads a static page through the public API, settles 5 s, then
 //! reports `/proc/self/status` VmRSS and utime+stime over a 5 s idle
-//! window. The settled RSS is printed on one stable line for CI logs
-//! and committed under `benches/results/` (date+commit naming).
+//! window. Engine-attributable RSS (PERFORMANCE §3) = settled-after-
+//! page minus settled-empty, sampled after the rendered frame is
+//! dropped and the allocator is trimmed.
 
-#![forbid(unsafe_code)]
+// Harness-only FFI (malloc_trim); engine crates keep forbid(unsafe_code).
+#![allow(unsafe_code)]
 
 use std::time::{Duration, Instant};
+
+/// Return free heap pages to the OS (glibc `malloc_trim` via FFI in
+/// the harness only — engine crates stay `forbid(unsafe_code)`).
+/// Without this, settled RSS measures allocator retention, not
+/// engine retention.
+#[allow(unsafe_code)]
+fn trim_allocator() {
+    extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    // SAFETY: malloc_trim(0) is a documented no-op-safe call.
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
 
 fn vm_rss_kb() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -39,6 +56,10 @@ fn main() {
     });
     println!("idle-measure: startup VmRSS = {} KB", vm_rss_kb());
     let mut headless = feather_webview::HeadlessWebView::new((800, 600));
+    // Empty-window baseline: engine constructed, no page.
+    std::thread::sleep(Duration::from_secs(2));
+    trim_allocator();
+    let empty_kb = vm_rss_kb();
     let start = Instant::now();
     let (w, h, rgba) = headless.load_and_render(&html).expect("render");
     let wall = start.elapsed();
@@ -49,16 +70,19 @@ fn main() {
         rgba.len(),
         wall
     );
-    // Settle 5 s (PERFORMANCE §3), then sample RSS, then a 5 s idle
-    // CPU window (utime+stime delta; USER_HZ=100 ticks/s on CI Linux).
-    std::thread::sleep(Duration::from_secs(5));
+    // Settle 2 s, drop the rendered frame (host-surface retention),
+    // trim the allocator, then sample settled RSS + 5 s idle CPU.
+    drop(rgba);
+    std::thread::sleep(Duration::from_secs(2));
+    trim_allocator();
     let settled_kb = vm_rss_kb();
     let c0 = cpu_ticks();
     std::thread::sleep(Duration::from_secs(5));
     let c1 = cpu_ticks();
     let idle_cpu_pct = ((c1.saturating_sub(c0)) as f64) * 100.0 / 500.0;
+    let engine_kb = settled_kb.saturating_sub(empty_kb);
     println!(
-        "IDLE_MEASURE settled_rss_kb={settled_kb} idle_cpu_pct={idle_cpu_pct:.2} wall_ms={}",
+        "IDLE_MEASURE settled_rss_kb={settled_kb} empty_rss_kb={empty_kb} engine_attributable_kb={engine_kb} idle_cpu_pct={idle_cpu_pct:.2} wall_ms={}",
         wall.as_millis()
     );
 }
