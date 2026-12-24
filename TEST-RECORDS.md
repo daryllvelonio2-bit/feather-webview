@@ -44,15 +44,15 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (A7 IN_PROGRESS — PNG/JPEG decode + data-URI `<img>` paint on feat/a7-images-decode; PASS pending CI E-008)
+Last updated: 2026-12-24 (A7 P0 PASS — PNG/JPEG decode + data-URI `<img>` paint on feat/a7-images-decode; E-008 CI green; GIF/WebP/SVG later per STANDARDS)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 55 |
-| IN_PROGRESS | 1 |
+| NOT_STARTED | 54 |
+| IN_PROGRESS | 0 |
 | FAIL | 0 |
 | BLOCKED | 0 |
-| PASS | 8 |
+| PASS | 9 |
 | WAIVED | 1 |
 | DEFERRED | 8 |
 | **Total tracked** | **74** |
@@ -76,7 +76,7 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 | A4 | Layout: block, inline, flexbox (grid later) | M/P0 | FR-A3, FR-A4 | screenshot corpus + layout unit | PASS | E-006 | feather-layout block/inline + row/column flex, wrap, justify-content, align-items/self, grow/shrink/basis, text-align; corpus flex.html + layout tests; CI green 51593979088 (grid/table remain later) |
 | A5 | Box model, normal flow, floats basics | M/P0 | FR-A3 | screenshot corpus | PASS | E-006 | box-sizing content/border-box, borders in box model, margin collapsing, floats left/right + clear + line shortening, relative offsets; corpus box-floats.html; CI green 51593979088 |
 | A6 | Text shaping/bidi (complex scripts), line breaking | S/P0/P4 | FR-A5 (partial) | unit (simple LTR) → corpus (bidi) P4 | PASS | E-007 | P0-LTR leg PASS: fontdue metrics + cached glyph masks from bundled Open Sans fallback (Apache-2.0), real glyph rasterization, line breaking; bidi/complex shaping remains P4 (R4) |
-| A7 | Images (PNG/JPEG/GIF/WebP/SVG), `<img>` sizing | S/P0 | FR-A6 | corpus + unit (decode) | IN_PROGRESS | — | PNG/JPEG decode + `<img>` intrinsic/CSS sizing + data-URI paint landed on feat/a7-images-decode; GIF/WebP/SVG remain later |
+| A7 | Images (PNG/JPEG/GIF/WebP/SVG), `<img>` sizing | S/P0 | FR-A6 | corpus + unit (decode) | PASS | E-008 | P0 leg PASS: png 0.17 + jpeg-decoder 0.3 RGBA8 decode (16M pixel cap), PaintOp::Image nearest blit with alpha/opacity, inline-block `<img>` layout, data-URI PNG/JPEG decode + intrinsic/attr/CSS sizing; GIF/WebP/SVG later per STANDARDS |
 | A8 | Painting: backgrounds, borders, shadows, opacity | M/P0 | FR-A3, FR-A7 | screenshot corpus | PASS | E-006 | feather-paint paint list + rasterizer: fills, per-side borders, outer box-shadow with blur, opacity propagation, visibility; corpus paint.html; CI green 51593979088 |
 | A9 | Transforms, animations/transitions | C/P4 | TBD — write before PASS | corpus | NOT_STARTED | — | P4 |
 | A10 | Canvas 2D / WebGL | C/P5 | TBD — write before PASS | unit + corpus | NOT_STARTED | — | P5 research |
@@ -267,6 +267,13 @@ e (browser/ absent). A3 → PASS (squash-merge PR #3 to main follows).
 - Result: feather-text uses fontdue 0.9 with bundled Open Sans Regular/Bold fallback (Apache-2.0, assets/README.md); measure_text real advances, glyph() cached alpha masks (4 MB byte cap); feather-paint blits real glyph masks tinted/alpha; unit + corpus glyph test green. deny.toml allows Zlib (foldhash transitive).
 - Partial: bidi/complex-script shaping remains P4 (R4); A6 P0-LTR leg is PASS.
 - Follow-up: A7 images (PNG/JPEG decode + <img> sizing), then M1 Android host leg in the P0 gate.
+
+### E-008 — 2026-12-24 — A7 — PASS (P0 PNG/JPEG decode + `<img>` paint)
+- Commit: 983341e (branch feat/a7-images-decode) · Runner: CI run 51599008707 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51599008707
+- Command: GitHub Actions CI (fmt, clippy -D warnings, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android) — all 10 jobs green
+- Result: feather-paint decodes PNG (png 0.17) and JPEG (jpeg-decoder 0.3) to RGBA8 with 16M decoded-pixel cap and error-not-panic; PaintOp::Image nearest-neighbor blit with alpha/opacity; inline-block (`<img>`) boxes participate in block layout; WebView decodes data:image/png|jpeg;base64, sizing from width/height attrs or intrinsic dimensions when CSS width/height are auto; decode unit + render corpus data-URI PNG tests green.
+- Partial: GIF/WebP/SVG and network/file `<img>` loading remain follow-ups per STANDARDS; A7 P0 leg is PASS.
+- Follow-up: remaining P0 rows (C4 file path, E1 load_html leg, F6 audit, X-rows, M1 Android host) then phase gate W-1749.
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a

@@ -6,6 +6,12 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **A7 P0 image PASS (feat/a7-images-decode):** `feather-paint` decodes
+  PNG (`png` 0.17) and JPEG (`jpeg-decoder` 0.3) to RGBA8 under a 16M
+  pixel cap, adds `PaintOp::Image` with alpha/opacity nearest-neighbor
+  blit; layout places inline-block (`<img>`) boxes; `WebView` decodes
+  `data:image/png|jpeg;base64` sources and sizes images from attributes/
+  intrinsic dimensions when CSS leaves width/height auto.
 - **A6 P0-LTR text PASS (feat/a6-text-fontdue-a7-images):** `feather-text`
   uses `fontdue` 0.9 with bundled Open Sans Regular/Bold fallback
   (Apache-2.0) for real advances and cached glyph alpha masks (4 MB cap);
