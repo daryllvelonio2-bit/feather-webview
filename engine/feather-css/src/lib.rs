@@ -372,6 +372,18 @@ impl Affine2 {
             ..Self::IDENTITY
         }
     }
+    /// Combined `skew(ax, ay)` (CSS Transforms 1): one matrix with both
+    /// shear terms, `a=1, d=1, c=tan(ax), b=tan(ay)`. This is NOT
+    /// `skewX(ax) * skewY(ay)`: composing the two single-axis matrices
+    /// would also set `d = 1 - tan(ax)*tan(ay)`, which the spec matrix
+    /// does not. `ay` omitted means 0 (identical to `skewX(ax)`).
+    pub fn skew_deg(ax_deg: f32, ay_deg: f32) -> Self {
+        Self {
+            b: ay_deg.to_radians().tan(),
+            c: ax_deg.to_radians().tan(),
+            ..Self::IDENTITY
+        }
+    }
     pub fn is_identity(&self) -> bool {
         *self == Self::IDENTITY
     }
@@ -424,6 +436,10 @@ pub enum TransformFn {
     Rotate(f32),
     SkewX(f32),
     SkewY(f32),
+    /// `skew(ax, ay)`; `ay` defaults to 0 when omitted (CSS Transforms 1).
+    /// Kept distinct from `SkewX`/`SkewY` so the composed matrix matches
+    /// the spec (`d` stays 1) instead of `skewX * skewY` (`d` sheared).
+    Skew(f32, f32),
 }
 
 impl TransformFn {
@@ -445,6 +461,7 @@ impl TransformFn {
             TransformFn::Rotate(d) => Affine2::rotate_deg(*d),
             TransformFn::SkewX(d) => Affine2::skew_x_deg(*d),
             TransformFn::SkewY(d) => Affine2::skew_y_deg(*d),
+            TransformFn::Skew(ax, ay) => Affine2::skew_deg(*ax, *ay),
         })
     }
 }
@@ -537,6 +554,9 @@ impl TransformList {
                 }
                 (TransformFn::SkewY(a), TransformFn::SkewY(b)) => {
                     Affine2::skew_y_deg(lerped(*a, *b))
+                }
+                (TransformFn::Skew(ax, ay), TransformFn::Skew(bx, by)) => {
+                    Affine2::skew_deg(lerped(*ax, *bx), lerped(*ay, *by))
                 }
                 _ => {
                     return if t < 0.5 {
@@ -2486,6 +2506,10 @@ fn parse_angle(v: &str) -> Option<f32> {
             .ok()
             .map(|r| r * 180.0 / std::f32::consts::PI);
     }
+    if let Some(n) = s.strip_suffix("grad") {
+        // CSS grad: 400grad = 360deg (CSS Values 4 angle unit).
+        return n.trim().parse::<f32>().ok().map(|g| g * 0.9);
+    }
     if let Some(n) = s.strip_suffix("turn") {
         return n.trim().parse::<f32>().ok().map(|t| t * 360.0);
     }
@@ -2551,6 +2575,16 @@ fn parse_transform(value: &str) -> Option<TransformList> {
             "rotate" => TransformFn::Rotate(ang_arg(0)?),
             "skewx" => TransformFn::SkewX(ang_arg(0)?),
             "skewy" => TransformFn::SkewY(ang_arg(0)?),
+            // CSS Transforms 1: skew(ax [, ay]); ay defaults to 0.
+            "skew" => {
+                let ax = ang_arg(0)?;
+                let ay = args
+                    .get(1)
+                    .map(|a| parse_angle(a))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                TransformFn::Skew(ax, ay)
+            }
             _ => return None,
         };
         fns.push(f);
@@ -3305,6 +3339,50 @@ mod tests {
         let css2 = parse_stylesheet("", 1280);
         let cs2 = compute_styles(&doc, &css2, 1280);
         assert_eq!(cs2.get(&div).expect("div").direction, Direction::Ltr);
+    }
+
+    #[test]
+    fn a9_skew_two_arg_and_grad_angle_parse() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        // `skew(ax, ay)` resolves to ONE spec matrix (d stays 1), which is
+        // distinct from composing skewX * skewY (d = 1 - tan(ax)*tan(ay)).
+        let css = parse_stylesheet("div { transform: skew(30deg, 15deg); }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.transform.0, vec![TransformFn::Skew(30.0, 15.0)]);
+        let m = st.transform.to_affine(16.0, 0.0, 0.0);
+        assert_eq!(m, Affine2::skew_deg(30.0, 15.0));
+        assert_eq!(m.d, 1.0);
+        let composed = Affine2::skew_x_deg(30.0).mul(Affine2::skew_y_deg(15.0));
+        assert_ne!(m, composed);
+        // One-arg `skew(ax)` is skewX(ax): ay defaults to 0.
+        let css1 = parse_stylesheet("div { transform: skew(30deg); }", 1280);
+        let cs1 = compute_styles(&doc, &css1, 1280);
+        let st1 = cs1.get(&div).expect("div");
+        assert_eq!(st1.transform.0, vec![TransformFn::Skew(30.0, 0.0)]);
+        assert_eq!(
+            st1.transform.to_affine(16.0, 0.0, 0.0),
+            Affine2::skew_x_deg(30.0)
+        );
+        // `grad`: 400grad = 360deg, so 100grad == 90deg.
+        let css2 = parse_stylesheet("div { transform: rotate(100grad); }", 1280);
+        let cs2 = compute_styles(&doc, &css2, 1280);
+        let st2 = cs2.get(&div).expect("div");
+        assert_eq!(
+            st2.transform.to_affine(16.0, 0.0, 0.0),
+            Affine2::rotate_deg(90.0)
+        );
+        // Bad second skew angle drops the whole declaration (never panics).
+        let css3 = parse_stylesheet("div { transform: skew(10deg, nope); }", 1280);
+        let cs3 = compute_styles(&doc, &css3, 1280);
+        assert!(cs3.get(&div).expect("div").transform.is_none());
+        // Interpolation: skew lists lerp both angles.
+        let from = TransformList(vec![TransformFn::Skew(0.0, 0.0)]);
+        let to = TransformList(vec![TransformFn::Skew(30.0, 60.0)]);
+        assert_eq!(
+            TransformList::interpolate(&from, &to, 0.5, 16.0, 0.0, 0.0),
+            Affine2::skew_deg(15.0, 30.0)
+        );
     }
 
     #[test]

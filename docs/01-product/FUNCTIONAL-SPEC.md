@@ -103,6 +103,8 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   as bounds translation; any scale/rotate/skew component rasterizes by
   inverse sampling under the composed affine (nearest texel; singular
   affines paint nothing). Full 3D transforms remain out of scope.
+  `skew(ax [, ay])` is one spec matrix (`d` stays 1; not `skewX` *
+  `skewY` composition), and angles accept `deg`/`rad`/`turn`/`grad`.
 - FR-E6 DevTools (CDP subset): host-opt-in only (`devtools_enabled`,
   default off); `Runtime.evaluate`, `Page.navigate/reload/getTitle`,
   `DOM.getDocument/querySelector/getOuterHTML`, `*.enable` no-ops;
