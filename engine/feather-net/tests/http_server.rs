@@ -427,3 +427,138 @@ fn f3_same_site_top_cookie_flows_normally_under_block() {
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].header("cookie"), Some("sid=abc"));
 }
+
+// --- C6 proxy leg -----------------------------------------------------
+// A minimal HTTP CONNECT tunnel fixture: ureq opens a TCP connection
+// to the proxy, sends `CONNECT host:port HTTP/1.1`, then speaks plain
+// HTTP over the tunnel. The fixture accepts the CONNECT, replies
+// `200 Connection Established`, and pipes bytes both ways between
+// the client stream and a plain origin fixture.
+
+#[test]
+fn c6_parse_proxy_accepts_http_and_redacts_credentials() {
+    let proxy = feather_net::parse_proxy("http://user:secret@127.0.0.1:8080").expect("parse proxy");
+    assert_eq!(proxy.host(), "127.0.0.1");
+    assert_eq!(proxy.port(), 8080);
+    assert_eq!(
+        feather_net::redacted_proxy_uri("http://user:secret@127.0.0.1:8080").as_deref(),
+        Some("http://127.0.0.1:8080")
+    );
+}
+
+#[test]
+fn c6_parse_proxy_rejects_invalid_and_non_http() {
+    assert!(matches!(
+        feather_net::parse_proxy(""),
+        Err(Error::InvalidProxy)
+    ));
+    assert!(matches!(
+        feather_net::parse_proxy("socks5://127.0.0.1:1080"),
+        Err(Error::InvalidProxy)
+    ));
+    assert_eq!(feather_net::redacted_proxy_uri("not a uri"), None);
+}
+
+#[test]
+fn c6_http_proxy_connect_tunnels_to_origin() {
+    use std::io::{Read as IoRead, Write as IoWrite};
+    // Origin fixture (plain HTTP target).
+    let mut routes = HashMap::new();
+    routes.insert("/hello".to_owned(), respond(200, Vec::new(), b"via proxy"));
+    let origin = serve(routes);
+
+    // CONNECT proxy fixture fronting the origin.
+    let origin_addr = origin
+        .base_url
+        .strip_prefix("http://")
+        .expect("origin addr")
+        .to_owned();
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").expect("bind proxy");
+    let proxy_port = proxy_listener.local_addr().expect("proxy addr").port();
+    let connect_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_connect = Arc::clone(&connect_lines);
+    thread::spawn(move || {
+        for stream in proxy_listener.incoming() {
+            let Ok(mut client) = stream else { continue };
+            let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+            let origin_addr = origin_addr.clone();
+            let seen_connect = Arc::clone(&seen_connect);
+            thread::spawn(move || {
+                // Read the CONNECT request line + headers.
+                let mut buf = vec![0u8; 8192];
+                let n = match client.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(_) => return,
+                };
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let first = head.lines().next().unwrap_or("").to_owned();
+                seen_connect.lock().expect("lock").push(first);
+                let mut upstream = match std::net::TcpStream::connect(&origin_addr) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                let _ = upstream.set_read_timeout(Some(Duration::from_secs(5)));
+                if client
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = client.flush();
+                // Pipe both directions until either side closes.
+                let mut client_read = match client.try_clone() {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                let mut upstream_write = match upstream.try_clone() {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                let t = thread::spawn(move || {
+                    let mut b = [0u8; 8192];
+                    loop {
+                        match client_read.read(&mut b) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if upstream_write.write_all(&b[..n]).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+                let mut b = [0u8; 8192];
+                loop {
+                    match upstream.read(&mut b) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if client.write_all(&b[..n]).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = t.join();
+            });
+        }
+    });
+
+    let mut loader = Loader::new(ClientOptions {
+        timeout: Duration::from_secs(5),
+        proxy: Some(format!("http://127.0.0.1:{proxy_port}")),
+        ..ClientOptions::default()
+    });
+    let res = loader
+        .get(&origin.url("/hello"))
+        .expect("proxied get succeeds");
+    assert_eq!(res.status, 200);
+    assert_eq!(res.body, b"via proxy");
+    let connects = connect_lines.lock().expect("lock").clone();
+    assert_eq!(connects.len(), 1, "exactly one CONNECT: {connects:?}");
+    assert!(
+        connects[0].starts_with("CONNECT "),
+        "CONNECT line: {}",
+        connects[0]
+    );
+    assert_eq!(origin.hits("/hello"), 1);
+}

@@ -230,6 +230,54 @@ impl ThirdPartyCookiePolicy {
 /// pages observe it only through `@media (prefers-color-scheme: …)`.
 pub use feather_css::ColorScheme;
 
+/// C6 proxy configuration (host-only; pages can never set it).
+///
+/// Mirrors `feather_net::parse_proxy` validation: only `http://`
+/// (CONNECT) URIs are accepted in this leg; anything else is refused
+/// at build/set time with [`Error::Net`] (credentials never echoed).
+/// `None`/unset = direct connections; ambient proxy environment
+/// variables are never consulted (PRIVACY).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProxyConfig {
+    uri: String,
+}
+
+impl ProxyConfig {
+    /// Parse + validate a proxy URI (e.g. `http://127.0.0.1:8080`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Net`] when the URI is empty, unparseable, or
+    /// not an `http` CONNECT proxy. SOCKS/HTTPS proxies are a
+    /// follow-up leg.
+    pub fn new(uri: &str) -> Result<Self, Error> {
+        #[cfg(feature = "net")]
+        feather_net::parse_proxy(uri).map_err(|_| Error::Net("invalid proxy".into()))?;
+        #[cfg(not(feature = "net"))]
+        if uri.trim().is_empty() || !uri.trim().contains("://") {
+            return Err(Error::Net("invalid proxy".into()));
+        }
+        Ok(Self {
+            uri: uri.trim().to_string(),
+        })
+    }
+
+    /// The validated proxy URI as supplied (may carry credentials —
+    /// use [`ProxyConfig::redacted`] for display/logging).
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// `scheme://host:port` display form with credentials stripped.
+    pub fn redacted(&self) -> String {
+        #[cfg(feature = "net")]
+        if let Some(r) = feather_net::redacted_proxy_uri(&self.uri) {
+            return r;
+        }
+        self.uri.rsplit('@').next().unwrap_or(&self.uri).to_string()
+    }
+}
+
 /// Reader-mode document (D8): extracted title + blocks.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ReaderDocument {
@@ -994,6 +1042,9 @@ pub struct WebViewBuilder {
     /// `false` (mixed content on https pages is still blocked
     /// regardless). Host-only; pages can never set this.
     pub https_only: bool,
+    /// C6 proxy (`http://` CONNECT, host-only); `None` = direct.
+    /// Ambient proxy env vars are never consulted (PRIVACY).
+    pub proxy: Option<ProxyConfig>,
 }
 
 impl WebViewBuilder {
@@ -1027,6 +1078,7 @@ impl fmt::Debug for WebViewBuilder {
             .field("on_event", &self.on_event.as_ref().map(|_| "<callback>"))
             .field("https_only", &self.https_only)
             .field("color_scheme", &self.color_scheme)
+            .field("proxy", &self.proxy.as_ref().map(|p| p.redacted()))
             .finish()
     }
 }
@@ -1098,6 +1150,10 @@ pub struct WebView {
     /// F4 HTTPS-only mode (FR-C1): upgrade top-level http→https and
     /// refuse http subresources. Host-only, default off.
     https_only: bool,
+    /// C6 host proxy (validated `http://` CONNECT URI); `None` =
+    /// direct. Runtime changes rebuild the loader (see
+    /// [`WebView::set_proxy`]) so they take effect on later loads.
+    proxy: Option<ProxyConfig>,
     stylesheet_snapshot: feather_css::Stylesheet,
 }
 
@@ -1127,6 +1183,7 @@ impl WebView {
                     .third_party_cookies
                     .unwrap_or_default()
                     .to_net_policy(),
+                proxy: builder.proxy.as_ref().map(|p| p.uri().to_string()),
                 ..feather_net::ClientOptions::default()
             })),
             ime_text: String::new(),
@@ -1143,6 +1200,7 @@ impl WebView {
             color_scheme: builder.color_scheme.unwrap_or_default(),
             stylesheet_text: String::new(),
             https_only: builder.https_only,
+            proxy: builder.proxy.clone(),
             stylesheet_snapshot: feather_css::Stylesheet::default(),
         }
     }
@@ -1846,6 +1904,29 @@ impl WebView {
     /// Applies to subsequent loads/subresource fetches.
     pub fn set_https_only(&mut self, on: bool) {
         self.https_only = on;
+    }
+
+    /// C6 proxy configuration, if any (`None` = direct connections).
+    pub fn proxy(&self) -> Option<&ProxyConfig> {
+        self.proxy.as_ref()
+    }
+
+    /// Set/clear the C6 proxy (host-only; pages cannot).
+    ///
+    /// `None` restores direct connections. With the `net` feature
+    /// the loader is rebuilt so the change applies to subsequent
+    /// loads/subresource fetches; the loader's cookies are preserved
+    /// across the rebuild. Ambient proxy env vars are never read.
+    pub fn set_proxy(&mut self, proxy: Option<ProxyConfig>) {
+        self.proxy = proxy;
+        #[cfg(feature = "net")]
+        if let Some(loader) = self.loader.as_mut() {
+            let mut opts = loader.options().clone();
+            opts.proxy = self.proxy.as_ref().map(|p| p.uri().to_string());
+            let jar = loader.jar().clone();
+            *loader = feather_net::Loader::new(opts);
+            *loader.jar_mut() = jar;
+        }
     }
 
     /// UI locale tag (G5).
