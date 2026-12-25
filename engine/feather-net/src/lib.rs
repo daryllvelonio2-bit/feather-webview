@@ -37,9 +37,14 @@
 //!   ([`ClientOptions::cache_max_entries`] /
 //!   [`ClientOptions::cache_max_bytes`]; 0 disables). Cache hits skip
 //!   the network entirely and set [`Response::from_cache`]; stale
-//!   entries are always refetched (no revalidation — `ETag` /
-//!   conditional requests are a later leg). HTTP/2 and disk cache
-//!   remain later C3 legs.
+//!   entries carrying a validator are revalidated conditionally
+//!   (`If-None-Match` from `ETag`, else `If-Modified-Since` from
+//!   `Last-Modified`, when [`ClientOptions::cache_revalidate`] is on,
+//!   the default): a `304` refreshes freshness from the merged
+//!   headers and serves the stored body marked `from_cache` +
+//!   `from_revalidation`; any other status replaces the entry. Stale
+//!   entries without a validator are simply refetched. HTTP/2 and
+//!   disk cache remain later C3 legs.
 //!
 //! The loader is synchronous (matching the `WebView` UI-thread model in
 //! P0/P2); callers that must not block the UI thread run it on a worker.
@@ -146,6 +151,12 @@ pub struct ClientOptions {
     /// only — never read from the environment (PRIVACY). `None`
     /// (default) = direct connections, ambient proxy env ignored.
     pub proxy: Option<String>,
+    /// HTTP cache revalidation (C3): when `true` (default), a stale
+    /// entry carrying a validator is revalidated with a conditional
+    /// request (`If-None-Match`/`If-Modified-Since`); a `304`
+    /// refreshes and serves the stored body. When `false`, stale
+    /// entries are dropped and refetched unconditionally.
+    pub cache_revalidate: bool,
 }
 
 impl Default for ClientOptions {
@@ -159,6 +170,7 @@ impl Default for ClientOptions {
             cache_max_entries: DEFAULT_CACHE_MAX_ENTRIES,
             cache_max_bytes: DEFAULT_CACHE_MAX_BYTES,
             proxy: None,
+            cache_revalidate: true,
         }
     }
 }
@@ -266,6 +278,10 @@ pub struct Response {
     /// Whether this response was served from the in-memory HTTP cache
     /// (C3) without touching the network.
     pub from_cache: bool,
+    /// Whether served from cache after a conditional revalidation
+    /// returned `304` (C3 revalidation leg). Implies `from_cache`;
+    /// `false` for fresh hits and plain network fetches.
+    pub from_revalidation: bool,
 }
 
 impl Response {
@@ -418,7 +434,8 @@ impl Loader {
     }
 
     /// The in-memory HTTP cache (C3). Hits avoid the network; stale
-    /// entries are refetched rather than revalidated in this leg.
+    /// validated entries are revalidated conditionally, others are
+    /// refetched (see [`ClientOptions::cache_revalidate`]).
     pub fn cache(&self) -> &HttpCache {
         &self.cache
     }
@@ -505,8 +522,25 @@ impl Loader {
             if let Some(cached) = self.cache.get(&strip_fragment(&current), extra_headers) {
                 return Ok(cached);
             }
-        } // The chain's first hop defines the effective top-site when
-          // the caller supplied none (bare `get` stays first-party).
+        }
+        // C3 revalidation leg: stale entry with a validator arms
+        // conditional headers for the first hop only, without
+        // consuming the entry — `get` above already purged other
+        // stale entries, this one is only peeked (kept) so a `304`
+        // can serve its stored body. Caller-supplied conditional
+        // headers win; `cache_revalidate=false` opts out.
+        let mut stale_hit: Option<Response> = None;
+        if self.cache.enabled()
+            && self.options.cache_revalidate
+            && !cache_request_no_store(extra_headers)
+            && !caller_sent_conditional(extra_headers)
+        {
+            stale_hit = self
+                .cache
+                .peek_stale(&strip_fragment(&current), extra_headers);
+        }
+        // The chain's first hop defines the effective top-site when
+        // the caller supplied none (bare `get` stays first-party).
         let chain_top = top_host
             .map(str::to_owned)
             .or_else(|| current.host_str().map(str::to_owned))
@@ -524,6 +558,21 @@ impl Loader {
             }
             for (name, value) in extra_headers {
                 request = request.header(name.as_str(), value.as_str());
+            }
+            // C3 revalidation: arm the conditional for the first hop
+            // only (no redirects yet). `304` handling below requires
+            // `redirects == 0`, so a redirect chain never serves the
+            // stale body even if a later hop answers `304`.
+            if redirects == 0 {
+                if let Some(stored) = &stale_hit {
+                    if let Some(etag) = stored.header("etag") {
+                        let etag = etag.to_owned();
+                        request = request.header("If-None-Match", etag.as_str());
+                    } else if let Some(lm) = stored.header("last-modified") {
+                        let lm = lm.to_owned();
+                        request = request.header("If-Modified-Since", lm.as_str());
+                    }
+                }
             }
             let mut response = request.call().map_err(map_ureq_error)?;
             let status = response.status().as_u16();
@@ -577,6 +626,29 @@ impl Loader {
             let content_type = header_values(&headers, "content-type")
                 .first()
                 .map(|v| (*v).to_owned());
+            // C3 revalidation: `304` on the first, non-redirected hop
+            // serves the stored body with merged headers, refreshing
+            // freshness in place (stale entry replaced by re-store;
+            // if no longer storable it is simply dropped).
+            if status == 304 && redirects == 0 {
+                if let Some(stored) = stale_hit.take() {
+                    // Drain the body so the connection is not left
+                    // dangling; the stored body is what we serve.
+                    let _ = response.body_mut().with_config().limit(1).read_to_vec();
+                    let mut merged = stored.clone();
+                    merge_not_modified_headers(&mut merged.headers, &headers);
+                    merged.status = stored.status;
+                    merged.from_cache = true;
+                    merged.from_revalidation = true;
+                    self.cache.remove_url(&merged.final_url);
+                    if !cache_request_no_store(extra_headers) {
+                        if let Some(storable) = cacheable_copy(&merged, extra_headers) {
+                            self.cache.store(&storable, extra_headers);
+                        }
+                    }
+                    return Ok(merged);
+                }
+            }
             let limit = self.options.max_body_bytes;
             let body = match response.body_mut().with_config().limit(limit).read_to_vec() {
                 Ok(bytes) => bytes,
@@ -590,6 +662,7 @@ impl Loader {
                 headers,
                 body,
                 from_cache: false,
+                from_revalidation: false,
             };
             // C3: store only the final response (never mid-chain hops),
             // keyed by final URL, only when the leg's rules allow.
@@ -597,6 +670,12 @@ impl Loader {
                 if let Some(storable) = cacheable_copy(&result, extra_headers) {
                     self.cache.store(&storable, extra_headers);
                 }
+            }
+            // A revalidation that returned non-`304` replaced the stale
+            // entry on store, or left it invalid if not storable.
+            if stale_hit.is_some() {
+                let _ = stale_hit.take();
+                self.cache.remove_url(&strip_fragment(&current));
             }
             return Ok(result);
         }
@@ -635,9 +714,10 @@ struct CacheEntry {
 /// Keyed by URL (fragment stripped) with `Vary` secondary keys:
 /// several entries per URL may coexist when their captured request
 /// headers differ. Freshness is an absolute instant computed at
-/// store time (the private `fresh_until_for` helper); stale entries are dropped on
-/// lookup and refetched — this leg never revalidates (`ETag` /
-/// conditional requests are a later leg). Eviction is LRU by a
+/// store time. Stale entries with a validator are kept for one
+/// conditional revalidation ([`HttpCache::peek_stale`]); stale
+/// entries without one are dropped on lookup and refetched.
+/// Eviction is LRU by a
 /// monotonic use tick, enforcing both the entry-count and total
 /// body-byte caps; a response larger than the byte cap is never
 /// stored. `Set-Cookie` headers are stripped from stored copies so
@@ -702,26 +782,75 @@ impl HttpCache {
     }
 
     /// Fresh entry for `url` whose captured secondary headers match
-    /// this request, marked `from_cache`. Stale entries for the URL
-    /// are dropped. Returns `None` on miss / any bypass rule.
+    /// this request, marked `from_cache` (`from_revalidation`
+    /// stays `false`). The matching stale entry is kept (only
+    /// when it carries a validator) so the caller can revalidate
+    /// it right after; all other stale entries for the URL are
+    /// dropped. Returns `None` on miss / any bypass rule.
     fn get(&mut self, url: &str, request_headers: &[(String, String)]) -> Option<Response> {
         if !self.enabled() || cache_request_no_store(request_headers) {
             return None;
         }
         let now = SystemTime::now();
-        self.entries
-            .retain(|e| e.response.final_url != url || e.fresh_until > now);
+        let keep = self
+            .entries
+            .iter()
+            .filter(|e| e.response.final_url == url)
+            .position(|e| {
+                e.fresh_until <= now
+                    && vary_matches(e, request_headers)
+                    && has_validator(&e.response)
+            });
+        let mut seen = 0usize;
+        self.entries.retain(|e| {
+            if e.response.final_url != url {
+                return true;
+            }
+            let idx = seen;
+            seen += 1;
+            e.fresh_until > now || Some(idx) == keep
+        });
         self.recompute_bytes();
         let tick = self.next_tick();
         let idx = self
             .entries
             .iter()
             .position(|e| e.response.final_url == url && vary_matches(e, request_headers))?;
+        if self.entries[idx].fresh_until <= now {
+            return None; // kept only for revalidation — never served fresh
+        }
         let entry = &mut self.entries[idx];
         entry.last_used = tick;
         let mut hit = entry.response.clone();
         hit.from_cache = true;
+        hit.from_revalidation = false;
         Some(hit)
+    }
+
+    /// Stale entry for `url` (matching `Vary` keys) carrying a
+    /// validator, cloned for a conditional revalidation. Not
+    /// removed here — the caller consumes it via `remove_url` +
+    /// `store` once the outcome is known. Fresh entries: `None`.
+    fn peek_stale(&self, url: &str, request_headers: &[(String, String)]) -> Option<Response> {
+        if !self.enabled() || cache_request_no_store(request_headers) {
+            return None;
+        }
+        let now = SystemTime::now();
+        self.entries
+            .iter()
+            .find(|e| {
+                e.response.final_url == url
+                    && e.fresh_until <= now
+                    && vary_matches(e, request_headers)
+                    && has_validator(&e.response)
+            })
+            .map(|e| e.response.clone())
+    }
+
+    /// Drop every entry for `url` (all `Vary` variants).
+    fn remove_url(&mut self, url: &str) {
+        self.entries.retain(|e| e.response.final_url != url);
+        self.recompute_bytes();
     }
 
     /// Store `response` (already vetted by [`cacheable_copy`]) unless
@@ -785,6 +914,42 @@ impl HttpCache {
                 .total_bytes
                 .saturating_sub(removed.response.body.len() as u64);
         }
+    }
+}
+
+/// Whether a stored response carries a revalidation validator
+/// (`ETag` or `Last-Modified`, RFC 9111 §4.3). Non-empty only.
+fn has_validator(response: &Response) -> bool {
+    response
+        .header("etag")
+        .is_some_and(|v| !v.trim().is_empty())
+        || response
+            .header("last-modified")
+            .is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Whether the caller already sent a conditional header (those win —
+/// no stored validator is added over them).
+fn caller_sent_conditional(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(n, _)| {
+        n.eq_ignore_ascii_case("if-none-match") || n.eq_ignore_ascii_case("if-modified-since")
+    })
+}
+
+/// Merge `304` headers into stored headers in place: `304` values
+/// replace same-named stored headers; stored headers absent from the
+/// `304` are kept (RFC 9111 §4.3.4). `Set-Cookie` is never carried
+/// over from a `304` (cookies were already stored from that hop).
+fn merge_not_modified_headers(
+    stored: &mut Vec<(String, String)>,
+    not_modified: &[(String, String)],
+) {
+    for (name, value) in not_modified {
+        if name.eq_ignore_ascii_case("set-cookie") {
+            continue;
+        }
+        stored.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        stored.push((name.clone(), value.clone()));
     }
 }
 
@@ -1618,5 +1783,60 @@ mod tests {
         // schemes skip extra slashes → host `no-host`); a scheme-only
         // URL like `http:` has no host and must be rejected pre-I/O.
         assert!(matches!(loader.get("http:"), Err(Error::InvalidUrl(_))));
+    }
+
+    fn stored_response(etag: Option<&str>) -> Response {
+        let mut headers = vec![("cache-control".into(), "max-age=0".into())];
+        if let Some(e) = etag {
+            headers.push(("etag".into(), e.into()));
+        }
+        Response {
+            status: 200,
+            final_url: "http://example.test/p".into(),
+            content_type: None,
+            headers,
+            body: b"b".to_vec(),
+            from_cache: false,
+            from_revalidation: false,
+        }
+    }
+
+    #[test]
+    fn cache_revalidate_defaults_on() {
+        assert!(ClientOptions::default().cache_revalidate);
+    }
+
+    #[test]
+    fn validator_and_caller_conditional_checks() {
+        assert!(has_validator(&stored_response(Some("\"v1\""))));
+        assert!(!has_validator(&stored_response(None)));
+        assert!(caller_sent_conditional(&[(
+            "If-None-Match".into(),
+            "*".into()
+        )]));
+        assert!(!caller_sent_conditional(&[(
+            "Accept".into(),
+            "text/html".into()
+        )]));
+    }
+
+    #[test]
+    fn merge_not_modified_replaces_and_keeps_stored() {
+        let mut stored = vec![
+            ("etag".into(), "\"v1\"".into()),
+            ("cache-control".into(), "max-age=0".into()),
+            ("x-keep".into(), "1".into()),
+        ];
+        merge_not_modified_headers(
+            &mut stored,
+            &[
+                ("cache-control".into(), "max-age=60".into()),
+                ("set-cookie".into(), "sid=x".into()),
+            ],
+        );
+        let get = |n: &str| stored.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
+        assert_eq!(get("cache-control"), Some("max-age=60"));
+        assert_eq!(get("x-keep"), Some("1"));
+        assert_eq!(get("set-cookie"), None);
     }
 }
