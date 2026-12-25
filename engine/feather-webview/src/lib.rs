@@ -437,7 +437,8 @@ pub fn suggested_download_name(url: &str, disposition: Option<&str>) -> String {
 }
 
 /// Conservative percent-decoding for download names (C5): decodes
-/// `%XX` only when the byte is printable ASCII and not `/` or `\`
+/// `%XX` only when the byte is printable ASCII (space included —
+/// `%20` is the common space encoding) and not `/` or `\`
 /// (an encoded separator must never reintroduce a path component).
 fn percent_decode_ascii(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -449,7 +450,11 @@ fn percent_decode_ascii(s: &str) -> String {
             && u8::from_str_radix(&s[i + 1..i + 3], 16).is_ok();
         if hex_ok {
             let byte = u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap_or(b'%');
-            if byte.is_ascii_graphic() && byte != b'/' && byte != b'\\' && byte != b'%' {
+            if (byte.is_ascii_graphic() || byte == b' ')
+                && byte != b'/'
+                && byte != b'\\'
+                && byte != b'%'
+            {
                 out.push(byte as char);
             } else {
                 out.push('%');
