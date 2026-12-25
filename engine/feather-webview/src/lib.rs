@@ -3969,6 +3969,7 @@ fn collect_images(
     https_only: bool,
     protocol_handlers: &HashMap<String, ProtocolHandler>,
 ) -> HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> {
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         doc: &feather_dom::Document,
         id: feather_dom::NodeId,
