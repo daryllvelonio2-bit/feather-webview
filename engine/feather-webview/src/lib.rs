@@ -628,6 +628,11 @@ pub fn build_a11y_tree(
                 if tag == "script" || tag == "style" || tag == "noscript" {
                     return None;
                 }
+                // `<head>` subtree (incl. `<title>`) is not exposed in the
+                // a11y tree; its title becomes the document node's name.
+                if tag == "head" || tag == "title" {
+                    return None;
+                }
                 if let Some(st) = styles.get(&id) {
                     if st.display == feather_css::Display::None {
                         return None;
@@ -695,12 +700,37 @@ pub fn build_a11y_tree(
                     live: false,
                 })
             }
+            feather_dom::NodeData::Document => {
+                // Root: document node named by `<title>` (empty when absent),
+                // children are the exposed body subtree(s).
+                let mut children = Vec::new();
+                for &ch in doc.children_of(id) {
+                    if let Some(c) = build(doc, styles, ch) {
+                        children.push(c)
+                    }
+                }
+                let name = doc
+                    .title()
+                    .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default();
+                Some(A11yNode {
+                    role: "document".into(),
+                    name,
+                    node_id: Some(id),
+                    children,
+                    level: None,
+                    live: false,
+                })
+            }
             _ => None,
         }
     }
     build(doc, styles, doc.document_node()).unwrap_or(A11yNode {
         role: "document".into(),
-        name: String::new(),
+        name: doc
+            .title()
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default(),
         node_id: Some(doc.document_node()),
         children: Vec::new(),
         level: None,
@@ -2157,10 +2187,14 @@ mod tests {
         assert!(!reader.plain_text().contains("Menu junk"));
         assert!(!reader.plain_text().contains("evil"));
         assert!(webview.reader_html().contains("Story"));
-        // A11y tree: heading + paragraph present.
+        // A11y tree: document root named by <title>, heading + paragraph present.
         let tree = webview.accessibility_tree();
+        assert_eq!(tree.role, "document");
+        assert_eq!(tree.name, "Story");
+        assert!(!tree.children.is_empty(), "{tree:?}");
         let dump = format!("{tree:?}");
         assert!(dump.contains("heading"), "{dump}");
+        assert!(dump.contains("level: Some(1)"), "{dump}");
         assert!(webview.focusable_nodes().is_empty());
         // CDP disabled by default (host opt-in only).
         assert!(webview
