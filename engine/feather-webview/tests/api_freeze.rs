@@ -245,6 +245,16 @@ fn freeze_method_signatures_and_stub_semantics() {
         Some("1")
     );
     assert!(webview.session_storage("about:blank").is_none());
+    // E5 freeze lock: no handlers by default; register/unregister
+    // round-trips; built-ins can never be shadowed. (Detailed
+    // coverage in protocol_handlers.rs.)
+    assert!(webview.protocol_schemes().is_empty());
+    webview
+        .register_protocol_handler("app", |_| Some(b"<p>app</p>".to_vec()))
+        .expect("e5 register");
+    assert_eq!(webview.protocol_schemes(), vec!["app".to_string()]);
+    assert!(webview.unregister_protocol_handler("app"));
+    assert!(webview.protocol_schemes().is_empty());
     webview.set_paused(true);
     assert!(webview.is_paused());
     webview.set_paused(false);
