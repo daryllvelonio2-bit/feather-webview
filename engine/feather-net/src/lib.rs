@@ -1531,14 +1531,20 @@ fn parse_http_date(input: &str) -> Option<SystemTime> {
     } else if body
         .split_whitespace()
         .next()
-        .is_some_and(|first| month_number(first).is_some())
+        .is_some_and(|first| first.parse::<u32>().is_err())
+        && body
+            .split_whitespace()
+            .nth(1)
+            .is_some_and(|m| month_number(m).is_some())
     {
-        // asctime: Sun Nov  6 08:49:37 1994 (no comma in `body`,
-        // weekday token still present, month is the second token).
-        // Detection keeps the original exact-month-name test on the
-        // first token (speedup lane 10: borrowed iterator reads
-        // instead of the `Vec<&str>` collect); do NOT widen it —
-        // IMF-fixdate's second token is also a month name.
+        // asctime: Sun Nov  6 08:49:37 1994. After the optional
+        // leading "Weekday, " is stripped, asctime is the only format
+        // whose first token is a non-numeric weekday and whose second
+        // token is the month name. IMF-fixdate's first token is the
+        // numeric day ("06 Nov 1994 ..."), so a bare second-token
+        // month test (or `first`-is-month test, which asctime's
+        // weekday "Sun" never satisfies) misroutes one of the two
+        // formats. Borrowed iterator reads only (speedup lane 10).
         let mut it = body.split_whitespace();
         let _weekday = it.next()?;
         let m = month_number(it.next()?)?;
@@ -2053,6 +2059,17 @@ mod tests {
             ("date".into(), "Wed, 21 Oct 2015 07:28:00 GMT".into()),
         ];
         // max-age path (borrowed tokens) still yields a future instant.
+        // No in-the-past `Date` header here: `fresh_until_for` subtracts
+        // the age since `Date` from `max-age=3600`, so a 2015 `Date`
+        // against a 2026 `now` saturates to zero and correctly returns
+        // `now`. Pin that stale-age behaviour explicitly, then use a
+        // Date-free response (age defaults to 0) for the future check.
+        resp.headers = vec![
+            ("cache-control".into(), "max-age=3600".into()),
+            ("date".into(), "Wed, 21 Oct 2015 07:28:00 GMT".into()),
+        ];
+        assert_eq!(fresh_until_for(&resp, now), now);
+        resp.headers = vec![("cache-control".into(), "max-age=3600".into())];
         assert!(fresh_until_for(&resp, now) > now);
         // no-cache / private responses still refused by cacheable_copy.
         resp.headers = vec![("cache-control".into(), "no-cache".into())];
