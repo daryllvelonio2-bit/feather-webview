@@ -2268,6 +2268,48 @@ impl WebView {
         self.reader_text().to_html()
     }
 
+    /// Print the current page to PDF bytes (A12, P3, API-SPEC §4
+    /// `--print-pdf`): deterministic single-page PDF 1.4 from the same
+    /// layout+paint pass as [`WebView::render_offscreen`], white page
+    /// background, page size = builder size in points. Title metadata
+    /// comes from `<title>` (fallback `Feather`). Rejects closed
+    /// webviews; never panics.
+    ///
+    /// # Errors
+    /// Returns [`Error::Closed`] after close.
+    pub fn print_to_pdf(&self) -> Result<Vec<u8>, Error> {
+        self.ensure_open()?;
+        let (width, height) = self.size;
+        if width == 0 || height == 0 || self.document.node_count() <= 1 {
+            let empty = feather_paint::PaintList::default();
+            return feather_paint::render_paint_list_pdf(
+                &empty,
+                width.max(1),
+                height.max(1),
+                self.title(),
+            )
+            .map_err(|e| Error::Parse(e.to_string()));
+        }
+        let layout_w = self.css_viewport_width() as f32;
+        let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
+        let paint = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
+        let paint = feather_paint::scaled(paint, self.zoom);
+        let paint = feather_paint::translated(paint, 0.0, -self.scroll_y * self.zoom);
+        feather_paint::render_paint_list_pdf(&paint, width, height, self.title())
+            .map_err(|e| Error::Parse(e.to_string()))
+    }
+
+    /// Print to PDF and write `path` (A12 shell leg helper; creates or
+    /// truncates the file). Parent directories are not created.
+    ///
+    /// # Errors
+    /// Returns [`Error::Closed`], [`Error::Io`] on write failure.
+    pub fn print_to_pdf_file(&self, path: &std::path::Path) -> Result<(), Error> {
+        let bytes = self.print_to_pdf()?;
+        std::fs::write(path, bytes)?;
+        Ok(())
+    }
+
     /// Platform-neutral accessibility tree (G2, ACCESSIBILITY §3).
     /// Host maps this to AT-SPI/NSAccessibility/UIA/Android — see
     /// `docs/03-nonfunctional/ACCESSIBILITY.md` seam notes.
