@@ -98,6 +98,18 @@ fn font_for(bold: bool) -> Option<&'static fontdue::Font> {
     }
 }
 
+/// Measure one char's advance width (same values as `measure_text`).
+fn measure_char(ch: char, font_size_px: f32, bold: bool) -> f32 {
+    if !font_size_px.is_finite() || font_size_px <= 0.0 {
+        return 0.0;
+    }
+    if let Some(font) = font_for(bold) {
+        font.metrics(ch, font_size_px).advance_width
+    } else {
+        char_advance_em(ch) * font_size_px
+    }
+}
+
 /// Measure a string's advance width in CSS pixels at `font_size_px`.
 pub fn measure_text(text: &str, font_size_px: f32, bold: bool) -> f32 {
     if !font_size_px.is_finite() || font_size_px <= 0.0 || text.is_empty() {
@@ -319,7 +331,7 @@ pub fn wrap_text(text: &str, font_size_px: f32, bold: bool, max_width: f32) -> V
                 let mut take = 0usize;
                 let mut acc = 0.0f32;
                 for (idx, ch) in rest.char_indices() {
-                    let cw = measure_text(&ch.to_string(), font_size_px, bold);
+                    let cw = measure_char(ch, font_size_px, bold);
                     if acc + cw > max_width && idx > 0 {
                         break;
                     }
@@ -363,7 +375,7 @@ pub fn wrap_text(text: &str, font_size_px: f32, bold: bool, max_width: f32) -> V
                     let mut take = 0usize;
                     let mut acc = 0.0f32;
                     for (idx, ch) in rest.char_indices() {
-                        let cw = measure_text(&ch.to_string(), font_size_px, bold);
+                        let cw = measure_char(ch, font_size_px, bold);
                         if acc + cw > max_width && idx > 0 {
                             break;
                         }

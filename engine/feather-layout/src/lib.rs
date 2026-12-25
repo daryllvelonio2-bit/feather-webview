@@ -351,18 +351,19 @@ fn intrinsic_content_width(
             }
             NodeData::Element(_) => {
                 flush_text(&mut text_run, &mut max_w);
-                let cstyle = styles.get(&child).cloned().unwrap_or_default();
+                let default_style = ComputedStyle::default();
+                let cstyle = styles.get(&child).unwrap_or(&default_style);
                 if cstyle.display == Display::None {
                     continue;
                 }
-                let cw = if let Some(w) = explicit_content_width(&cstyle, 1e6, 800.0, 800.0) {
+                let cw = if let Some(w) = explicit_content_width(cstyle, 1e6, 800.0, 800.0) {
                     w
                 } else {
-                    intrinsic_content_width(doc, styles, child, &cstyle)
+                    intrinsic_content_width(doc, styles, child, cstyle)
                 };
-                let pad = paddings(&cstyle, 1e6, 800.0, 800.0);
-                let border = border_widths(&cstyle, 1e6, 800.0, 800.0);
-                let mar = margins(&cstyle, 1e6, 800.0, 800.0);
+                let pad = paddings(cstyle, 1e6, 800.0, 800.0);
+                let border = border_widths(cstyle, 1e6, 800.0, 800.0);
+                let mar = margins(cstyle, 1e6, 800.0, 800.0);
                 max_w = max_w.max(cw + pad.3 + pad.1 + border.3 + border.1 + mar.3 + mar.1);
             }
             _ => {}
@@ -385,8 +386,9 @@ pub fn layout(
     } else {
         800.0
     };
-    let root_style = styles.get(&html).cloned().unwrap_or_default();
-    let mut root = layout_block(doc, styles, html, &root_style, 0.0, 0.0, vw, vw, vw);
+    let default_style = ComputedStyle::default();
+    let root_style = styles.get(&html).unwrap_or(&default_style);
+    let mut root = layout_block(doc, styles, html, root_style, 0.0, 0.0, vw, vw, vw);
     apply_relative_offsets(&mut root, styles, doc, vw, vw);
     apply_transforms(&mut root, styles, 16.0);
     Layout {
@@ -721,8 +723,8 @@ fn layout_block_children(
         if !*first {
             *cursor_y += (*prev_bottom).max(0.0);
         }
-        let trimmed = text.trim().to_string();
-        let mut remaining = trimmed.as_str();
+        let trimmed = text.trim();
+        let mut remaining = trimmed;
         let mut ly = *cursor_y;
         let mut wrote_line = false;
         let mut guard = 0usize;
@@ -845,12 +847,13 @@ fn layout_block_children(
                 inline_text.push_str(text);
             }
             NodeData::Element(_) => {
-                let child_style = styles.get(&child_id).cloned().unwrap_or_default();
-                if child_style.display == Display::None {
+                let default_style = ComputedStyle::default();
+                let child_ref = styles.get(&child_id).unwrap_or(&default_style);
+                if child_ref.display == Display::None {
                     continue;
                 }
-                let cm = margins(&child_style, content_w, viewport_h, viewport_w);
-                if child_style.float != Float::None {
+                let cm = margins(child_ref, content_w, viewport_h, viewport_w);
+                if child_ref.float != Float::None {
                     flush_inline(
                         children,
                         &mut cursor_y,
@@ -862,10 +865,9 @@ fn layout_block_children(
                         content_x,
                         content_w,
                     );
-                    let mut float_style = child_style.clone();
-                    if matches!(child_style.width, Length::Auto | Length::NoneKw) {
-                        let intrinsic =
-                            intrinsic_content_width(doc, styles, child_id, &child_style);
+                    let mut float_style = child_ref.clone();
+                    if matches!(child_ref.width, Length::Auto | Length::NoneKw) {
+                        let intrinsic = intrinsic_content_width(doc, styles, child_id, child_ref);
                         float_style.box_sizing = BoxSizing::ContentBox;
                         float_style.width = Length::Px(intrinsic.max(0.0));
                     }
@@ -899,7 +901,7 @@ fn layout_block_children(
                             }
                         }
                         if right - left >= outer_w - 0.001 || floats.is_empty() {
-                            place_x = if child_style.float == Float::Left {
+                            place_x = if child_ref.float == Float::Left {
                                 left
                             } else {
                                 right - outer_w
@@ -909,7 +911,7 @@ fn layout_block_children(
                         let Some(next) =
                             advance_past_overlapping_floats(&floats, top, outer_h, outer_h)
                         else {
-                            place_x = if child_style.float == Float::Left {
+                            place_x = if child_ref.float == Float::Left {
                                 left
                             } else {
                                 right - outer_w
@@ -917,7 +919,7 @@ fn layout_block_children(
                             break;
                         };
                         if next <= top + 0.001 {
-                            place_x = if child_style.float == Float::Left {
+                            place_x = if child_ref.float == Float::Left {
                                 left
                             } else {
                                 right - outer_w
@@ -938,7 +940,7 @@ fn layout_block_children(
                         viewport_w,
                     );
                     floats.push(FloatRect {
-                        side: child_style.float,
+                        side: child_ref.float,
                         x: place_x,
                         y: top,
                         width: outer_w,
@@ -948,7 +950,7 @@ fn layout_block_children(
                     continue;
                 }
                 let is_block = matches!(
-                    child_style.display,
+                    child_ref.display,
                     Display::Block | Display::Flex | Display::InlineFlex | Display::InlineBlock
                 );
                 if is_block {
@@ -964,7 +966,7 @@ fn layout_block_children(
                         content_w,
                     );
                     if matches!(
-                        child_style.clear,
+                        child_ref.clear,
                         feather_css::Clear::Left | feather_css::Clear::Both
                     ) {
                         for f in &floats {
@@ -974,7 +976,7 @@ fn layout_block_children(
                         }
                     }
                     if matches!(
-                        child_style.clear,
+                        child_ref.clear,
                         feather_css::Clear::Right | feather_css::Clear::Both
                     ) {
                         for f in &floats {
@@ -993,7 +995,7 @@ fn layout_block_children(
                         doc,
                         styles,
                         child_id,
-                        &child_style,
+                        child_ref,
                         content_x,
                         box_y - cm.0,
                         content_w,
@@ -1160,36 +1162,31 @@ fn layout_flex(
         if !matches!(child.data, NodeData::Element(_)) {
             continue;
         }
-        let child_style = styles.get(&child_id).cloned().unwrap_or_default();
-        if child_style.display == Display::None {
+        let default_style = ComputedStyle::default();
+        let child_ref = styles.get(&child_id).unwrap_or(&default_style);
+        if child_ref.display == Display::None {
             continue;
         }
-        let cm = margins(&child_style, content_w, viewport_h, viewport_w);
-        let cp = paddings(&child_style, content_w, viewport_h, viewport_w);
-        let cb = border_widths(&child_style, content_w, viewport_h, viewport_w);
-        let auto_width = matches!(child_style.width, Length::Auto | Length::NoneKw);
-        let align = effective_align(parent_style, &child_style);
-        let cross_content_w = if let Some(w) =
-            explicit_content_width(&child_style, content_w, viewport_h, viewport_w)
-        {
-            w
-        } else if !vertical && align == AlignItems::Stretch {
-            // Row cross axis (height) is resolved after line sizing.
-            intrinsic_content_width(doc, styles, child_id, &child_style)
-        } else if align == AlignItems::Stretch {
-            (content_w - cm.3 - cm.1 - cp.3 - cp.1 - cb.3 - cb.1).max(0.0)
-        } else {
-            intrinsic_content_width(doc, styles, child_id, &child_style)
-        };
-        let explicit_h = explicit_content_height(&child_style, content_w, viewport_h, viewport_w);
+        let cm = margins(child_ref, content_w, viewport_h, viewport_w);
+        let cp = paddings(child_ref, content_w, viewport_h, viewport_w);
+        let cb = border_widths(child_ref, content_w, viewport_h, viewport_w);
+        let auto_width = matches!(child_ref.width, Length::Auto | Length::NoneKw);
+        let align = effective_align(parent_style, child_ref);
+        let cross_content_w =
+            if let Some(w) = explicit_content_width(child_ref, content_w, viewport_h, viewport_w) {
+                w
+            } else if !vertical && align == AlignItems::Stretch {
+                // Row cross axis (height) is resolved after line sizing.
+                intrinsic_content_width(doc, styles, child_id, child_ref)
+            } else if align == AlignItems::Stretch {
+                (content_w - cm.3 - cm.1 - cp.3 - cp.1 - cb.3 - cb.1).max(0.0)
+            } else {
+                intrinsic_content_width(doc, styles, child_id, child_ref)
+            };
+        let explicit_h = explicit_content_height(child_ref, content_w, viewport_h, viewport_w);
         let content_main = if vertical {
             if let Some(b) = resolved_flex_basis(
-                &child_style,
-                content_w,
-                definite_h,
-                viewport_h,
-                viewport_w,
-                true,
+                child_ref, content_w, definite_h, viewport_h, viewport_w, true,
             ) {
                 b
             } else if let Some(h) = explicit_h {
@@ -1197,14 +1194,14 @@ fn layout_flex(
             } else {
                 let probe_item = FlexItem {
                     id: child_id,
-                    style: child_style.clone(),
+                    style: child_ref.clone(),
                     margin: cm,
                     pad: cp,
                     border: cb,
                     content_main: 0.0,
                     outer_extra_main: 0.0,
-                    grow: child_style.flex_grow,
-                    shrink: child_style.flex_shrink,
+                    grow: child_ref.flex_grow,
+                    shrink: child_ref.flex_shrink,
                     explicit_h: None,
                     cross_content_w,
                     auto_width,
@@ -1224,16 +1221,11 @@ fn layout_flex(
                 (probe.rect.height - cp.0 - cp.2 - cb.0 - cb.2).max(0.0)
             }
         } else if let Some(b) = resolved_flex_basis(
-            &child_style,
-            content_w,
-            definite_h,
-            viewport_h,
-            viewport_w,
-            false,
+            child_ref, content_w, definite_h, viewport_h, viewport_w, false,
         ) {
             b
         } else {
-            intrinsic_content_width(doc, styles, child_id, &child_style).max(0.0)
+            intrinsic_content_width(doc, styles, child_id, child_ref).max(0.0)
         };
         let outer_extra_main = if vertical {
             cm.0 + cm.2 + cp.0 + cp.2 + cb.0 + cb.2
@@ -1242,14 +1234,14 @@ fn layout_flex(
         };
         items.push(FlexItem {
             id: child_id,
-            style: child_style.clone(),
+            style: child_ref.clone(),
             margin: cm,
             pad: cp,
             border: cb,
             content_main,
             outer_extra_main,
-            grow: child_style.flex_grow,
-            shrink: child_style.flex_shrink,
+            grow: child_ref.flex_grow,
+            shrink: child_ref.flex_shrink,
             explicit_h,
             cross_content_w,
             auto_width,
@@ -1602,6 +1594,29 @@ mod tests {
         assert_eq!(row.kind, BoxKind::Flex);
         assert!(row.children.len() >= 2);
         assert!(row.children[0].rect.x < row.children[1].rect.x);
+    }
+
+    #[test]
+    fn borrowed_style_lookup_preserves_geometry() {
+        // Style-less elements (no matching rules) must lay out exactly as
+        // with a defaulted cloned style; styled floats/flex items too.
+        let (doc, lay) = build(
+            "<div class=plain>one</div><div class=wide>two</div><span>three</span>",
+            ".wide { width: 120px; }",
+        );
+        let plain = find(&lay.root, "div", &doc).expect("plain");
+        assert!(plain.rect.height > 0.0);
+        assert!(plain.rect.x >= 0.0);
+        let span = find(&lay.root, "span", &doc).expect("span");
+        assert!(span.rect.width > 0.0);
+
+        let (doc2, lay2) = build(
+            "<div class=fl>flt</div><p>after float text here</p>",
+            ".fl { float: left; width: 60px; }",
+        );
+        let fl = find(&lay2.root, "div", &doc2).expect("float");
+        assert_eq!(fl.rect.width, 60.0);
+        assert!(fl.rect.x < 800.0);
     }
 
     #[test]
