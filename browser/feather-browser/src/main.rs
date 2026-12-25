@@ -33,6 +33,7 @@ Options:
   --min-font-size=N        minimum font size in px, 0=off (G3)
   --permissions=LIST       comma list of permissions to grant to the origin, e.g. geolocation,camera (F5, deny-by-default)
   --https-only             HTTPS-only mode: upgrade http loads, block http subresources (F4)
+  --no-cache                 clear the HTTP cache before loading (C3)
   --no-js                  run with JavaScript disabled (static viewer)
   --reduced-motion         honor prefers-reduced-motion (X5)
   --locale=TAG             UI locale tag, e.g. de (G5)
@@ -65,6 +66,7 @@ struct Options {
     min_font_size: Option<f32>,
     permissions: Vec<feather_webview::Permission>,
     https_only: bool,
+    no_cache: bool,
     no_js: bool,
     reduced_motion: bool,
     locale: Option<String>,
@@ -115,6 +117,8 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             }
         } else if arg == "--https-only" {
             opts.https_only = true;
+        } else if arg == "--no-cache" {
+            opts.no_cache = true;
         } else if arg == "--no-js" {
             opts.no_js = true;
         } else if arg == "--reduced-motion" {
@@ -225,6 +229,11 @@ fn main() -> ExitCode {
         webview.set_zoom(scale);
     }
 
+    // C3 cache leg (shell): --no-cache clears the engine HTTP cache
+    // before loading (manual reload semantics).
+    if opts.no_cache {
+        webview.clear_cache();
+    }
     // G3 text-scaling leg (shell): CLI --text-scale/--min-font-size
     // map to the engine text scale (100-200%) and min-font floor.
     // Applied before load so the first render is already scaled;
@@ -482,6 +491,14 @@ mod tests {
         assert!(opts.focus_order);
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(!plain.focus_order);
+    }
+
+    #[test]
+    fn parses_c3_no_cache_flag() {
+        let opts = parse_args(&["--no-cache".into(), "https://example.org".into()]).expect("parse");
+        assert!(opts.no_cache);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.no_cache);
     }
 
     #[test]
