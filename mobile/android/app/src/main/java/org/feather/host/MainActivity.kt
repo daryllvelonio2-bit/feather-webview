@@ -1,6 +1,5 @@
 package org.feather.host
 
-import android.activity.OnBackPressedCallback
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
@@ -20,6 +19,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
 
 /**
  * P3 Android consumer shell (M2/D-rows, ADR-006) on the plain
@@ -156,16 +156,17 @@ class MainActivity : Activity() {
         )
         setContentView(root)
 
-        // System Back (D1/FR-C4): OnBackPressedCallback is the modern
-        // dispatch; dispatchKeyEvent + onBackPressed below cover the
+        // System Back (D1/FR-C4): the framework predictive-back
+        // dispatcher (API 33+) is the modern path for this plain
+        // Activity host — AndroidX `OnBackPressedCallback`/
+        // `onBackPressedDispatcher` do not exist without AndroidX.
+        // dispatchKeyEvent + onBackPressed below cover the
         // legacy/EMUI paths where the callback may not fire.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            onBackPressedDispatcher.addCallback(
-                this,
-                object : OnBackPressedCallback(true) {
-                    override fun handleOnBackPressed() {
-                        if (!handleSystemBack()) finish()
-                    }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                OnBackInvokedCallback {
+                    if (!handleSystemBack()) finish()
                 },
             )
         }
