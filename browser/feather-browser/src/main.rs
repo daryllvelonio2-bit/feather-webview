@@ -39,7 +39,7 @@ Options:
   --color-scheme=SCHEME    light (default) or dark (A13)
   --user-agent=UA          override the user agent
   --proxy=URI              http CONNECT proxy, e.g. http://127.0.0.1:8080 (C6)
-  --profile=DIR            profile/data directory
+  --profile=DIR            profile/data directory (enables persisted localStorage, B7)
   --version                print version and exit
   --help                   print this help and exit
 
@@ -200,6 +200,9 @@ fn main() -> ExitCode {
     let builder = feather_webview::WebViewBuilder {
         javascript_enabled: !opts.no_js,
         user_agent: opts.user_agent.clone(),
+        // B7 shell leg: --profile wires the engine data_dir so
+        // localStorage persists per origin (public API only, E3).
+        data_dir: opts.profile.as_ref().map(std::path::PathBuf::from),
         size: (opts.width.unwrap_or(1280), opts.height.unwrap_or(800)),
         reduced_motion: opts.reduced_motion,
         devtools_enabled: opts.cdp,
@@ -479,6 +482,20 @@ mod tests {
         assert!(opts.focus_order);
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(!plain.focus_order);
+    }
+
+    #[test]
+    fn parses_b7_profile_flag() {
+        // B7 shell leg: --profile=<dir> maps to the engine data_dir
+        // (persisted localStorage); absent → in-memory storage.
+        let opts = parse_args(&[
+            "--profile=/tmp/feather-profile".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert_eq!(opts.profile.as_deref(), Some("/tmp/feather-profile"));
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(plain.profile.is_none());
     }
 
     #[test]

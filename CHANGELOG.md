@@ -16,6 +16,22 @@ RELEASE.md.
   switches preserve the scale. Shell `--text-scale=` /
   `--min-font-size=`. G3 → IN_PROGRESS (E-026) — no PASS claimed;
   high-contrast leg, shell E2E and manual QA remain follow-ups.
+- **B7 Web Storage engine + shell leg (feat/p3-nextleg9-b7-webapis):**
+  `window.localStorage`/`window.sessionStorage` WHATWG Storage views
+  over origin-partitioned areas in `feather-js` (`DomBridge`):
+  `getItem`/`setItem`/`removeItem`/`clear`/`key`/`length` with WebIDL
+  DOMString coercion; quotas 5M chars/area + 25M total local throw
+  `QuotaExceededError` (RangeError kind, spec message) leaving prior
+  values intact. `feather-webview` seeds the bridge per load under
+  the page origin and persists local areas to
+  `<data_dir>/storage/local.json` (`schema: 1`, atomic tmp+rename;
+  corrupt → `.bak` + fresh) on load/eval/close; session areas stay
+  in-memory. Host views `WebView::local_storage(origin)`/
+  `session_storage(origin)`. Shell `--profile=DIR` now wires the
+  engine `data_dir` (was parse-only). B7 stays IN_PROGRESS in
+  records (E-027) — no PASS claimed; `storage` events, eviction UX,
+  and file-backed sessions remain follow-ups. CI-only verification
+  (no local builds per AGENTS.md §2.2; `cargo fmt` only).
 - **F5 Permissions engine + shell leg (feat/p3-nextleg4-f5-permissions):**
   `PermissionPolicy`/`PermissionDecision` (Prompt/Granted/Denied,
   deny-by-default with prompt, SECURITY §6) keyed by

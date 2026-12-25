@@ -19,8 +19,68 @@ use boa_engine::{
     JsNativeError, JsResult, JsValue, NativeFunction,
 };
 use feather_dom::{Document, NodeData, NodeId};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+/// Web Storage area (B7, WHATWG): a string→string map at one origin.
+pub type StorageArea = BTreeMap<String, String>;
+
+/// Per-origin Web Storage (B7): local areas persist per origin;
+/// session areas live in memory for the webview's life. Quotas are
+/// enforced in chars (UTF-16 code units are approximated by Rust
+/// `char` counts — a documented simplification for this leg; see
+/// the PR body). `localStorage`/`sessionStorage` objects handed to
+/// scripts are thin views over this store.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WebStorage {
+    /// Persistent (in-memory mirror of `<data_dir>/storage/`) areas
+    /// keyed by origin (`scheme://host[:port]`, or the verbatim
+    /// string for non-hierarchical URLs such as `about:blank`).
+    pub local: BTreeMap<String, StorageArea>,
+    /// Session areas keyed by origin; never written to disk.
+    pub session: BTreeMap<String, StorageArea>,
+}
+
+impl WebStorage {
+    /// Total UTF-16-ish usage (key + value chars) of one area.
+    pub fn usage(area: &StorageArea) -> usize {
+        area.iter()
+            .map(|(k, v)| k.chars().count() + v.chars().count())
+            .sum()
+    }
+
+    /// The local or session origin map selected by `local`.
+    fn local_or_session(&self, local: bool) -> &std::collections::BTreeMap<String, StorageArea> {
+        if local {
+            &self.local
+        } else {
+            &self.session
+        }
+    }
+}
+
+/// Max chars per area (B7 quota leg). Exceeding it throws a
+/// QuotaExceededError-style RangeError (Boa has no DOMException
+/// kind; the message carries the spec name).
+pub const MAX_STORAGE_CHARS: usize = 5_000_000;
+
+/// Max total chars across all local areas (bounds disk writes).
+pub const MAX_LOCAL_TOTAL_CHARS: usize = 25_000_000;
+
+/// Origin for storage keying: `scheme://host[:port]` (userinfo
+/// stripped), or the verbatim URL for non-hierarchical schemes.
+/// Mirrors `permission_origin` in `feather-webview` (SOP: storage
+/// is partitioned by origin, SECURITY §4 / FR-F1).
+pub fn storage_origin(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let host_port = rest.split('/').next().unwrap_or(rest);
+        let host = host_port.rsplit('@').next().unwrap_or(host_port);
+        return format!("{scheme}://{host}");
+    }
+    trimmed.to_owned()
+}
 
 thread_local! {
     /// Bridge for the engine evaluating on this thread. Native
@@ -48,6 +108,39 @@ fn arg_string(args: &[JsValue], index: usize) -> Option<String> {
     args.get(index)
         .and_then(JsValue::as_string)
         .map(|s| s.to_std_string_escaped())
+}
+
+/// WebIDL DOMString conversion (B7): `undefined`/`null` become
+/// `"undefined"`/`"null"`; everything else goes through `String()`
+/// (objects included — no native alloc). `ctx` is only consulted
+/// for the `to_string` fallback; string/number/bool short-circuit.
+fn arg_dom_string(args: &[JsValue], index: usize, ctx: &mut boa_engine::Context) -> String {
+    let Some(value) = args.get(index) else {
+        return "undefined".to_owned();
+    };
+    if value.is_undefined() {
+        return "undefined".to_owned();
+    }
+    if value.is_null() {
+        return "null".to_owned();
+    }
+    if let Some(s) = value.as_string() {
+        return s.to_std_string_escaped();
+    }
+    if let Some(n) = value.as_number() {
+        // JS Number→String: integers print without ".0".
+        if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_992.0 {
+            return (n as i64).to_string();
+        }
+        return n.to_string();
+    }
+    if let Some(b) = value.as_boolean() {
+        return if b { "true" } else { "false" }.to_owned();
+    }
+    value
+        .to_string(ctx)
+        .map(|s| s.to_std_string_escaped())
+        .unwrap_or_default()
 }
 
 /// Number argument.
@@ -112,6 +205,14 @@ pub struct DomBridge {
     /// Pending timers: (deadline, seq, source). FIFO per deadline.
     timers: Mutex<Vec<(Instant, u64, String)>>,
     seq: Mutex<u64>,
+    /// Web Storage (B7): origin-partitioned local/session areas.
+    /// Host (`feather-webview`) seeds/swaps this per load and
+    /// persists local areas under `data_dir`; scripts mutate it via
+    /// the `localStorage`/`sessionStorage` views.
+    storage: Mutex<WebStorage>,
+    /// Origin scripts currently run as (B7 partition key). Empty =
+    /// no page origin yet (storage views still answer against "").
+    page_origin: Mutex<String>,
 }
 
 impl DomBridge {
@@ -170,6 +271,125 @@ impl DomBridge {
     /// Number of pending timers.
     pub fn pending_timers(&self) -> usize {
         self.timers.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    // ---- Web Storage (B7) ----
+
+    /// Origin scripts currently run as (storage partition key).
+    pub fn page_origin(&self) -> String {
+        self.page_origin
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Set the page origin + seed the given local/session areas
+    /// (host does this on every load before running scripts).
+    pub fn set_page_origin_and_storage(&self, origin: String, storage: WebStorage) {
+        let mut o = self.page_origin.lock().unwrap_or_else(|e| e.into_inner());
+        *o = origin;
+        let mut s = self.storage.lock().unwrap_or_else(|e| e.into_inner());
+        *s = storage;
+    }
+
+    /// Clone the current storage (host persists local areas).
+    pub fn storage_snapshot(&self) -> WebStorage {
+        self.storage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Replace storage wholesale (host load seeding / tests).
+    pub fn set_storage(&self, storage: WebStorage) {
+        let mut s = self.storage.lock().unwrap_or_else(|e| e.into_inner());
+        *s = storage;
+    }
+
+    fn storage_get(&self, local: bool, key: &str) -> Option<String> {
+        let origin = self.page_origin();
+        let guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
+        let areas = if local { &guard.local } else { &guard.session };
+        areas.get(&origin).and_then(|a| a.get(key).cloned())
+    }
+
+    fn storage_set(&self, local: bool, key: String, value: String) -> Result<(), &'static str> {
+        let origin = self.page_origin();
+        let mut guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
+        // Compute both quota projections from immutable borrows
+        // BEFORE taking the mutable area borrow (E0502 otherwise:
+        // `area` mutably borrows `guard` while the local-total scan
+        // needs `guard.local`).
+        let area_usage = guard
+            .local_or_session(local)
+            .get(&origin)
+            .map(WebStorage::usage)
+            .unwrap_or(0);
+        let replaced = guard
+            .local_or_session(local)
+            .get(&origin)
+            .and_then(|a| a.get(&key))
+            .map(|old| old.chars().count())
+            .unwrap_or(0);
+        let added = key.chars().count() + value.chars().count();
+        if area_usage - replaced + added > MAX_STORAGE_CHARS {
+            return Err("quota exceeded");
+        }
+        if local {
+            let total: usize = guard.local.values().map(WebStorage::usage).sum::<usize>();
+            if total - replaced + added > MAX_LOCAL_TOTAL_CHARS {
+                return Err("quota exceeded");
+            }
+        }
+        let areas = if local {
+            &mut guard.local
+        } else {
+            &mut guard.session
+        };
+        areas.entry(origin).or_default().insert(key, value);
+        Ok(())
+    }
+
+    fn storage_remove(&self, local: bool, key: &str) {
+        let origin = self.page_origin();
+        let mut guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
+        let areas = if local {
+            &mut guard.local
+        } else {
+            &mut guard.session
+        };
+        if let Some(area) = areas.get_mut(&origin) {
+            area.remove(key);
+        }
+    }
+
+    fn storage_clear(&self, local: bool) {
+        let origin = self.page_origin();
+        let mut guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
+        let areas = if local {
+            &mut guard.local
+        } else {
+            &mut guard.session
+        };
+        if let Some(area) = areas.get_mut(&origin) {
+            area.clear();
+        }
+    }
+
+    fn storage_key(&self, local: bool, index: usize) -> Option<String> {
+        let origin = self.page_origin();
+        let guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
+        let areas = if local { &guard.local } else { &guard.session };
+        areas
+            .get(&origin)
+            .and_then(|a| a.keys().nth(index).cloned())
+    }
+
+    fn storage_len(&self, local: bool) -> usize {
+        let origin = self.page_origin();
+        let guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
+        let areas = if local { &guard.local } else { &guard.session };
+        areas.get(&origin).map(|a| a.len()).unwrap_or(0)
     }
 }
 
@@ -369,6 +589,165 @@ fn install_dom(context: &mut boa_engine::Context) {
         set_interval,
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
+    // B7 Web Storage views (WHATWG Storage): `localStorage` /
+    // `sessionStorage` as plain objects whose methods recover the
+    // bridge thread-local. Unknown `this` (destructured / foreign
+    // receiver) reads as `local` — the methods are stateless
+    // views; the partition key is the bridge page origin, so a
+    // foreign receiver can never cross partitions.
+    for (name, local) in [("localStorage", true), ("sessionStorage", false)] {
+        let view = storage_view(context, local);
+        let _ = context.register_global_property(
+            js_string!(name),
+            JsValue::from(view),
+            Attribute::WRITABLE | Attribute::CONFIGURABLE,
+        );
+    }
+}
+
+/// Build one Storage view object. `local` selects the backing area
+/// set; the object carries a hidden `__storageLocal` marker so
+/// methods can tell a local view from a session view even when
+/// detached (same pattern as element `__nodeId` markers).
+fn storage_view(ctx: &mut boa_engine::Context, local: bool) -> boa_engine::JsObject {
+    // `length` is a readonly accessor on the real Storage object
+    // (not a callable). Install a real getter so `localStorage.length`
+    // tracks the live area instead of a stale snapshot.
+    let length_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(storage_length))
+            .name(js_string!("get length"))
+            .build();
+    ObjectInitializer::new(ctx)
+        .property(
+            js_string!("__storageLocal"),
+            JsValue::from(local),
+            Attribute::READONLY,
+        )
+        .accessor(
+            js_string!("length"),
+            Some(length_getter),
+            None,
+            Attribute::READONLY | Attribute::CONFIGURABLE,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(storage_get_item),
+            js_string!("getItem"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(storage_set_item),
+            js_string!("setItem"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(storage_remove_item),
+            js_string!("removeItem"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(storage_clear),
+            js_string!("clear"),
+            0,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(storage_key_fn),
+            js_string!("key"),
+            1,
+        )
+        .build()
+}
+
+/// Whether `this` is the local view (default: local).
+fn storage_is_local(this: &JsValue, ctx: &mut boa_engine::Context) -> bool {
+    this.as_object()
+        .and_then(|o| o.get(js_string!("__storageLocal"), ctx).ok())
+        .and_then(|v| v.as_boolean())
+        .unwrap_or(true)
+}
+
+fn storage_get_item(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let local = storage_is_local(this, ctx);
+    let key = arg_dom_string(args, 0, ctx);
+    let value = with_bridge(|bridge| bridge.storage_get(local, &key)).flatten();
+    Ok(match value {
+        Some(v) => JsValue::from(js_string!(v)),
+        None => JsValue::null(),
+    })
+}
+
+fn storage_set_item(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let local = storage_is_local(this, ctx);
+    let key = arg_dom_string(args, 0, ctx);
+    let value = arg_dom_string(args, 1, ctx);
+    let result = with_bridge(|bridge| bridge.storage_set(local, key, value));
+    match result {
+        Some(Ok(())) | None => Ok(JsValue::undefined()),
+        Some(Err("quota exceeded")) => Err(JsNativeError::range()
+            .with_message("QuotaExceededError: storage quota exceeded")
+            .into()),
+        Some(Err(_)) => Err(JsNativeError::range()
+            .with_message("QuotaExceededError: storage quota exceeded")
+            .into()),
+    }
+}
+
+fn storage_remove_item(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let local = storage_is_local(this, ctx);
+    let key = arg_dom_string(args, 0, ctx);
+    let _ = with_bridge(|bridge| bridge.storage_remove(local, &key));
+    Ok(JsValue::undefined())
+}
+
+fn storage_clear(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let local = storage_is_local(this, ctx);
+    let _ = with_bridge(|bridge| bridge.storage_clear(local));
+    Ok(JsValue::undefined())
+}
+
+fn storage_key_fn(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let local = storage_is_local(this, ctx);
+    let index = arg_number(args, 0).map_or(0usize, |n| {
+        if n.is_finite() && n > 0.0 {
+            n as usize
+        } else {
+            0
+        }
+    });
+    let key = with_bridge(|bridge| bridge.storage_key(local, index)).flatten();
+    Ok(match key {
+        Some(k) => JsValue::from(js_string!(k)),
+        None => JsValue::null(),
+    })
+}
+
+fn storage_length(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let local = storage_is_local(this, ctx);
+    let len = with_bridge(|bridge| bridge.storage_len(local)).unwrap_or(0);
+    Ok(JsValue::from(len))
 }
 
 fn doc_query_selector(
@@ -904,5 +1283,156 @@ mod tests {
         );
         // NOTE: Intl is off by default (ICU provider cost vs
         // PERFORMANCE §1 + Android link); see feather-js Cargo.toml.
+    }
+
+    #[test]
+    fn storage_origin_partitions_and_strips_userinfo() {
+        assert_eq!(
+            storage_origin("https://user:pass@example.com:8443/path?q=1"),
+            "https://example.com:8443"
+        );
+        assert_eq!(storage_origin("http://example.com/a"), "http://example.com");
+        assert_eq!(storage_origin("about:blank"), "about:blank");
+        assert_eq!(
+            storage_origin("  https://Example.COM/x "),
+            "https://Example.COM"
+        );
+    }
+
+    #[test]
+    fn storage_get_set_remove_key_clear_and_coercion() {
+        let mut engine = BoaEngine::new();
+        let bridge = engine.bridge();
+        let mut storage = WebStorage::default();
+        storage
+            .local
+            .entry("https://example.com".to_owned())
+            .or_default()
+            .insert("seed".to_owned(), "1".to_owned());
+        bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_page_origin_and_storage("https://example.com".to_owned(), storage);
+        assert_eq!(
+            engine.eval("localStorage.getItem('seed')").expect("eval"),
+            "\"1\""
+        );
+        assert_eq!(
+            engine
+                .eval("localStorage.getItem('missing')")
+                .expect("eval"),
+            "null"
+        );
+        engine.eval("localStorage.setItem('a', 42)").expect("eval");
+        assert_eq!(
+            engine.eval("localStorage.getItem('a')").expect("eval"),
+            "\"42\""
+        );
+        engine
+            .eval("localStorage.setItem('b', true)")
+            .expect("eval");
+        assert_eq!(
+            engine.eval("localStorage.getItem('b')").expect("eval"),
+            "\"true\""
+        );
+        engine
+            .eval("localStorage.setItem('c', null)")
+            .expect("eval");
+        assert_eq!(
+            engine.eval("localStorage.getItem('c')").expect("eval"),
+            "\"null\""
+        );
+        engine
+            .eval("localStorage.setItem('u', undefined)")
+            .expect("eval");
+        assert_eq!(
+            engine.eval("localStorage.getItem('u')").expect("eval"),
+            "\"undefined\""
+        );
+        engine
+            .eval("localStorage.setItem(7, 'seven')")
+            .expect("eval");
+        assert_eq!(
+            engine.eval("localStorage.getItem('7')").expect("eval"),
+            "\"seven\""
+        );
+        assert_eq!(engine.eval("localStorage.length").expect("eval"), "6");
+        assert_eq!(engine.eval("localStorage.key(0)").expect("eval"), "\"7\"");
+        assert_eq!(engine.eval("localStorage.key(99)").expect("eval"), "null");
+        engine
+            .eval("localStorage.removeItem('seed')")
+            .expect("eval");
+        assert_eq!(
+            engine.eval("localStorage.getItem('seed')").expect("eval"),
+            "null"
+        );
+        engine.eval("localStorage.clear()").expect("eval");
+        assert_eq!(engine.eval("localStorage.length").expect("eval"), "0");
+        // session is independent of local even at the same origin.
+        engine
+            .eval("sessionStorage.setItem('s', '1')")
+            .expect("eval");
+        assert_eq!(
+            engine.eval("sessionStorage.getItem('s')").expect("eval"),
+            "\"1\""
+        );
+        assert_eq!(
+            engine.eval("localStorage.getItem('s')").expect("eval"),
+            "null"
+        );
+    }
+
+    #[test]
+    fn storage_quota_throws_and_keeps_prior_value() {
+        let mut engine = BoaEngine::new();
+        let big = "x".repeat(MAX_STORAGE_CHARS + 1);
+        let err = engine
+            .eval(&format!("try {{ localStorage.setItem('big', '{big}'); 'no-throw' }} catch (e) {{ e.name + ': ' + e.message }}"))
+            .expect("eval");
+        assert!(
+            err.contains("QuotaExceededError"),
+            "quota error named: {err}"
+        );
+        assert_eq!(
+            engine.eval("localStorage.getItem('big')").expect("eval"),
+            "null"
+        );
+    }
+
+    #[test]
+    fn storage_origins_do_not_leak() {
+        let mut engine = BoaEngine::new();
+        let bridge = engine.bridge();
+        bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_page_origin_and_storage("https://a.example".to_owned(), WebStorage::default());
+        engine
+            .eval("localStorage.setItem('k', 'a-value')")
+            .expect("eval");
+        // Snapshot like the webview host does on load/eval (adopt
+        // mutations into the host map, then seed the next page
+        // from it). Reseeding with an empty map would wipe the
+        // stored value — the host never does that.
+        let saved = bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .storage_snapshot();
+        bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_page_origin_and_storage("https://b.example".to_owned(), saved.clone());
+        assert_eq!(
+            engine.eval("localStorage.getItem('k')").expect("eval"),
+            "null"
+        );
+        bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_page_origin_and_storage("https://a.example".to_owned(), saved);
+        assert_eq!(
+            engine.eval("localStorage.getItem('k')").expect("eval"),
+            "\"a-value\""
+        );
     }
 }
