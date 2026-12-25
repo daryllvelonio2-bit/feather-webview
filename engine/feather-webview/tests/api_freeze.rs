@@ -11,22 +11,24 @@ use std::sync::{Arc, Mutex};
 
 use feather_webview::{
     ColorScheme, Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission,
-    PermissionDecision, PermissionPolicy, SandboxPolicy, ThirdPartyCookiePolicy, WebView,
-    WebViewBuilder, WebViewEvent, Window,
+    PermissionDecision, PermissionPolicy, ProxyConfig, SandboxPolicy, ThirdPartyCookiePolicy,
+    WebView, WebViewBuilder, WebViewEvent, Window,
 };
 
 #[test]
 fn freeze_builder_full_construction_and_fields() {
-    // Frozen: all sixteen fields settable directly (clippy needless_update
-    // forbids a `..new()` spread when every field is named), and
-    // `new()` defaults (size 1280x800, javascript_enabled true) below.
+    // Frozen: all nineteen fields settable directly (clippy
+    // needless_update forbids a `..new()` spread when every field is
+    // named), and `new()` defaults (size 1280x800,
+    // javascript_enabled true) below.
     // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale),
     // the F3 field (third_party_cookies), the F4 field (https_only),
     // the F5 field (permission_policy), the A13 field
-    // (color_scheme), and the C3 cache caps (cache_max_entries/
-    // cache_max_bytes) pinned here so adding a field breaks this
-    // freeze lock first. G1 adds no builder field (focus order is
-    // derived from the document, cursor starts unfocused).
+    // (color_scheme), the C6 field (proxy), and the C3 cache caps
+    // (cache_max_entries/cache_max_bytes) pinned here so adding a
+    // field breaks this freeze lock first. G1 adds no builder field
+    // (focus order is derived from the document, cursor starts
+    // unfocused).
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
         size: (320, 200),
@@ -47,6 +49,7 @@ fn freeze_builder_full_construction_and_fields() {
         https_only: true,
         cache_max_entries: Some(0),
         cache_max_bytes: Some(0),
+        proxy: Some(ProxyConfig::new("http://user:secret@127.0.0.1:8080").expect("valid proxy")),
     }
     .build()
     .expect("build frozen builder");
@@ -65,6 +68,12 @@ fn freeze_builder_full_construction_and_fields() {
     assert_eq!(webview.color_scheme(), ColorScheme::Dark);
     assert!(webview.https_only(), "F4 builder flag round-trips");
     assert_eq!(webview.cache_max_entries(), 0, "C3 builder cap round-trips");
+    // C6 freeze lock: builder proxy round-trips; redacted form drops creds.
+    assert_eq!(
+        webview.proxy().map(|p| p.redacted()).as_deref(),
+        Some("http://127.0.0.1:8080")
+    );
+    assert!(webview.proxy().is_some_and(|p| p.uri().contains("secret")));
     assert!(matches!(webview.eval("1"), Err(Error::Js(_))));
     let defaults = WebViewBuilder::new().build().expect("build defaults");
     assert_eq!(defaults.size(), (1280, 800));
@@ -81,6 +90,10 @@ fn freeze_builder_full_construction_and_fields() {
     // A13 freeze lock: light default; setter flips the scheme.
     assert_eq!(defaults.color_scheme(), ColorScheme::Light);
     assert!(!defaults.https_only(), "F4 HTTPS-only defaults off");
+    assert_eq!(defaults.proxy(), None, "C6 proxy defaults to direct");
+    // C6 validation: non-http/invalid URIs refused, never echoed.
+    assert!(ProxyConfig::new("socks5://127.0.0.1:1080").is_err());
+    assert!(ProxyConfig::new("").is_err());
     // C3 freeze lock: default caps (256 entries); setter + clear
     // round-trip without panicking (loader-backed under `net`).
     assert_eq!(defaults.cache_max_entries(), 256);
@@ -163,6 +176,10 @@ fn freeze_method_signatures_and_stub_semantics() {
     let (w, h, rgba) = webview.render_offscreen();
     assert_eq!((w, h), webview.size());
     assert_eq!(rgba.len(), w as usize * h as usize * 4);
+    // A12 print leg: PDF 1.4 bytes from the same page (header exercised
+    // in tests/print_pdf.rs; pinned here so renaming breaks freeze first).
+    let pdf = webview.print_to_pdf().expect("a12 print");
+    assert!(pdf.starts_with(b"%PDF-1.4"));
     let _ = webview.run_event_loop_turn();
     let value: JsValue = serde_json::json!({"ok": true});
     assert!(webview.invoke_handler("freeze.ping", value).is_ok());

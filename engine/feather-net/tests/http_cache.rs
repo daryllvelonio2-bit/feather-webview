@@ -1,4 +1,4 @@
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, panic))]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 //! C3 HTTP cache (RFC 9111 subset) — integration vs a local fixture.
 //!
 //! The fixture is a tiny `TcpListener` server on 127.0.0.1 with an
@@ -22,6 +22,7 @@ use feather_net::{ClientOptions, Loader};
 
 #[derive(Debug, Clone)]
 struct CapturedRequest {
+    #[allow(dead_code)]
     path: String,
     headers: Vec<(String, String)>,
 }
@@ -462,7 +463,7 @@ fn byte_cap_evicts_and_oversize_is_never_stored() {
         respond(
             200,
             vec![("Cache-Control".into(), "max-age=3600".into())],
-            &vec![b's'; 8],
+            &[b's'; 8],
         ),
     );
     routes.insert(
@@ -470,7 +471,7 @@ fn byte_cap_evicts_and_oversize_is_never_stored() {
         respond(
             200,
             vec![("Cache-Control".into(), "max-age=3600".into())],
-            &vec![b'b'; 64],
+            &[b'b'; 64],
         ),
     );
     let server = serve(routes);
