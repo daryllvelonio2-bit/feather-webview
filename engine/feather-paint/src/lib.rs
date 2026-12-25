@@ -242,6 +242,78 @@ pub fn build_paint_list_with_images(
     list
 }
 
+/// Shift every op (and the damage rect) by `(dx, dy)`: hosts call this
+/// with `(0, -scroll_y)` so touch scroll moves the painted page.
+pub fn translated(list: PaintList, dx: f32, dy: f32) -> PaintList {
+    if dx == 0.0 && dy == 0.0 {
+        return list;
+    }
+    fn shift(rect: Rect, dx: f32, dy: f32) -> Rect {
+        Rect {
+            x: rect.x + dx,
+            y: rect.y + dy,
+            ..rect
+        }
+    }
+    let mut ops = Vec::with_capacity(list.ops.len());
+    for op in list.ops {
+        ops.push(match op {
+            PaintOp::FillRect { rect, color } => PaintOp::FillRect {
+                rect: shift(rect, dx, dy),
+                color,
+            },
+            PaintOp::Border {
+                rect,
+                widths,
+                colors,
+            } => PaintOp::Border {
+                rect: shift(rect, dx, dy),
+                widths,
+                colors,
+            },
+            PaintOp::BoxShadow {
+                rect,
+                offset_x,
+                offset_y,
+                blur_radius,
+                spread_radius,
+                color,
+            } => PaintOp::BoxShadow {
+                rect: shift(rect, dx, dy),
+                offset_x,
+                offset_y,
+                blur_radius,
+                spread_radius,
+                color,
+            },
+            PaintOp::Image { rect, src, opacity } => PaintOp::Image {
+                rect: shift(rect, dx, dy),
+                src,
+                opacity,
+            },
+            PaintOp::TextRun {
+                x,
+                y,
+                text,
+                color,
+                font_size,
+                bold,
+            } => PaintOp::TextRun {
+                x: x + dx,
+                y: y + dy,
+                text,
+                color,
+                font_size,
+                bold,
+            },
+        });
+    }
+    PaintList {
+        ops,
+        damage: shift(list.damage, dx, dy),
+    }
+}
+
 /// Pack a color into u32 RGBA (0xRRGGBBAA).
 pub fn pack_rgba(c: Color) -> u32 {
     ((c.r as u32) << 24) | ((c.g as u32) << 16) | ((c.b as u32) << 8) | c.a as u32
@@ -744,6 +816,41 @@ mod tests {
         assert_eq!(rgba.len(), 10 * 10 * 4);
         // Corner is red fill.
         assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn translated_shifts_ops_and_damage() {
+        let list = PaintList {
+            ops: vec![
+                PaintOp::FillRect {
+                    rect: Rect {
+                        x: 1.0,
+                        y: 2.0,
+                        width: 3.0,
+                        height: 4.0,
+                    },
+                    color: Color::rgb(255, 0, 0),
+                },
+                PaintOp::TextRun {
+                    x: 5.0,
+                    y: 6.0,
+                    text: "Hi".into(),
+                    color: Color::rgb(0, 0, 0),
+                    font_size: 16.0,
+                    bold: true,
+                },
+            ],
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+        };
+        let moved = translated(list, 0.0, -2.0);
+        assert!(matches!(moved.ops[0], PaintOp::FillRect { rect, .. } if rect.y == 0.0));
+        assert!(matches!(moved.ops[1], PaintOp::TextRun { y, .. } if y == 4.0));
+        assert_eq!(moved.damage.y, -2.0);
     }
 
     #[test]
