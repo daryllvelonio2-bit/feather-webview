@@ -213,6 +213,13 @@ pub struct DomBridge {
     /// Origin scripts currently run as (B7 partition key). Empty =
     /// no page origin yet (storage views still answer against "").
     page_origin: Mutex<String>,
+    /// E3/H3 console capture (FR-E2, FR-B1 logging part): page
+    /// `console.*` calls + script errors queued by the JS natives,
+    /// drained by the host (`feather-webview` forwards them as
+    /// `WebViewEvent::Console`). `(level, text)` where level is
+    /// `log|info|warn|error`. In-memory only, capped so a hostile
+    /// page looping `console.log` cannot grow host memory.
+    console_messages: Mutex<Vec<(String, String)>>,
 }
 
 impl DomBridge {
@@ -390,6 +397,40 @@ impl DomBridge {
         let guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
         let areas = if local { &guard.local } else { &guard.session };
         areas.get(&origin).map(|a| a.len()).unwrap_or(0)
+    }
+
+    /// Queue one console message (E3/H3). `level` is one of
+    /// `log|info|warn|error` (unknown levels normalize to `log`);
+    /// text is capped at 16 Ki chars and the queue at 1024 entries
+    /// (oldest dropped) so hostile pages cannot exhaust host memory.
+    pub fn push_console(&self, level: &str, text: &str) {
+        const MAX_QUEUE: usize = 1024;
+        const MAX_TEXT: usize = 16 * 1024;
+        let level = match level {
+            "info" | "warn" | "error" => level.to_owned(),
+            _ => "log".to_owned(),
+        };
+        let text: String = text.chars().take(MAX_TEXT).collect();
+        let mut queue = self
+            .console_messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if queue.len() >= MAX_QUEUE {
+            queue.remove(0);
+        }
+        queue.push((level, text));
+    }
+
+    /// Drain queued console messages in emission order (E3/H3):
+    /// the host forwards each as a console event after the eval
+    /// that produced it. Drains exactly once (queue is emptied).
+    pub fn drain_console(&self) -> Vec<(String, String)> {
+        std::mem::take(
+            &mut *self
+                .console_messages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 }
 
@@ -603,6 +644,43 @@ fn install_dom(context: &mut boa_engine::Context) {
             Attribute::WRITABLE | Attribute::CONFIGURABLE,
         );
     }
+    // E3/H3 console capture: `console.log/info/warn/error/debug`
+    // (+ `console.error` shares the error fn). Each method joins
+    // its arguments with a space (`console.log("a", 1)` → `"a 1"`)
+    // and queues one (level, text) on the bridge; the host drains
+    // and forwards `WebViewEvent::Console` after the eval.
+    let console_obj = ObjectInitializer::new(context)
+        .function(
+            NativeFunction::from_fn_ptr(console_log),
+            js_string!("log"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(console_info),
+            js_string!("info"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(console_warn),
+            js_string!("warn"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(console_error),
+            js_string!("error"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(console_log),
+            js_string!("debug"),
+            1,
+        )
+        .build();
+    let _ = context.register_global_property(
+        js_string!("console"),
+        JsValue::from(console_obj),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
 }
 
 /// Build one Storage view object. `local` selects the backing area
@@ -748,6 +826,56 @@ fn storage_length(
     let local = storage_is_local(this, ctx);
     let len = with_bridge(|bridge| bridge.storage_len(local)).unwrap_or(0);
     Ok(JsValue::from(len))
+}
+
+/// Format JS args for one console call: each argument's `display()`
+/// joined with a single space (pages' `console.log("a", 1)` prints
+/// `a 1`). Symbols display safely (never a `to_string` error path).
+fn console_text(args: &[JsValue]) -> String {
+    args.iter()
+        .map(|value| value.display().to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn console_log(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let text = console_text(args);
+    let _ = with_bridge(|bridge| bridge.push_console("log", &text));
+    Ok(JsValue::undefined())
+}
+
+fn console_info(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let text = console_text(args);
+    let _ = with_bridge(|bridge| bridge.push_console("info", &text));
+    Ok(JsValue::undefined())
+}
+
+fn console_warn(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let text = console_text(args);
+    let _ = with_bridge(|bridge| bridge.push_console("warn", &text));
+    Ok(JsValue::undefined())
+}
+
+fn console_error(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let text = console_text(args);
+    let _ = with_bridge(|bridge| bridge.push_console("error", &text));
+    Ok(JsValue::undefined())
 }
 
 fn doc_query_selector(
@@ -1175,6 +1303,51 @@ mod tests {
         assert!(matches!(err, Error::Script(_)));
         // Engine still usable after a page error (FR-B1).
         assert_eq!(engine.eval("40 + 2").expect("eval"), "42");
+    }
+
+    #[test]
+    fn console_calls_queue_level_and_joined_text() {
+        // E3/H3: console.log/info/warn/error/debug queue (level,
+        // space-joined args) on the bridge; drain empties once.
+        let mut engine = BoaEngine::new();
+        engine
+            .eval("console.log('a', 1); console.info('b'); console.warn('c'); console.error('d'); console.debug('e')")
+            .expect("eval console");
+        let bridge = engine.bridge();
+        let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+        let drained = guard.drain_console();
+        assert_eq!(
+            drained,
+            vec![
+                ("log".to_owned(), "a 1".to_owned()),
+                ("info".to_owned(), "b".to_owned()),
+                ("warn".to_owned(), "c".to_owned()),
+                ("error".to_owned(), "d".to_owned()),
+                ("log".to_owned(), "e".to_owned()),
+            ]
+        );
+        // Drain is exactly-once: second drain is empty.
+        assert!(guard.drain_console().is_empty());
+    }
+
+    #[test]
+    fn console_queue_is_capped_and_text_truncated() {
+        // Hostile-page bound (SECURITY §4): a looping console.log
+        // must not grow host memory unboundedly.
+        let bridge = DomBridge::new();
+        for i in 0..2000 {
+            bridge.push_console("log", &format!("m{i}"));
+        }
+        let drained = bridge.drain_console();
+        assert_eq!(drained.len(), 1024);
+        assert_eq!(drained[0].1, "m976");
+        assert_eq!(drained[1023].1, "m1999");
+        let long = "x".repeat(20_000);
+        bridge.push_console("bogus-level", &long);
+        let drained = bridge.drain_console();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].0, "log", "unknown levels normalize to log");
+        assert_eq!(drained[0].1.chars().count(), 16 * 1024);
     }
 
     #[test]

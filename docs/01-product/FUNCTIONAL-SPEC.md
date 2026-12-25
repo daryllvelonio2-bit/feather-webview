@@ -143,6 +143,17 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   removed; no engine source references shell types (CI boundary check, ADR-005).
 - FR-E1 `load_html`/`load_url`/`eval` return Results; panics across FFI boundary forbidden.
 - FR-E2 Navigation/title/console events delivered to host callbacks.
+  **E3/H3 console leg (P1, `feat/p3-nextleg12-e3-console`):** page
+  `console.log/info/warn/error/debug` (args space-joined, `debug`
+  maps to Log) queue on the feather-js bridge (1024-entry / 16 KiB
+  per-message caps, oldest dropped) and drain to the host as
+  `WebViewEvent::Console{level, text}` after page load, host
+  `eval`, and event-loop turns — in emission order, exactly once
+  (API-SPEC §1). Page-script errors additionally queue a Console
+  error (`page script failed: …`) while the load still finishes
+  (FR-B1: errors logged, page continues). JS-disabled pages emit
+  nothing (FR-B5). Shell `--console` prints `level: text` lines.
+  Console pane/dev-overlay UI remains a shell follow-up.
 - FR-E3 Headless render returns RGBA buffer of viewport.
 
 ## Security (cross-cutting)

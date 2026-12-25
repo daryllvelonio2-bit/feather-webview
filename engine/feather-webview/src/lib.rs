@@ -1695,6 +1695,31 @@ impl WebView {
         }
     }
 
+    /// Drain the JS bridge console queue (E3/H3, FR-E2) and forward
+    /// each queued `(level, text)` as [`WebViewEvent::Console`] in
+    /// emission order. Called after every script eval (page load,
+    /// host `eval`, event-loop turn) so host callbacks observe page
+    /// `console.*` on the main thread synchronously after the eval
+    /// that produced it (API-SPEC §1). No-op without the `js`
+    /// feature or before the engine exists — never panics.
+    #[cfg(feature = "js")]
+    fn drain_console_events(&mut self) {
+        let Some(engine) = self.js_engine.as_ref() else {
+            return;
+        };
+        let bridge = engine.bridge();
+        let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+        for (level, text) in guard.drain_console() {
+            let level = match level.as_str() {
+                "info" => LogLevel::Info,
+                "warn" => LogLevel::Warn,
+                "error" => LogLevel::Error,
+                _ => LogLevel::Log,
+            };
+            self.emit(WebViewEvent::Console { level, text });
+        }
+    }
+
     /// Start loading `url`.
     ///
     /// P0 legs (C4, FR-C5): `about:blank`, `data:text/html,…`, and
@@ -2000,6 +2025,14 @@ impl WebView {
                 for script in &self.page_scripts {
                     if let Err(e) = engine.eval(script) {
                         tracing::warn!(target: "feather_webview", "page script failed: {e}");
+                        // E3/H3: page script errors are logged, never
+                        // fatal (FR-B1); the host additionally gets a
+                        // console error + error event (FR-E2).
+                        engine
+                            .bridge()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push_console("error", &format!("page script failed: {e}"));
                     }
                 }
                 // B7: adopt script storage mutations, then persist
@@ -2010,6 +2043,10 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .storage_snapshot();
                 persist_local_storage(self.data_dir.as_deref(), &self.web_storage.local);
+                // E3/H3: forward any page `console.*` queued during
+                // this load before the document is adopted, so the
+                // host observes console in document order (FR-E2).
+                self.drain_console_events();
                 // Adopt script-mutated document (FR-B2 round-trip).
                 let mutated = engine
                     .bridge()
@@ -2107,6 +2144,9 @@ impl WebView {
             persist_local_storage(self.data_dir.as_deref(), &self.web_storage.local);
             match result {
                 Ok(json) => {
+                    // E3/H3: forward console queued by this eval
+                    // before returning (FR-E2 main-thread delivery).
+                    self.drain_console_events();
                     let value: JsValue = serde_json::from_str(&json).unwrap_or(JsValue::Null);
                     Ok(value)
                 }
@@ -2122,6 +2162,8 @@ impl WebView {
 
     /// Run one event-loop turn (timers/microtasks, B4/G1): executes
     /// due timers against the bridged document. Returns tasks run.
+    /// Timer-task console output is forwarded as
+    /// [`WebViewEvent::Console`] (E3/H3) after the turn.
     pub fn run_event_loop_turn(&mut self) -> usize {
         #[cfg(feature = "js")]
         {
@@ -2131,7 +2173,10 @@ impl WebView {
             let engine = self
                 .js_engine
                 .get_or_insert_with(feather_js::BoaEngine::new);
-            engine.run_event_loop_turn()
+            let ran = engine.run_event_loop_turn();
+            // E3/H3: timers may have queued console output.
+            self.drain_console_events();
+            ran
         }
         #[cfg(not(feature = "js"))]
         {
