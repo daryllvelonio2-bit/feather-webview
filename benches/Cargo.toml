@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "engine_smoke"
 harness = false
 
+[[bench]]
+name = "find_matches"
+harness = false
+
 [dependencies]
 feather-webview = { path = "../engine/feather-webview", version = "0.1" }
 

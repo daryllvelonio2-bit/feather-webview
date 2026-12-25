@@ -6,6 +6,17 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **D5 find-in-page speedup leg (feat/lane12-speedup, IN_PROGRESS — pending CI, E-033):**
+  `find_in_page` now compares candidate windows in place with ASCII
+  case folding instead of allocating a lowercased copy of every
+  visited text node (and tag) per query, and the find cursor no
+  longer clones/retains a match snapshot — it stores only the
+  trimmed query + selected index (`find_current`/`find_step`
+  always re-scanned). Byte offsets, non-overlapping stride, skip
+  rules, and cursor semantics are unchanged (FR-X2 lossless). New
+  pin tests (multibyte byte-exact offsets, mixed-case `<SCRIPT>`
+  skip) + nightly Criterion bench `find_matches`. D5 stays
+  IN_PROGRESS — no PASS claimed.
 - **G5 localized UI strings shell leg (feat/p3-nextleg23-g5-i18n):**
   `canonical_locale()` + `BUILTIN_LOCALES` normalize locale tags
   (`DE-AT`/`de_AT`/padded → bundled `de`, unknown/empty → `en`) so

@@ -73,7 +73,14 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   `--find-prev` step before printing (both together = usage error).
   Highlight painting of all/selected matches, the windowed find bar,
   and shell E2E remain follow-ups — D5 stays IN_PROGRESS, no PASS
-  claim.
+  claim. **Speedup leg (lane 12, FR-X2 lossless):** `find_in_page`
+  compares candidate windows in place with ASCII case folding
+  (`eq_ignore_ascii_case`) instead of allocating a lowercased copy
+  of every visited text node and tag per query, and the find cursor
+  no longer clones/retains a match snapshot (it stores only the
+  trimmed query + selected index; `find_current`/`find_step` always
+  re-scanned). Byte offsets, non-overlapping stride, skip rules,
+  and cursor semantics are unchanged.
 - FR-D4 Downloads (C5 leg): engine detects `Content-Disposition:
   attachment` on http(s) loads (host opt-in `downloads_enabled`,
   default off = P2 render-everything behavior), emits
