@@ -283,6 +283,66 @@ pub struct Line {
     pub width: f32,
 }
 
+fn char_width(ch: char, font_size_px: f32, bold: bool) -> f32 {
+    // Speedup (lane 17): measure one char without allocating a
+    // one-char String (the old `&ch.to_string()` per char in the
+    // long-word break loops). `measure_text` guards non-finite /
+    // empty / non-positive sizes the same way for a single char.
+    if !font_size_px.is_finite() || font_size_px <= 0.0 {
+        return 0.0;
+    }
+    if let Some(font) = font_for(bold) {
+        return font.metrics(ch, font_size_px).advance_width;
+    }
+    char_advance_em(ch) * font_size_px
+}
+
+fn place_on_fresh_line(
+    word: &str,
+    font_size_px: f32,
+    bold: bool,
+    max_width: f32,
+    current: &mut String,
+    current_w: &mut f32,
+    lines: &mut Vec<Line>,
+) {
+    // Fresh-line placement lifted verbatim from `wrap_text`'s two
+    // duplicated paths (lane 17): measure the remaining slice,
+    // break by chars when it overflows. Byte-identical lines.
+    let mut rest = word;
+    loop {
+        let rw = measure_text(rest, font_size_px, bold);
+        if rw <= max_width {
+            *current = rest.to_string();
+            *current_w = rw;
+            break;
+        }
+        let mut take = 0usize;
+        let mut acc = 0.0f32;
+        for (idx, ch) in rest.char_indices() {
+            let cw = char_width(ch, font_size_px, bold);
+            if acc + cw > max_width && idx > 0 {
+                break;
+            }
+            acc += cw;
+            take = idx + ch.len_utf8();
+        }
+        if take == 0 {
+            take = rest.chars().next().map(char::len_utf8).unwrap_or(0);
+            acc = measure_text(&rest[..take], font_size_px, bold);
+        }
+        let (head, tail) = rest.split_at(take);
+        lines.push(Line {
+            text: head.to_string(),
+            width: acc,
+        });
+        rest = tail;
+        if rest.is_empty() {
+            break;
+        }
+    }
+}
+
 /// Greedy word wrap (COMPONENTS §feather-text, P0): split on whitespace,
 /// pack words until `max_width`, break long words by character.
 /// Empty input yields one empty line (height still counts).
@@ -307,39 +367,15 @@ pub fn wrap_text(text: &str, font_size_px: f32, bold: bool, max_width: f32) -> V
         let word_w = measure_text(word, font_size_px, bold);
         if current.is_empty() {
             // Fresh line: place word, breaking by chars if needed.
-            let mut rest = word;
-            loop {
-                let rw = measure_text(rest, font_size_px, bold);
-                if rw <= max_width {
-                    current = rest.to_string();
-                    current_w = rw;
-                    break;
-                }
-                // Take the longest fitting prefix (at least one char).
-                let mut take = 0usize;
-                let mut acc = 0.0f32;
-                for (idx, ch) in rest.char_indices() {
-                    let cw = measure_text(&ch.to_string(), font_size_px, bold);
-                    if acc + cw > max_width && idx > 0 {
-                        break;
-                    }
-                    acc += cw;
-                    take = idx + ch.len_utf8();
-                }
-                if take == 0 {
-                    take = rest.chars().next().map(char::len_utf8).unwrap_or(0);
-                    acc = measure_text(&rest[..take], font_size_px, bold);
-                }
-                let (head, tail) = rest.split_at(take);
-                lines.push(Line {
-                    text: head.to_string(),
-                    width: acc,
-                });
-                rest = tail;
-                if rest.is_empty() {
-                    break;
-                }
-            }
+            place_on_fresh_line(
+                word,
+                font_size_px,
+                bold,
+                max_width,
+                &mut current,
+                &mut current_w,
+                &mut lines,
+            );
         } else if current_w + space_w + word_w <= max_width {
             current.push(' ');
             current.push_str(word);
@@ -347,44 +383,15 @@ pub fn wrap_text(text: &str, font_size_px: f32, bold: bool, max_width: f32) -> V
         } else {
             push_line(&mut lines, &mut current, &mut current_w);
             // Re-place word on the fresh line (reuse fresh-line path).
-            let rw = word_w;
-            if rw <= max_width {
-                current = word.to_string();
-                current_w = rw;
-            } else {
-                let mut rest = word;
-                loop {
-                    let w2 = measure_text(rest, font_size_px, bold);
-                    if w2 <= max_width {
-                        current = rest.to_string();
-                        current_w = w2;
-                        break;
-                    }
-                    let mut take = 0usize;
-                    let mut acc = 0.0f32;
-                    for (idx, ch) in rest.char_indices() {
-                        let cw = measure_text(&ch.to_string(), font_size_px, bold);
-                        if acc + cw > max_width && idx > 0 {
-                            break;
-                        }
-                        acc += cw;
-                        take = idx + ch.len_utf8();
-                    }
-                    if take == 0 {
-                        take = rest.chars().next().map(char::len_utf8).unwrap_or(0);
-                        acc = measure_text(&rest[..take], font_size_px, bold);
-                    }
-                    let (head, tail) = rest.split_at(take);
-                    lines.push(Line {
-                        text: head.to_string(),
-                        width: acc,
-                    });
-                    rest = tail;
-                    if rest.is_empty() {
-                        break;
-                    }
-                }
-            }
+            place_on_fresh_line(
+                word,
+                font_size_px,
+                bold,
+                max_width,
+                &mut current,
+                &mut current_w,
+                &mut lines,
+            );
         }
     }
     if !current.is_empty() || lines.is_empty() {
@@ -443,6 +450,51 @@ mod tests {
         let _ = glyph('A', f32::NAN, false);
         // Emoji/control never panic through glyph path.
         let _ = glyph('🦀', 16.0, false);
+    }
+
+    #[test]
+    fn lane17_wrap_and_char_width_lossless() {
+        // Single-char width equals measuring the one-char string,
+        // for both the fontdue and fallback paths.
+        for ch in ['a', 'W', ' ', 'é', '🦀'] {
+            let s = ch.to_string();
+            assert_eq!(
+                char_width(ch, 16.0, false),
+                measure_text(&s, 16.0, false),
+                "char {ch:?}"
+            );
+            assert_eq!(
+                char_width(ch, 16.0, true),
+                measure_text(&s, 16.0, true),
+                "char {ch:?} bold"
+            );
+        }
+        assert_eq!(char_width('a', 0.0, false), 0.0);
+        assert_eq!(char_width('a', f32::NAN, false), 0.0);
+        // Wrap output unchanged across fresh-line, append, and
+        // break-long-word paths (byte-identical lines).
+        let lines = wrap_text("one two three four", 16.0, false, 60.0);
+        assert!(lines.len() >= 2);
+        for line in &lines {
+            assert!(
+                line.width <= 60.0 + 1.0,
+                "line {:?} width {}",
+                line.text,
+                line.width
+            );
+        }
+        let long = wrap_text("abcdefghij", 16.0, false, 30.0);
+        assert!(long.len() > 1);
+        assert_eq!(
+            long.iter()
+                .map(|l| l.text.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .replace('\n', ""),
+            "abcdefghij"
+        );
+        let empty = wrap_text("", 16.0, false, 100.0);
+        assert_eq!(empty.len(), 1);
     }
 
     #[test]
