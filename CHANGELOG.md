@@ -6,6 +6,20 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **G4 logical box properties leg (feat/p4-g4-logical-nextleg20):**
+  `margin`/`padding` `-inline-start`/`-inline-end`/`-block-start`/
+  `-block-end` longhands + `margin-inline`/`margin-block`/
+  `padding-inline`/`padding-block` shorthands in `feather-css`
+  (FR-G4 follow-up): logical sides resolve against the element's final
+  cascaded `direction` (LTR default; RTL flips inline sides, block
+  sides stay top/bottom in the horizontal writing mode this engine
+  lays out), keeping cascade position so later physical longhands
+  still win their side; bad values dropped, never panic; layout
+  consumes the existing physical fields unchanged. `inset-inline`/
+  border logical props, vertical writing modes, full UAX#9/#29 and
+  corpus/manual QA remain follow-ups. G4 stays IN_PROGRESS — no PASS
+  claimed. CI-only verification (no local builds per AGENTS.md §2.2;
+  `cargo fmt` only).
 - **D7 Settings shell leg (feat/p3-nextleg15-d7-settings):**
   shell-owned `<profile>/settings.json` (schema 1, atomic tmp+rename;
   corrupt → `.bak` + defaults; no profile ⇒ defaults, nothing

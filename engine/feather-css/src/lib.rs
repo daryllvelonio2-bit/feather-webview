@@ -1257,6 +1257,81 @@ pub fn expand_box_shorthand(property: &str, value: &str, important: bool) -> Vec
     ]
 }
 
+/// Expand a logical box shorthand (`margin-inline`, `padding-block`, …)
+/// into its two longhands (`-start`/`-end`); 1 value sets both, 2 values
+/// set start then end. Anything else expands to nothing (bad decl dropped).
+pub fn expand_logical_box_shorthand(
+    property: &str,
+    value: &str,
+    important: bool,
+) -> Vec<Declaration> {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    let vals: Vec<Length> = parts.iter().filter_map(|p| parse_length(p)).collect();
+    if vals.len() != parts.len() || vals.is_empty() || vals.len() > 2 {
+        return Vec::new();
+    }
+    let (start, end) = if vals.len() == 1 {
+        (vals[0], vals[0])
+    } else {
+        (vals[0], vals[1])
+    };
+    vec![
+        Declaration {
+            property: format!("{property}-start"),
+            value: format_length(start),
+            important,
+        },
+        Declaration {
+            property: format!("{property}-end"),
+            value: format_length(end),
+            important,
+        },
+    ]
+}
+
+/// Physical `(box, side)` a logical longhand maps to under `direction`
+/// (horizontal writing mode, the only mode this engine lays out):
+/// `inline-start` is left under ltr / right under rtl, `inline-end` the
+/// opposite; `block-start`/`block-end` are top/bottom regardless.
+/// Returns `None` for non-logical properties or unsupported boxes.
+fn logical_physical(property: &str, direction: Direction) -> Option<(&'static str, &'static str)> {
+    let (prefix, logical) = if let Some(p) = property.strip_suffix("-inline-start") {
+        (p, "inline-start")
+    } else if let Some(p) = property.strip_suffix("-inline-end") {
+        (p, "inline-end")
+    } else if let Some(p) = property.strip_suffix("-block-start") {
+        (p, "block-start")
+    } else if let Some(p) = property.strip_suffix("-block-end") {
+        (p, "block-end")
+    } else {
+        return None;
+    };
+    let prefix: &'static str = match prefix {
+        "margin" => "margin",
+        "padding" => "padding",
+        _ => return None,
+    };
+    let side: &'static str = match logical {
+        "block-start" => "top",
+        "block-end" => "bottom",
+        "inline-start" => {
+            if direction == Direction::Rtl {
+                "right"
+            } else {
+                "left"
+            }
+        }
+        _ => {
+            if direction == Direction::Rtl {
+                "left"
+            } else {
+                "right"
+            }
+        }
+    };
+    Some((prefix, side))
+}
+
 /// Strip CSS comments `/* ... */` (unterminated → drop to EOF).
 fn strip_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
@@ -1302,6 +1377,9 @@ pub fn parse_declarations(block: &str) -> Vec<Declaration> {
         match property.as_str() {
             "margin" | "padding" => {
                 out.extend(expand_box_shorthand(&property, &value, important));
+            }
+            "margin-inline" | "margin-block" | "padding-inline" | "padding-block" => {
+                out.extend(expand_logical_box_shorthand(&property, &value, important));
             }
             "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
                 out.extend(expand_border_shorthand(&property, &value, important));
@@ -2978,6 +3056,22 @@ fn consider(
     }
 }
 
+/// Map a logical longhand to its physical property under the element's
+/// computed `direction` (resolved from the cascade before mapping);
+/// physical and all other declarations pass through unchanged. Logical
+/// longhands from shorthands keep their cascade position, so source
+/// order against physical longhands still decides who wins each side.
+fn mapped_declaration(direction: Direction, decl: &Declaration) -> Declaration {
+    match logical_physical(&decl.property, direction) {
+        Some((prefix, side)) => Declaration {
+            property: format!("{prefix}-{side}"),
+            value: decl.value.clone(),
+            important: decl.important,
+        },
+        None => decl.clone(),
+    }
+}
+
 /// Built-in UA stylesheet (P0 subset, origin tier `UserAgent`).
 pub const UA_STYLESHEET: &str = "\
 html { display: block; } \
@@ -3135,8 +3229,17 @@ pub fn compute_styles(
                 }
             }
         }
+        // Logical longhands map against the element's final cascaded
+        // direction, wherever `direction` sits in source order.
+        let eff_direction = winners
+            .iter()
+            .rev()
+            .find(|w| w.decl.property == "direction")
+            .and_then(|w| Direction::parse(&w.decl.value))
+            .unwrap_or(style.direction);
         for winner in winners {
-            apply_declaration(&mut style, &winner.decl, parent_font_size);
+            let decl = mapped_declaration(eff_direction, &winner.decl);
+            apply_declaration(&mut style, &decl, parent_font_size);
         }
         computed.insert(id, style);
     }
@@ -3533,6 +3636,64 @@ mod tests {
         let css2 = parse_stylesheet("", 1280);
         let cs2 = compute_styles(&doc, &css2, 1280);
         assert_eq!(cs2.get(&div).expect("div").direction, Direction::Ltr);
+    }
+
+    #[test]
+    fn g4_logical_box_props_map_by_direction() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        // LTR (default): inline-start=left, inline-end=right;
+        // block-start=top, block-end=bottom.
+        let css = parse_stylesheet(
+            "div { margin-inline-start: 10px; margin-inline-end: 20px; \
+             padding-block-start: 3px; padding-block-end: 4px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_left, Length::Px(10.0));
+        assert_eq!(st.margin_right, Length::Px(20.0));
+        assert_eq!(st.padding_top, Length::Px(3.0));
+        assert_eq!(st.padding_bottom, Length::Px(4.0));
+        // RTL: inline sides flip; block sides do not.
+        let css = parse_stylesheet(
+            "body { direction: rtl; } div { margin-inline-start: 10px; \
+             margin-inline-end: 20px; padding-block-start: 3px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_right, Length::Px(10.0));
+        assert_eq!(st.margin_left, Length::Px(20.0));
+        assert_eq!(st.padding_top, Length::Px(3.0));
+        // Shorthands: 1 value = both, 2 values = start end.
+        let css = parse_stylesheet(
+            "div { direction: rtl; margin-inline: 5px 6px; padding-block: 7px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_right, Length::Px(5.0));
+        assert_eq!(st.margin_left, Length::Px(6.0));
+        assert_eq!(st.padding_top, Length::Px(7.0));
+        assert_eq!(st.padding_bottom, Length::Px(7.0));
+        // Later physical longhand wins its side over the logical one
+        // (same origin/specificity, source order decides).
+        let css = parse_stylesheet(
+            "div { margin-inline-start: 10px; margin-left: 30px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_left, Length::Px(30.0));
+        // Bad logical values are dropped, never panic, sides stay 0.
+        let css = parse_stylesheet(
+            "div { margin-inline-start: nope; margin-inline: 1px 2px 3px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_left, Length::Px(0.0));
+        assert_eq!(st.margin_right, Length::Px(0.0));
     }
 
     #[test]
