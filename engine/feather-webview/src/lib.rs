@@ -319,6 +319,54 @@ fn permission_origin(url: &str) -> String {
 /// pages observe it only through `@media (prefers-color-scheme: …)`.
 pub use feather_css::ColorScheme;
 
+/// C6 proxy configuration (host-only; pages can never set it).
+///
+/// Mirrors `feather_net::parse_proxy` validation: only `http://`
+/// (CONNECT) URIs are accepted in this leg; anything else is refused
+/// at build/set time with [`Error::Net`] (credentials never echoed).
+/// `None`/unset = direct connections; ambient proxy environment
+/// variables are never consulted (PRIVACY).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProxyConfig {
+    uri: String,
+}
+
+impl ProxyConfig {
+    /// Parse + validate a proxy URI (e.g. `http://127.0.0.1:8080`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Net`] when the URI is empty, unparseable, or
+    /// not an `http` CONNECT proxy. SOCKS/HTTPS proxies are a
+    /// follow-up leg.
+    pub fn new(uri: &str) -> Result<Self, Error> {
+        #[cfg(feature = "net")]
+        feather_net::parse_proxy(uri).map_err(|_| Error::Net("invalid proxy".into()))?;
+        #[cfg(not(feature = "net"))]
+        if uri.trim().is_empty() || !uri.trim().contains("://") {
+            return Err(Error::Net("invalid proxy".into()));
+        }
+        Ok(Self {
+            uri: uri.trim().to_string(),
+        })
+    }
+
+    /// The validated proxy URI as supplied (may carry credentials —
+    /// use [`ProxyConfig::redacted`] for display/logging).
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// `scheme://host:port` display form with credentials stripped.
+    pub fn redacted(&self) -> String {
+        #[cfg(feature = "net")]
+        if let Some(r) = feather_net::redacted_proxy_uri(&self.uri) {
+            return r;
+        }
+        self.uri.rsplit('@').next().unwrap_or(&self.uri).to_string()
+    }
+}
+
 /// Reader-mode document (D8): extracted title + blocks.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ReaderDocument {
@@ -1237,6 +1285,9 @@ pub struct WebViewBuilder {
     /// the floor (author sizes pass through). Negative/non-finite
     /// sanitize to 0.0. Host-only; pages can never set this.
     pub min_font_size: f32,
+    /// C6 proxy (`http://` CONNECT, host-only); `None` = direct.
+    /// Ambient proxy env vars are never consulted (PRIVACY).
+    pub proxy: Option<ProxyConfig>,
 }
 
 impl WebViewBuilder {
@@ -1280,6 +1331,7 @@ impl fmt::Debug for WebViewBuilder {
             .field("color_scheme", &self.color_scheme)
             .field("text_scale", &self.text_scale)
             .field("min_font_size", &self.min_font_size)
+            .field("proxy", &self.proxy.as_ref().map(|p| p.redacted()))
             .finish()
     }
 }
@@ -1369,6 +1421,10 @@ pub struct WebView {
     /// G3 minimum font-size floor in CSS px (default 12px, the
     /// ACCESSIBILITY §2 floor; 0 = off). See [`WebView::set_min_font_size`].
     min_font_size: f32,
+    /// C6 host proxy (validated `http://` CONNECT URI); `None` =
+    /// direct. Runtime changes rebuild the loader (see
+    /// [`WebView::set_proxy`]) so they take effect on later loads.
+    proxy: Option<ProxyConfig>,
     /// Keyboard focus cursor (G1, ACCESSIBILITY §1): the currently
     /// focused node in sequential tab order, or `None` before any
     /// Tab/autofocus. Reset on every load (stale ids never survive a
@@ -1405,6 +1461,7 @@ impl WebView {
                     .third_party_cookies
                     .unwrap_or_default()
                     .to_net_policy(),
+                proxy: builder.proxy.as_ref().map(|p| p.uri().to_string()),
                 ..feather_net::ClientOptions::default()
             })),
             ime_text: String::new(),
@@ -1426,6 +1483,7 @@ impl WebView {
             https_only: builder.https_only,
             text_scale: sanitize_text_scale(builder.text_scale),
             min_font_size: sanitize_min_font_size(builder.min_font_size),
+            proxy: builder.proxy.clone(),
             focused_node_id: None,
             stylesheet_snapshot: feather_css::Stylesheet::default(),
         }
@@ -2222,6 +2280,29 @@ impl WebView {
         self.https_only = on;
     }
 
+    /// C6 proxy configuration, if any (`None` = direct connections).
+    pub fn proxy(&self) -> Option<&ProxyConfig> {
+        self.proxy.as_ref()
+    }
+
+    /// Set/clear the C6 proxy (host-only; pages cannot).
+    ///
+    /// `None` restores direct connections. With the `net` feature
+    /// the loader is rebuilt so the change applies to subsequent
+    /// loads/subresource fetches; the loader's cookies are preserved
+    /// across the rebuild. Ambient proxy env vars are never read.
+    pub fn set_proxy(&mut self, proxy: Option<ProxyConfig>) {
+        self.proxy = proxy;
+        #[cfg(feature = "net")]
+        if let Some(loader) = self.loader.as_mut() {
+            let mut opts = loader.options().clone();
+            opts.proxy = self.proxy.as_ref().map(|p| p.uri().to_string());
+            let jar = loader.jar().clone();
+            *loader = feather_net::Loader::new(opts);
+            *loader.jar_mut() = jar;
+        }
+    }
+
     /// UI locale tag (G5).
     pub fn locale(&self) -> &str {
         &self.locale
@@ -2358,6 +2439,48 @@ impl WebView {
     /// Escapes all extracted text; suitable for `load_html` display.
     pub fn reader_html(&self) -> String {
         self.reader_text().to_html()
+    }
+
+    /// Print the current page to PDF bytes (A12, P3, API-SPEC §4
+    /// `--print-pdf`): deterministic single-page PDF 1.4 from the same
+    /// layout+paint pass as [`WebView::render_offscreen`], white page
+    /// background, page size = builder size in points. Title metadata
+    /// comes from `<title>` (fallback `Feather`). Rejects closed
+    /// webviews; never panics.
+    ///
+    /// # Errors
+    /// Returns [`Error::Closed`] after close.
+    pub fn print_to_pdf(&self) -> Result<Vec<u8>, Error> {
+        self.ensure_open()?;
+        let (width, height) = self.size;
+        if width == 0 || height == 0 || self.document.node_count() <= 1 {
+            let empty = feather_paint::PaintList::default();
+            return feather_paint::render_paint_list_pdf(
+                &empty,
+                width.max(1),
+                height.max(1),
+                self.title(),
+            )
+            .map_err(|e| Error::Parse(e.to_string()));
+        }
+        let layout_w = self.css_viewport_width() as f32;
+        let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
+        let paint = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
+        let paint = feather_paint::scaled(paint, self.zoom);
+        let paint = feather_paint::translated(paint, 0.0, -self.scroll_y * self.zoom);
+        feather_paint::render_paint_list_pdf(&paint, width, height, self.title())
+            .map_err(|e| Error::Parse(e.to_string()))
+    }
+
+    /// Print to PDF and write `path` (A12 shell leg helper; creates or
+    /// truncates the file). Parent directories are not created.
+    ///
+    /// # Errors
+    /// Returns [`Error::Closed`], [`Error::Io`] on write failure.
+    pub fn print_to_pdf_file(&self, path: &std::path::Path) -> Result<(), Error> {
+        let bytes = self.print_to_pdf()?;
+        std::fs::write(path, bytes)?;
+        Ok(())
     }
 
     /// Platform-neutral accessibility tree (G2, ACCESSIBILITY §3).
