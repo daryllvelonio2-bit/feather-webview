@@ -547,6 +547,7 @@ fn c6_http_proxy_connect_tunnels_to_origin() {
                 let _ = upstream.set_read_timeout(Some(Duration::from_secs(5)));
                 if !rewritten.is_empty() {
                     let _ = upstream.write_all(&rewritten);
+                    let _ = upstream.flush();
                 }
                 if !pipelined.is_empty() {
                     let _ = upstream.write_all(&pipelined);
@@ -581,6 +582,10 @@ fn c6_http_proxy_connect_tunnels_to_origin() {
                             }
                         }
                     }
+                    // Client half closed: propagate EOF upstream so the
+                    // origin can finish; without this the loader can out-
+                    // live the proxy thread (flaky broken-pipe on CI).
+                    let _ = upstream_write.shutdown(std::net::Shutdown::Write);
                 });
                 let mut b = [0u8; 8192];
                 loop {
@@ -593,6 +598,8 @@ fn c6_http_proxy_connect_tunnels_to_origin() {
                         }
                     }
                 }
+                let _ = upstream.shutdown(std::net::Shutdown::Write);
+                let _ = client.shutdown(std::net::Shutdown::Write);
                 let _ = t.join();
             });
         }
