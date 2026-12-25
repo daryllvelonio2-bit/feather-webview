@@ -1531,15 +1531,14 @@ fn parse_http_date(input: &str) -> Option<SystemTime> {
     } else if body
         .split_whitespace()
         .next()
-        .is_some_and(|first| month_number(first).is_none())
-        && body
-            .split_whitespace()
-            .nth(1)
-            .is_some_and(|m| month_number(m).is_some())
+        .is_some_and(|first| month_number(first).is_some())
     {
-        // asctime: Sun Nov  6 08:49:37 1994 (weekday token first,
-        // month second). Borrowed iterator reads only (speedup lane
-        // 10: was a `Vec<&str>` collect on every parse).
+        // asctime: Sun Nov  6 08:49:37 1994 (no comma in `body`,
+        // weekday token still present, month is the second token).
+        // Detection keeps the original exact-month-name test on the
+        // first token (speedup lane 10: borrowed iterator reads
+        // instead of the `Vec<&str>` collect); do NOT widen it —
+        // IMF-fixdate's second token is also a month name.
         let mut it = body.split_whitespace();
         let _weekday = it.next()?;
         let m = month_number(it.next()?)?;
