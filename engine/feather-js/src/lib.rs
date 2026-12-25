@@ -818,7 +818,8 @@ fn js_value_to_json_text(value: &JsValue, ctx: &mut Context) -> String {
 fn feather_invoke(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let method = arg_string(args, 0).unwrap_or_default();
     let args_json = match args.get(1) {
-        None | Some(v) if v.is_undefined() => "null".to_owned(),
+        None => "null".to_owned(),
+        Some(v) if v.is_undefined() => "null".to_owned(),
         Some(v) => js_value_to_json_text(v, ctx),
     };
     // Monotonic invoke ids share the bridge seq space with timer
