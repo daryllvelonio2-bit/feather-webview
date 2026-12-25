@@ -125,10 +125,12 @@ fn freeze_method_signatures_and_stub_semantics() {
     // first stop, Shift-Tab wraps. (Detailed G1 coverage in
     // g1_keyboard.rs.)
     assert_eq!(webview.focused_node(), None);
-    webview.load_html(
-        "<button id=\"g1a\">A</button><a href=\"/b\" id=\"g1b\">B</a>",
-        None,
-    );
+    webview
+        .load_html(
+            "<button id=\"g1a\">A</button><a href=\"/b\" id=\"g1b\">B</a>",
+            None,
+        )
+        .expect("g1 load");
     assert_eq!(webview.focused_node(), None);
     assert_eq!(webview.tab_order().len(), 2);
     let first = webview.move_focus(false).expect("g1 tab");
