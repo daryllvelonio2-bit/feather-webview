@@ -29,6 +29,8 @@ Options:
   --print-pdf=PATH         print to PDF at PATH (P3)
   --width=N --height=N     viewport size in pixels
   --zoom=F                 page zoom factor 0.25-5.0, e.g. 1.5 (D6)
+  --text-scale=F           text scaling factor 1.0-2.0, e.g. 1.5 (G3)
+  --min-font-size=N        minimum font size in px, 0=off (G3)
   --permissions=LIST       comma list of permissions to grant to the origin, e.g. geolocation,camera (F5, deny-by-default)
   --https-only             HTTPS-only mode: upgrade http loads, block http subresources (F4)
   --no-js                  run with JavaScript disabled (static viewer)
@@ -59,6 +61,8 @@ struct Options {
     width: Option<u32>,
     height: Option<u32>,
     zoom: Option<f32>,
+    text_scale: Option<f32>,
+    min_font_size: Option<f32>,
     permissions: Vec<feather_webview::Permission>,
     https_only: bool,
     no_js: bool,
@@ -137,6 +141,23 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
                 return Err(());
             }
             opts.zoom = Some(scale);
+        } else if let Some(v) = arg.strip_prefix("--text-scale=") {
+            // G3 shell leg: text scaling 1.0-2.0 (ACCESSIBILITY §2).
+            // Out-of-range finite values clamp in the engine
+            // (set_text_scale), mirroring --zoom's parse-then-clamp;
+            // non-finite/non-positive is a usage error.
+            let scale: f32 = v.parse().map_err(|_| ())?;
+            if !scale.is_finite() || scale <= 0.0 {
+                return Err(());
+            }
+            opts.text_scale = Some(scale);
+        } else if let Some(v) = arg.strip_prefix("--min-font-size=") {
+            // G3 shell leg: minimum font floor in px, 0 = off.
+            let px: f32 = v.parse().map_err(|_| ())?;
+            if !px.is_finite() || px < 0.0 {
+                return Err(());
+            }
+            opts.min_font_size = Some(px);
         } else if let Some(v) = arg.strip_prefix("--user-agent=") {
             opts.user_agent = Some(v.to_owned());
         } else if let Some(v) = arg.strip_prefix("--proxy=") {
@@ -199,6 +220,17 @@ fn main() -> ExitCode {
     // D6 zoom leg (shell): CLI --zoom maps to the engine zoom scale.
     if let Some(scale) = opts.zoom {
         webview.set_zoom(scale);
+    }
+
+    // G3 text-scaling leg (shell): CLI --text-scale/--min-font-size
+    // map to the engine text scale (100-200%) and min-font floor.
+    // Applied before load so the first render is already scaled;
+    // the engine clamps the scale to 1.0-2.0.
+    if let Some(scale) = opts.text_scale {
+        webview.set_text_scale(scale);
+    }
+    if let Some(px) = opts.min_font_size {
+        webview.set_min_font_size(px);
     }
 
     // F5 permissions leg (shell): grant the CLI-requested
@@ -293,13 +325,14 @@ fn main() -> ExitCode {
 
     let (width, height, _rgba) = webview.render_offscreen();
     println!(
-        "feather-browser: foundation stub loaded {} (headless={}, render {}x{}, js={}, zoom={})",
+        "feather-browser: foundation stub loaded {} (headless={}, render {}x{}, js={}, zoom={}, text-scale={})",
         opts.url.as_deref().unwrap_or("about:blank"),
         opts.headless,
         width,
         height,
         !opts.no_js,
         webview.zoom(),
+        webview.text_scale(),
     );
     ExitCode::SUCCESS
 }
@@ -357,6 +390,27 @@ mod tests {
         assert!(parse_args(&["--zoom=0".into()]).is_err());
         assert!(parse_args(&["--zoom=-1".into()]).is_err());
     }
+    #[test]
+    fn parses_g3_text_scaling_flags() {
+        let opts = parse_args(&[
+            "--text-scale=1.5".into(),
+            "--min-font-size=14".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert_eq!(opts.text_scale, Some(1.5));
+        assert_eq!(opts.min_font_size, Some(14.0));
+        // 0 disables the floor (valid); negatives/garbage are usage errors.
+        let opts =
+            parse_args(&["--min-font-size=0".into(), "https://example.org".into()]).expect("parse");
+        assert_eq!(opts.min_font_size, Some(0.0));
+        assert!(parse_args(&["--text-scale=abc".into()]).is_err());
+        assert!(parse_args(&["--text-scale=0".into()]).is_err());
+        assert!(parse_args(&["--text-scale=-1".into()]).is_err());
+        assert!(parse_args(&["--min-font-size=-1".into()]).is_err());
+        assert!(parse_args(&["--min-font-size=abc".into()]).is_err());
+    }
+
     #[test]
     fn parses_a13_color_scheme_flag() {
         let opts = parse_args(&["--color-scheme=dark".into(), "https://example.org".into()])
