@@ -6,6 +6,16 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **G3 text-scaling engine + shell leg (feat/p3-nextleg11-g3-textscale):**
+  host `text_scale` (100–200%, clamped 1.0–2.0, ACCESSIBILITY §2) +
+  `min_font_size` floor (default 12px, 0 = off) scale/floor every
+  computed `font-size` on load and at runtime (recompute from the
+  retained stylesheet snapshot, no refetch; `em`/line-height follow
+  via layout). Independent of page zoom (FR-D5 25–500%): neither
+  moves the other's state or the CSS viewport width. A13 scheme
+  switches preserve the scale. Shell `--text-scale=` /
+  `--min-font-size=`. G3 → IN_PROGRESS (E-026) — no PASS claimed;
+  high-contrast leg, shell E2E and manual QA remain follow-ups.
 - **F5 Permissions engine + shell leg (feat/p3-nextleg4-f5-permissions):**
   `PermissionPolicy`/`PermissionDecision` (Prompt/Granted/Denied,
   deny-by-default with prompt, SECURITY §6) keyed by

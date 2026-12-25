@@ -34,6 +34,15 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-D3 Find-in-page: highlight all, count, next/prev, case-insensitive.
 - FR-D4 Downloads: progress, pause/cancel, open-when-done, save-dialog.
 - FR-D5 Zoom 25–500%, per-origin memory optional.
+- FR-G3 Text scaling (G3 leg): host `text_scale` (builder +
+  `set_text_scale`, clamped 100–200% per ACCESSIBILITY §2) scales
+  every computed `font-size` on load and at runtime (recompute from
+  retained CSS, no refetch; `em`/line-height follow), with a
+  `min_font_size` floor (default 12px, 0 = off). Independent of
+  page zoom (FR-D5): text scale never moves the CSS viewport width
+  or the paint-list scale. Shell `--text-scale=`/`--min-font-size=`.
+  High-contrast theme leg, shell E2E and manual QA remain
+  follow-ups — G3 stays IN_PROGRESS, no PASS claim.
 - FR-A13 Dark mode (`prefers-color-scheme`): host scheme (light default,
   builder `color_scheme` / `set_color_scheme`) drives `@media
   (prefers-color-scheme: light|dark)` matching on every load; runtime
