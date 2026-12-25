@@ -6,6 +6,18 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **G5 localized UI strings shell leg (feat/p3-nextleg23-g5-i18n):**
+  `canonical_locale()` + `BUILTIN_LOCALES` normalize locale tags
+  (`DE-AT`/`de_AT`/padded → bundled `de`, unknown/empty → `en`) so
+  case/region never silently falls back; `LocalizedStrings::
+  with_overrides()` merges host-supplied `{key:value}` tables (blank
+  keys skipped). Shell `feather-browser` validates `--locale=`,
+  `--strings=PATH` loads a JSON override file merged over
+  `builtin_strings(locale)`, `--dump-strings` prints the merged
+  table (sorted `key<TAB>value`) and exits. Fluent/gettext files,
+  plural/date-number formatting, and settings persistence of the
+  override path remain follow-ups. G5 stays IN_PROGRESS — no PASS
+  claimed. CI-only verification (cargo fmt only locally).
 - **E2 JS↔host IPC engine + shell leg (feat/p3-nextleg17-e2-ipc, IN_PROGRESS — pending CI, E-030):**
   `window.feather.invoke(method, args)` queues a page→host invoke
   (JSON args, 16 MB cap) drained after load/`eval`/event-loop turn;

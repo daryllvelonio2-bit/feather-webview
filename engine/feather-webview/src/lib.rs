@@ -889,11 +889,36 @@ pub struct LocalizedStrings {
     pub strings: std::collections::HashMap<String, String>,
 }
 
+/// Locales with a bundled partial table (G5). `en` is the complete
+/// fallback every other locale merges under; unknown primaries
+/// resolve to `en` (see [`canonical_locale`]).
+pub const BUILTIN_LOCALES: &[&str] = &["en", "de", "es"];
+
+/// Canonicalize a BCP-47-ish locale tag for the G5 resolver: trim,
+/// lowercase first subtag, `-`/`_` separators, empty/whitespace →
+/// `en`. Examples: `DE-AT` → `de`, `de_AT` → `de`, `es-419` → `es`,
+/// `fr` → `fr` (unknown primaries keep their tag so callers can audit
+/// them; table lookup falls back to `en`).
+pub fn canonical_locale(locale: &str) -> String {
+    let primary = locale
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if primary.is_empty() {
+        "en".to_string()
+    } else {
+        primary
+    }
+}
+
 /// Built-in string bundles (G5): en fallback always present; de/es are
 /// partial translations proving the externalization seam (shell loads
 /// real Fluent/gettext files from P3 per ACCESSIBILITY §5 — this leg
 /// ships the engine-side resolver + bundled en/de/es tables).
 pub fn builtin_strings(locale: &str) -> LocalizedStrings {
+    let canonical = canonical_locale(locale);
     let en: &[(&str, &str)] = &[
         ("tab.new", "New tab"),
         ("address.placeholder", "Search or enter address"),
@@ -923,7 +948,7 @@ pub fn builtin_strings(locale: &str) -> LocalizedStrings {
         ("forward", "Adelante"),
         ("reload", "Recargar"),
     ];
-    let base: &[(&str, &str)] = match locale.split(['-', '_']).next().unwrap_or("en") {
+    let base: &[(&str, &str)] = match canonical.as_str() {
         "de" => de,
         "es" => es,
         _ => en,
@@ -936,7 +961,7 @@ pub fn builtin_strings(locale: &str) -> LocalizedStrings {
         strings.insert(k.to_string(), v.to_string());
     }
     LocalizedStrings {
-        locale: locale.to_string(),
+        locale: canonical,
         strings,
     }
 }
@@ -958,6 +983,19 @@ impl LocalizedStrings {
             .filter(|k| !self.strings.contains_key(*k))
             .cloned()
             .collect()
+    }
+    /// Merge host/shell-supplied overrides on top (G5 loader seam):
+    /// override values win for their keys, new keys pass through,
+    /// empty keys are dropped (never stored, never panic). Overrides
+    /// cannot remove builtin keys — `get` still falls back to the
+    /// key itself for anything absent. The locale tag is kept.
+    pub fn with_overrides(mut self, overrides: &std::collections::HashMap<String, String>) -> Self {
+        for (key, value) in overrides {
+            if !key.trim().is_empty() {
+                self.strings.insert(key.clone(), value.clone());
+            }
+        }
+        self
     }
 }
 

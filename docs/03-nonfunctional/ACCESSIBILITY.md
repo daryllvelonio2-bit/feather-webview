@@ -53,7 +53,11 @@ UI strings externalized (Fluent or gettext-style files) from P3; layout RTL-awar
 **P4 legs:** G5 engine resolver `builtin_strings(locale)` merges bundled
 en/de/es tables with en fallback (unknown locale → en; missing key →
 key itself) — the externalization audit seam the Fluent/gettext loader
-plugs into. G4: `direction` computed property (inherited) flips
+plugs into. **Shell leg (nextleg23):** `canonical_locale` normalizes
+tags (`DE-AT`/`de_AT` → `de`, unknown/empty → `en`); feather-browser
+validates `--locale=`, loads `--strings=PATH` JSON overrides merged
+over the builtin table, and `--dump-strings` audits the merge before
+any webview starts. G4: `direction` computed property (inherited) flips
 `text-align: start/end` in layout; `feather-text` adds bidi-lite
 (first-strong, directional runs, visual order for RTL base) and
 grapheme-lite clusters (ZWJ/skin-tone/variation folded). Full UAX#9/UAX#29,

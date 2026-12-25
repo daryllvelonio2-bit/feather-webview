@@ -13,6 +13,10 @@
 //! `bookmarks.json` under `--profile`, FR-D2); see `history` module.
 //! D7 leg: `--profile=DIR` settings (`<dir>/settings.json`) seed the
 //! engine options; CLI flags win over stored values.
+//! G5 leg: `--locale=TAG` validates a BCP-47-ish tag, `--strings=PATH`
+//! loads a JSON override file merged over `builtin_strings(locale)`,
+//! `--dump-strings` prints the merged table (`key<TAB>value`, sorted)
+//! and exits — the Fluent/gettext loader seam (ACCESSIBILITY §5).
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -52,6 +56,8 @@ Options:
   --no-js                  run with JavaScript disabled (static viewer)
   --reduced-motion         honor prefers-reduced-motion (X5)
   --locale=TAG             UI locale tag, e.g. de (G5)
+  --strings=PATH           JSON {key:value} UI-string overrides merged over builtin_strings(locale) (G5)
+  --dump-strings           print merged UI strings (key<TAB>value, sorted) and exit (G5)
   --color-scheme=SCHEME    light (default) or dark (A13)
   --contrast=PREF          no-preference (default), more, or custom (G3)
   --user-agent=UA          override the user agent
@@ -97,6 +103,8 @@ struct Options {
     no_js: bool,
     reduced_motion: bool,
     locale: Option<String>,
+    strings_path: Option<String>,
+    dump_strings: bool,
     color_scheme: Option<feather_webview::ColorScheme>,
     contrast_preference: Option<feather_webview::ContrastPreference>,
     user_agent: Option<String>,
@@ -169,7 +177,24 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
         } else if arg == "--reduced-motion" {
             opts.reduced_motion = true;
         } else if let Some(v) = arg.strip_prefix("--locale=") {
+            // G5 shell leg: a BCP-47-ish tag (letters/digits with
+            // `-`/`_` separators, non-empty); garbage is a usage
+            // error (exit 2), never silently coerced. Canonical
+            // lowercase-primary resolution lives in the engine
+            // (`canonical_locale`); the tag as typed is persisted.
+            if !valid_locale_tag(v) {
+                return Err(());
+            }
             opts.locale = Some(v.to_owned());
+        } else if let Some(v) = arg.strip_prefix("--strings=") {
+            // G5 shell leg: JSON override file path (loaded at
+            // startup; unreadable/malformed = usage error, exit 2).
+            if v.is_empty() {
+                return Err(());
+            }
+            opts.strings_path = Some(v.to_owned());
+        } else if arg == "--dump-strings" {
+            opts.dump_strings = true;
         } else if let Some(v) = arg.strip_prefix("--color-scheme=") {
             opts.color_scheme = Some(match v.to_ascii_lowercase().as_str() {
                 "light" => feather_webview::ColorScheme::Light,
@@ -235,6 +260,36 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
     Ok(opts)
 }
 
+/// G5 locale-tag validation (shell leg): non-empty, ASCII
+/// letters/digits with `-`/`_` separators (e.g. `de`, `de-AT`,
+/// `zh_Hant`). Anything else is a usage error at parse time.
+fn valid_locale_tag(tag: &str) -> bool {
+    let tag = tag.trim();
+    !tag.is_empty()
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// G5 string-override loader: read a JSON `{key: value}` object from
+/// `path`; `Err(())` (exit 2) on unreadable/malformed/non-string
+/// values. Empty keys are dropped by the engine merge, never panic.
+fn load_string_overrides(path: &str) -> Result<std::collections::HashMap<String, String>, ()> {
+    let text = std::fs::read_to_string(path).map_err(|_| ())?;
+    parse_string_overrides(&text)
+}
+
+fn parse_string_overrides(text: &str) -> Result<std::collections::HashMap<String, String>, ()> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| ())?;
+    let obj = value.as_object().ok_or(())?;
+    let mut out = std::collections::HashMap::new();
+    for (key, val) in obj {
+        let val = val.as_str().ok_or(())?;
+        out.insert(key.clone(), val.to_owned());
+    }
+    Ok(out)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opts = match parse_args(&args) {
@@ -251,6 +306,33 @@ fn main() -> ExitCode {
     if opts.version {
         // CARGO_PKG_VERSION is injected by Cargo at build time (CI builds).
         println!("feather-browser {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+
+    // G5 shell leg: resolve UI strings (builtin en/de/es merged
+    // under --strings=PATH JSON overrides) and optionally dump +
+    // exit before any webview construction — the externalization
+    // seam a Fluent/gettext loader will plug into. Unreadable or
+    // malformed override files are a usage error (exit 2).
+    let eff_locale_for_dump = opts.locale.clone().unwrap_or_else(|| "en".to_string());
+    let overrides = match &opts.strings_path {
+        Some(path) => match load_string_overrides(path) {
+            Ok(map) => map,
+            Err(()) => {
+                eprint!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
+        None => std::collections::HashMap::new(),
+    };
+    let localized =
+        feather_webview::builtin_strings(&eff_locale_for_dump).with_overrides(&overrides);
+    if opts.dump_strings {
+        let mut keys: Vec<&String> = localized.strings.keys().collect();
+        keys.sort();
+        for key in keys {
+            println!("{}\t{}", key, localized.strings[key]);
+        }
         return ExitCode::SUCCESS;
     }
 
@@ -897,5 +979,40 @@ mod tests {
         assert!(opts.downloads);
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(!plain.downloads);
+    }
+
+    #[test]
+    fn parses_g5_locale_and_strings_flags() {
+        // G5 shell leg: valid BCP-47-ish tags pass as typed;
+        // garbage/empty is a usage error; --strings/--dump-strings
+        // default off.
+        assert!(valid_locale_tag("de"));
+        assert!(valid_locale_tag("de-AT"));
+        assert!(valid_locale_tag("zh_Hant"));
+        assert!(!valid_locale_tag(""));
+        assert!(!valid_locale_tag("  "));
+        assert!(!valid_locale_tag("de AT"));
+        assert!(!valid_locale_tag("de!"));
+        let opts = parse_args(&[
+            "--locale=DE-AT".into(),
+            "--strings=/tmp/over.json".into(),
+            "--dump-strings".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert_eq!(opts.locale.as_deref(), Some("DE-AT"));
+        assert_eq!(opts.strings_path.as_deref(), Some("/tmp/over.json"));
+        assert!(opts.dump_strings);
+        assert!(parse_args(&["--locale=".into()]).is_err());
+        assert!(parse_args(&["--locale=de AT".into()]).is_err());
+        assert!(parse_args(&["--strings=".into()]).is_err());
+        // Override parser: string map only; malformed/non-string err.
+        let map = parse_string_overrides(r#"{"back":"Retour","k":"v"}"#).expect("parse");
+        assert_eq!(map.get("back").map(String::as_str), Some("Retour"));
+        assert!(parse_string_overrides("not json").is_err());
+        assert!(parse_string_overrides(r#"{"back":1}"#).is_err());
+        assert!(parse_string_overrides(r#"["back"]"#).is_err());
+        // Unreadable path is a usage error, never a panic/default.
+        assert!(load_string_overrides("/nonexistent-feather-g5.json").is_err());
     }
 }
