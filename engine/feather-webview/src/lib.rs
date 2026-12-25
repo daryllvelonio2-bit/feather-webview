@@ -265,6 +265,17 @@ impl ReaderDocument {
     }
 }
 
+/// One find-in-page match (D5, FR-D3): a case-insensitive, non-overlapping
+/// occurrence of the query inside a single text node, in document order.
+/// `start`/`end` are byte offsets into that node's text, so a shell can
+/// highlight `text[start..end]` once it maps the node to paint geometry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindMatch {
+    pub node: feather_dom::NodeId,
+    pub start: usize,
+    pub end: usize,
+}
+
 /// Platform-neutral a11y node (G2). Hosts map role/name to platform APIs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct A11yNode {
@@ -517,6 +528,80 @@ const READER_BLOCK_TAGS: &[&str] = &[
     "div",
     "main",
 ];
+
+/// Find-in-page search (D5, FR-D3): every case-insensitive,
+/// non-overlapping occurrence of `query` in visible text nodes, in
+/// document order. Matches are per text node only — a query spanning
+/// element boundaries is not reported (that needs layout geometry,
+/// which the shell owns). `<script>`/`<style>`/`<noscript>`/`<head>`
+/// subtrees and `display:none` nodes/styles are skipped, mirroring the
+/// a11y tree. An empty/whitespace-only query yields no matches.
+/// ASCII case folding only (full Unicode folding is a G4 follow-up).
+pub fn find_in_page(
+    doc: &feather_dom::Document,
+    styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+    query: &str,
+) -> Vec<FindMatch> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let needle_lower = needle.to_ascii_lowercase();
+    let mut out = Vec::new();
+    fn walk(
+        doc: &feather_dom::Document,
+        styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+        id: feather_dom::NodeId,
+        needle_lower: &str,
+        out: &mut Vec<FindMatch>,
+    ) {
+        let node = match doc.node(id) {
+            Ok(node) => node,
+            Err(_) => return,
+        };
+        match &node.data {
+            feather_dom::NodeData::Text(text) => {
+                let lower = text.to_ascii_lowercase();
+                let mut from = 0usize;
+                while let Some(rel) = lower[from..].find(needle_lower) {
+                    let start = from + rel;
+                    let end = start + needle_lower.len();
+                    out.push(FindMatch {
+                        node: id,
+                        start,
+                        end,
+                    });
+                    from = end;
+                }
+            }
+            feather_dom::NodeData::Element(_) => {
+                let tag = doc.tag_name(id).to_ascii_lowercase();
+                if matches!(
+                    tag.as_str(),
+                    "script" | "style" | "noscript" | "head" | "title"
+                ) {
+                    return;
+                }
+                if let Some(style) = styles.get(&id) {
+                    if style.display == feather_css::Display::None {
+                        return;
+                    }
+                }
+                for &child in doc.children_of(id) {
+                    walk(doc, styles, child, needle_lower, out);
+                }
+            }
+            feather_dom::NodeData::Document => {
+                for &child in doc.children_of(id) {
+                    walk(doc, styles, child, needle_lower, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(doc, styles, doc.document_node(), &needle_lower, &mut out);
+    out
+}
 
 pub fn extract_reader(doc: &feather_dom::Document, title: Option<&str>) -> ReaderDocument {
     let mut blocks = Vec::new();
@@ -1623,6 +1708,15 @@ impl WebView {
     /// Autofocusable/interactive nodes in tab order (X5/G2-lite).
     pub fn focusable_nodes(&self) -> Vec<feather_dom::NodeId> {
         focusable_nodes(&self.document, &self.styles)
+    }
+
+    /// Find-in-page (D5, FR-D3): all case-insensitive matches of
+    /// `query` in the current document's visible text, in document
+    /// order. The shell owns the find bar, next/prev stepping,
+    /// counting display, and highlight painting (BOUNDARY §4); this
+    /// engine leg supplies the matches only. Empty query => none.
+    pub fn find_matches(&self, query: &str) -> Vec<FindMatch> {
+        find_in_page(&self.document, &self.styles, query)
     }
 
     /// Sample the current page's animations at `elapsed_ms` (A9).
