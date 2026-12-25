@@ -36,6 +36,7 @@ Options:
   --locale=TAG             UI locale tag, e.g. de (G5)
   --color-scheme=SCHEME    light (default) or dark (A13)
   --user-agent=UA          override the user agent
+  --proxy=URI              http CONNECT proxy, e.g. http://127.0.0.1:8080 (C6)
   --profile=DIR            profile/data directory
   --version                print version and exit
   --help                   print this help and exit
@@ -65,6 +66,7 @@ struct Options {
     locale: Option<String>,
     color_scheme: Option<feather_webview::ColorScheme>,
     user_agent: Option<String>,
+    proxy: Option<feather_webview::ProxyConfig>,
     profile: Option<String>,
     version: bool,
     help: bool,
@@ -137,6 +139,9 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.zoom = Some(scale);
         } else if let Some(v) = arg.strip_prefix("--user-agent=") {
             opts.user_agent = Some(v.to_owned());
+        } else if let Some(v) = arg.strip_prefix("--proxy=") {
+            // C6: invalid proxy = usage error (exit 2), never echoed.
+            opts.proxy = Some(feather_webview::ProxyConfig::new(v).map_err(|_| ())?);
         } else if let Some(v) = arg.strip_prefix("--profile=") {
             opts.profile = Some(v.to_owned());
         } else if arg.starts_with('-') {
@@ -178,6 +183,7 @@ fn main() -> ExitCode {
         reduced_motion: opts.reduced_motion,
         devtools_enabled: opts.cdp,
         https_only: opts.https_only,
+        proxy: opts.proxy.clone(),
         locale: opts.locale.clone(),
         color_scheme: opts.color_scheme,
         ..feather_webview::WebViewBuilder::new()
@@ -380,6 +386,24 @@ mod tests {
         assert!(opts.https_only);
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(!plain.https_only);
+    }
+
+    #[test]
+    fn parses_c6_proxy_flag() {
+        let opts = parse_args(&[
+            "--proxy=http://127.0.0.1:8080".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert_eq!(
+            opts.proxy.map(|p| p.redacted()),
+            Some("http://127.0.0.1:8080".to_string())
+        );
+        // Invalid / unsupported proxies are usage errors (exit 2).
+        assert!(parse_args(&["--proxy=socks5://127.0.0.1:1080".into()]).is_err());
+        assert!(parse_args(&["--proxy=".into()]).is_err());
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert_eq!(plain.proxy, None);
     }
 
     #[test]

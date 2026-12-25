@@ -60,6 +60,10 @@ pub enum Error {
     /// Response body exceeded the configured size cap.
     #[error("response body exceeds limit of {0} bytes")]
     BodyTooLarge(u64),
+    /// Host-supplied proxy URI is invalid (C6). Redacted: credentials
+    /// in the URI are never included in the message.
+    #[error("invalid proxy")]
+    InvalidProxy,
 }
 
 impl Error {
@@ -104,6 +108,10 @@ pub struct ClientOptions {
     pub max_body_bytes: u64,
     /// Third-party cookie policy (F3; default blocked, SECURITY §6).
     pub third_party_cookies: ThirdPartyCookies,
+    /// Proxy URI (C6), e.g. `http://127.0.0.1:8080`. Host-supplied
+    /// only — never read from the environment (PRIVACY). `None`
+    /// (default) = direct connections, ambient proxy env ignored.
+    pub proxy: Option<String>,
 }
 
 impl Default for ClientOptions {
@@ -114,7 +122,37 @@ impl Default for ClientOptions {
             timeout: DEFAULT_TIMEOUT,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             third_party_cookies: ThirdPartyCookies::default(),
+            proxy: None,
         }
+    }
+}
+
+/// Parse a host-supplied proxy URI (C6) into a `ureq` proxy.
+///
+/// Only `http://` (CONNECT) proxies are accepted in this leg — SOCKS
+/// needs the `socks-proxy` feature and stays a follow-up. The URI is
+/// trimmed, must carry a host, and is rejected otherwise; credentials
+/// are never echoed in errors ([`Error::InvalidProxy`]).
+pub fn parse_proxy(input: &str) -> Result<ureq::Proxy, Error> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(Error::InvalidProxy);
+    }
+    let proxy = ureq::Proxy::new(trimmed).map_err(|_| Error::InvalidProxy)?;
+    if proxy.protocol() != ureq::ProxyProtocol::Http || proxy.host().is_empty() {
+        return Err(Error::InvalidProxy);
+    }
+    Ok(proxy)
+}
+
+/// Redacted `scheme://host:port` form of a proxy URI for display
+/// (C6): credentials are stripped, so hosts may log it safely.
+/// Returns `None` when the URI does not parse.
+pub fn redacted_proxy_uri(input: &str) -> Option<String> {
+    let proxy = parse_proxy(input).ok()?;
+    match proxy.protocol() {
+        ureq::ProxyProtocol::Http => Some(format!("http://{}:{}", proxy.host(), proxy.port())),
+        other => Some(format!("{other:?}://{}:{}", proxy.host(), proxy.port())),
     }
 }
 
@@ -289,10 +327,19 @@ impl Loader {
             .http_status_as_error(false)
             .timeout_global(Some(options.timeout))
             .user_agent(ua.as_deref().unwrap_or(DEFAULT_USER_AGENT))
-            // Never inherit ambient proxy env vars: tests must hit the
-            // local fixture directly, and a webview downloading pages
-            // should not silently route through $HTTP_PROXY (PRIVACY).
-            .proxy(None)
+            // C6: host-supplied proxy only. Deliberately never
+            // inherit ambient proxy env vars (`Proxy::try_from_env`
+            // is not consulted): tests must hit the local fixture
+            // directly, and a webview must not silently route
+            // through $HTTP_PROXY (PRIVACY). An unparseable proxy
+            // degrades to direct (`None`) rather than panicking;
+            // hosts that surface validation use `parse_proxy`.
+            .proxy(
+                options
+                    .proxy
+                    .as_deref()
+                    .and_then(|uri| parse_proxy(uri).ok()),
+            )
             // No ureq cookie jar (feature disabled): the engine jar
             // below is the only cookie store, so F3 gating is total.
             .build();
