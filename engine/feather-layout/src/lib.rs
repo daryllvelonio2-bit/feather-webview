@@ -400,7 +400,7 @@ pub fn layout(
 /// paint uses the translation component for bounds. Percent translates
 /// resolve against the box's own border-box size.
 fn apply_transforms(b: &mut LayoutBox, styles: &HashMap<NodeId, ComputedStyle>, _font_size: f32) {
-    if matches!(doc_is_element(b), true) {
+    if doc_is_element(b) {
         if let Some(style) = styles.get(&b.node) {
             if !style.transform.is_none() {
                 let bw = b.rect.width;

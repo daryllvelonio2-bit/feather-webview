@@ -344,8 +344,14 @@ pub fn builtin_strings(locale: &str) -> LocalizedStrings {
 }
 
 impl LocalizedStrings {
+    pub fn get_or<'a>(&'a self, key: &'a str) -> &'a str {
+        self.strings.get(key).map(String::as_str).unwrap_or(key)
+    }
     pub fn get(&self, key: &str) -> &str {
-        self.strings.get(key).map(|s| s.as_str()).unwrap_or(key)
+        self.strings
+            .get(key)
+            .map(String::as_str)
+            .unwrap_or_default()
     }
     /// Keys present in en but missing in this locale (externalization audit).
     pub fn missing_keys(&self) -> Vec<String> {
