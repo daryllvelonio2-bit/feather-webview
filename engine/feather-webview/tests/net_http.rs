@@ -352,10 +352,19 @@ fn f3_default_blocks_third_party_subresource_cookies_via_webview() {
     assert!(!webview.third_party_cookies().allows_cross_site());
     webview.load_url(&server.url("/page")).expect("load page");
     // First-party document + same-site stylesheet: both cookies flow.
+    // (`/sub.css` is hit twice — the stylesheet fetch that *sets*
+    // `sub=1` can only carry `top=1`; the later top-level load is
+    // the one that proves `sub=1` was stored and sent.)
     webview.load_url(&server.url("/sub.css")).expect("load sub");
     let sent = server.captured();
-    let sub_req = sent.iter().find(|r| r.path == "/sub.css").expect("sub req");
-    let cookie = sub_req.header("cookie").unwrap_or("");
+    let sub_path: Vec<&CapturedRequest> = sent.iter().filter(|r| r.path == "/sub.css").collect();
+    assert_eq!(sub_path.len(), 2, "stylesheet fetch + top-level load");
+    let first_cookie = sub_path[0].header("cookie").unwrap_or("");
+    assert!(
+        first_cookie.contains("top=1"),
+        "top cookie sent to stylesheet: {first_cookie:?}"
+    );
+    let cookie = sub_path[1].header("cookie").unwrap_or("");
     assert!(cookie.contains("top=1"), "top cookie sent: {cookie:?}");
     assert!(
         cookie.contains("sub=1"),

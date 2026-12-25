@@ -1885,7 +1885,7 @@ fn fetch_subresource(
     }
     if is_absolute_http {
         let loader = loader?;
-        let response = loader.get(src).ok()?;
+        let response = loader.get_for_top_site(src, base_url, &[]).ok()?;
         if response.body.len() as u64 > MAX {
             return None;
         }
@@ -1893,7 +1893,7 @@ fn fetch_subresource(
     }
     if let Some(loader_ref) = loader {
         let absolute = resolve_resource(base_url, src)?;
-        let response = loader_ref.get(&absolute).ok()?;
+        let response = loader_ref.get_for_top_site(&absolute, base_url, &[]).ok()?;
         if response.body.len() as u64 > MAX {
             return None;
         }
