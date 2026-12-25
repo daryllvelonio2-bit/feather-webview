@@ -91,6 +91,11 @@ jobs:
           # worst-case scan). Same tiny sample budget as engine_smoke;
           # numbers are directional until a quiet-machine run.
           cargo bench -p feather-benches --bench cache_hit -- --warm-up-time 1 --measurement-time 2 --sample-size 10
+          # Speedup lane 16 (A1/X3): comment-heavy HTML parse
+          # (bulk `--` scan + allocation-free starts_with). Same
+          # tiny sample budget; numbers are directional until a
+          # quiet-machine run.
+          cargo bench -p feather-benches --bench html_parse -- --warm-up-time 1 --measurement-time 2 --sample-size 10
       - name: Archive bench results
         uses: actions/upload-artifact@v4
         with:
