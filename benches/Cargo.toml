@@ -14,6 +14,10 @@ name = "engine_smoke"
 harness = false
 
 [[bench]]
+name = "find_matches"
+harness = false
+
+[[bench]]
 name = "cache_hit"
 harness = false
 

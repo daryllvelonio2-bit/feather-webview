@@ -6,6 +6,17 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **D5 find-in-page speedup leg (feat/lane12-speedup, IN_PROGRESS — pending CI, E-034; rebased onto origin/main 2b292e0 — #58 C3-perf + #61 paint-perf kept):**
+  `find_in_page` now compares candidate windows in place with ASCII
+  case folding instead of allocating a lowercased copy of every
+  visited text node (and tag) per query, and the find cursor no
+  longer clones/retains a match snapshot — it stores only the
+  trimmed query + selected index (`find_current`/`find_step`
+  always re-scanned). Byte offsets, non-overlapping stride, skip
+  rules, and cursor semantics are unchanged (FR-X2 lossless). New
+  pin tests (multibyte byte-exact offsets, mixed-case `<SCRIPT>`
+  skip) + nightly Criterion bench `find_matches`. D5 stays
+  IN_PROGRESS — no PASS claimed.
 - **C3 cache-hit speedup leg (feat/lane10-nextleg; C3 stays IN_PROGRESS — no PASS claimed):**
   the RFC 9111 in-memory cache serving path in `feather-net` is now
   allocation-free and single-pass, with byte-identical observable

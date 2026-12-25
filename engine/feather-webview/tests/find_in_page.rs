@@ -159,6 +159,37 @@ fn d5_find_before_any_search_or_load_is_empty_not_panic() {
 }
 
 #[test]
+fn d5_find_unicode_text_offsets_stay_byte_exact() {
+    // Lane-12 speedup pin: the in-place scan must keep byte offsets
+    // exact on multibyte text (ASCII folding only; a mid-char window
+    // start never matches, and matched windows slice cleanly).
+    let webview = load("<p>café CAFÉ café</p>");
+    let matches = webview.find_matches("caf");
+    assert_eq!(matches.len(), 3, "matches: {matches:?}");
+    for m in &matches {
+        assert_eq!(m.end - m.start, 3);
+        let text = webview.document().text_content(m.node);
+        assert!(text[m.start..m.end].eq_ignore_ascii_case("caf"));
+    }
+    // Untouched needle inside multibyte run: offsets are byte-based.
+    let webview = load("<p>éé needle éé</p>");
+    let matches = webview.find_matches("NEEDLE");
+    assert_eq!(matches.len(), 1);
+    let text = webview.document().text_content(matches[0].node);
+    assert_eq!(&text[matches[0].start..matches[0].end], "needle");
+    assert_eq!(matches[0].start, "éé ".len());
+}
+
+#[test]
+fn d5_find_script_style_tags_skipped_case_insensitively() {
+    // Tag skip is eq_ignore_ascii_case in place (no lowercase copy):
+    // mixed-case <SCRIPT> must still be excluded.
+    let webview = load("<p>visible needle</p><SCRIPT>var needle = 1;</SCRIPT>");
+    let matches = webview.find_matches("needle");
+    assert_eq!(matches.len(), 1, "matches: {matches:?}");
+}
+
+#[test]
 fn d5_find_revalidates_after_dom_mutation_via_eval() {
     // JS can mutate the DOM after the search; find_current must clamp
     // a stranded index to the last live match, never point at a

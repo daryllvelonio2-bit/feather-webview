@@ -1213,6 +1213,13 @@ const READER_BLOCK_TAGS: &[&str] = &[
 /// subtrees and `display:none` nodes/styles are skipped, mirroring the
 /// a11y tree. An empty/whitespace-only query yields no matches.
 /// ASCII case folding only (full Unicode folding is a G4 follow-up).
+///
+/// Speedup leg (lane 12, FR-X2 lossless): the scan compares bytes in
+/// place (`eq_ignore_ascii_case` on each candidate window) instead of
+/// allocating a lowercased copy of every text node (and a lowercased
+/// copy of every tag) per query. Byte-identical results: ASCII
+/// folding preserves byte offsets exactly, non-overlapping stride
+/// and skip rules are unchanged.
 pub fn find_in_page(
     doc: &feather_dom::Document,
     styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
@@ -1222,13 +1229,12 @@ pub fn find_in_page(
     if needle.is_empty() {
         return Vec::new();
     }
-    let needle_lower = needle.to_ascii_lowercase();
     let mut out = Vec::new();
     fn walk(
         doc: &feather_dom::Document,
         styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
         id: feather_dom::NodeId,
-        needle_lower: &str,
+        needle: &str,
         out: &mut Vec<FindMatch>,
     ) {
         let node = match doc.node(id) {
@@ -1237,25 +1243,36 @@ pub fn find_in_page(
         };
         match &node.data {
             feather_dom::NodeData::Text(text) => {
-                let lower = text.to_ascii_lowercase();
+                let needle_bytes = needle.as_bytes();
                 let mut from = 0usize;
-                while let Some(rel) = lower[from..].find(needle_lower) {
-                    let start = from + rel;
-                    let end = start + needle_lower.len();
-                    out.push(FindMatch {
-                        node: id,
-                        start,
-                        end,
-                    });
-                    from = end;
+                while from + needle_bytes.len() <= text.len() {
+                    // Only char boundaries can start a match: the
+                    // needle's first byte is ASCII-folded, so a
+                    // window starting mid-char (continuation byte)
+                    // never equals -- but slicing is avoided entirely,
+                    // so no boundary check is needed for safety.
+                    let window = &text.as_bytes()[from..from + needle_bytes.len()];
+                    if window.eq_ignore_ascii_case(needle_bytes) {
+                        let end = from + needle_bytes.len();
+                        out.push(FindMatch {
+                            node: id,
+                            start: from,
+                            end,
+                        });
+                        from = end;
+                    } else {
+                        from += 1;
+                    }
                 }
             }
             feather_dom::NodeData::Element(_) => {
-                let tag = doc.tag_name(id).to_ascii_lowercase();
-                if matches!(
-                    tag.as_str(),
-                    "script" | "style" | "noscript" | "head" | "title"
-                ) {
+                let tag = doc.tag_name(id);
+                if tag.eq_ignore_ascii_case("script")
+                    || tag.eq_ignore_ascii_case("style")
+                    || tag.eq_ignore_ascii_case("noscript")
+                    || tag.eq_ignore_ascii_case("head")
+                    || tag.eq_ignore_ascii_case("title")
+                {
                     return;
                 }
                 if let Some(style) = styles.get(&id) {
@@ -1264,18 +1281,18 @@ pub fn find_in_page(
                     }
                 }
                 for &child in doc.children_of(id) {
-                    walk(doc, styles, child, needle_lower, out);
+                    walk(doc, styles, child, needle, out);
                 }
             }
             feather_dom::NodeData::Document => {
                 for &child in doc.children_of(id) {
-                    walk(doc, styles, child, needle_lower, out);
+                    walk(doc, styles, child, needle, out);
                 }
             }
             _ => {}
         }
     }
-    walk(doc, styles, doc.document_node(), &needle_lower, &mut out);
+    walk(doc, styles, doc.document_node(), needle, &mut out);
     out
 }
 
@@ -1907,14 +1924,18 @@ pub struct WebView {
     /// tab order so a cursor stranded by JS DOM mutation reads as
     /// unfocused instead of pointing at a vanished node.
     focused_node_id: Option<feather_dom::NodeId>,
-    /// D5 find cursor (FR-D3): `(trimmed query, selected index,
-    /// snapshot of the matches the index refers to)`. Mirrors the G1
-    /// focus cursor: reset on every load and on `close`; the accessors
-    /// revalidate against a fresh `find_in_page` scan so a cursor
-    /// stranded by JS DOM mutation reads as no selection instead of
-    /// pointing at a vanished match. Highlight painting of the
-    /// selected match is shell work (BOUNDARY §4).
-    find_cursor: Option<(String, usize, Vec<FindMatch>)>,
+    /// D5 find cursor (FR-D3): `(trimmed query, selected index)`.
+    /// Mirrors the G1 focus cursor: reset on every load and on
+    /// `close`; the accessors revalidate against a fresh
+    /// `find_in_page` scan so a cursor stranded by JS DOM mutation
+    /// reads as no selection instead of pointing at a vanished
+    /// match. No match snapshot is retained (lane-12 speedup,
+    /// FR-X2): the previous `Vec<FindMatch>` clone was never read —
+    /// `find_current`/`find_step` always re-scanned — so the cursor
+    /// stores only the query + index and results are never cloned
+    /// on `find`/`find_step`. Highlight painting of the selected
+    /// match is shell work (BOUNDARY §4).
+    find_cursor: Option<(String, usize)>,
     /// E5 custom protocol handlers keyed by lowercased scheme
     /// (without `:`). Host-registered via
     /// [`WebView::register_protocol_handler`]; consulted before the
@@ -3784,14 +3805,14 @@ impl WebView {
     /// [`WebView::find_matches`]; highlight painting stays shell work.
     pub fn find(&mut self, query: &str) -> FindResults {
         let matches = self.find_matches(query);
-        let needle = query.trim().to_owned();
+        let needle = query.trim();
         self.find_cursor = if matches.is_empty() || needle.is_empty() {
             None
         } else {
-            Some((needle, 0, matches.clone()))
+            Some((needle.to_owned(), 0))
         };
         FindResults {
-            current: self.find_cursor.as_ref().map(|(_, i, _)| *i),
+            current: self.find_cursor.as_ref().map(|(_, i)| *i),
             matches,
         }
     }
@@ -3811,7 +3832,7 @@ impl WebView {
                 current: None,
             };
         }
-        let Some((query, index, _snapshot)) = &self.find_cursor else {
+        let Some((query, index)) = &self.find_cursor else {
             return FindResults {
                 matches: Vec::new(),
                 current: None,
@@ -3842,7 +3863,7 @@ impl WebView {
                 current: None,
             };
         }
-        let Some((query, index, _snapshot)) = &self.find_cursor else {
+        let Some((query, index)) = &self.find_cursor else {
             return FindResults {
                 matches: Vec::new(),
                 current: None,
@@ -3865,7 +3886,7 @@ impl WebView {
             (true, 0) => matches.len() - 1,
             (true, i) => i - 1,
         };
-        self.find_cursor = Some((query, next, matches.clone()));
+        self.find_cursor = Some((query, next));
         FindResults {
             matches,
             current: Some(next),
