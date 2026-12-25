@@ -4,8 +4,11 @@
 //! Engine-public-API only (ENGINE-BOUNDARY E3): imports `feather_webview`
 //! alone. Trust no local-build evidence (AGENTS.md §2.2 — CI proves these).
 
+use std::collections::HashMap;
+
 use feather_webview::{
-    builtin_strings, contrast_ratio, HeadlessWebView, ReaderBlock, SandboxPolicy, WebViewBuilder,
+    builtin_strings, canonical_locale, contrast_ratio, HeadlessWebView, ReaderBlock, SandboxPolicy,
+    WebViewBuilder, BUILTIN_LOCALES,
 };
 
 #[test]
@@ -188,6 +191,35 @@ fn g5_i18n_fallback_chain() {
     assert_eq!(de.get("menu.settings"), "Settings"); // en fallback merged
     assert_eq!(de.get("missing.key"), "missing.key");
     assert!(de.missing_keys().is_empty()); // merged fallback covers en keys
+}
+
+#[test]
+fn g5_canonical_locale_and_override_merge() {
+    // Canonicalization: case + region/underscore variants resolve to
+    // the bundled primary; empty/whitespace -> en.
+    assert_eq!(canonical_locale("DE-AT"), "de");
+    assert_eq!(canonical_locale("de_AT"), "de");
+    assert_eq!(canonical_locale("es-419"), "es");
+    assert_eq!(canonical_locale("  "), "en");
+    assert_eq!(canonical_locale(""), "en");
+    assert_eq!(BUILTIN_LOCALES, &["en", "de", "es"]);
+    let de_at = builtin_strings("DE-AT");
+    assert_eq!(de_at.locale, "de");
+    assert_eq!(de_at.get("back"), "Zurück");
+    // Override merge: host values win, new keys pass through, empty
+    // keys dropped, builtin keys never removed.
+    let overrides: HashMap<String, String> = [
+        ("back".to_string(), "Retour".to_string()),
+        ("custom.key".to_string(), "Custom".to_string()),
+        ("".to_string(), "dropped".to_string()),
+    ]
+    .into_iter()
+    .collect();
+    let merged = builtin_strings("de").with_overrides(&overrides);
+    assert_eq!(merged.get("back"), "Retour");
+    assert_eq!(merged.get("custom.key"), "Custom");
+    assert_eq!(merged.get("menu.settings"), "Settings");
+    assert_eq!(merged.locale, "de");
 }
 
 #[test]

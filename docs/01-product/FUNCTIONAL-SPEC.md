@@ -158,6 +158,17 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-G5 i18n: `builtin_strings(locale)` — en fallback merged under
   de/es; unknown locale → en; unknown key → key. Fluent loader plugs in
   at the shell (ACCESSIBILITY §5).
+  **Shell leg (nextleg23):** `canonical_locale(tag)` in the engine
+  trims, maps `_`→`-`, lowercases the primary subtag and resolves to
+  a bundled locale (`en`/`de`/`es`, `BUILTIN_LOCALES`) otherwise `en`,
+  so `DE-AT`/`de_AT`/`  de  ` all resolve `de`; the shell validates
+  `--locale=` tags (ASCII BCP-47-ish, garbage → usage error exit 2),
+  `--strings=PATH` loads a bounded JSON `{key:value}` file merged via
+  `LocalizedStrings::with_overrides` (blank keys skipped), and
+  `--dump-strings` prints the merged table sorted and exits. Fluent/
+  gettext file formats, PluralRules/locale-aware date-number
+  formatting, and persisting the override path in settings remain
+  follow-ups. G5 stays IN_PROGRESS, no PASS claimed.
 - FR-X5 baseline (automated subset): `contrast_ratio` (WCAG ≥4.5:1
   check), font-size floor check, reduced-motion honoring; keyboard-only
   + Orca manual legs remain release-gate follow-ups.
