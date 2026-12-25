@@ -18,6 +18,17 @@ RELEASE.md.
   registered) instead of the emit+`Null` stub. Shell `--ipc`
   grants + registers `host.echo` (public API only). E2 stays
   IN_PROGRESS — no PASS claimed.
+- **E5 custom protocol handlers leg (feat/lane9-nextleg22-e5-protocol):**
+  host-registered per-scheme handlers (`register_protocol_handler` /
+  `unregister_protocol_handler` / `protocol_schemes`) dispatch
+  top-level `load_url` and stylesheet/image subresource fetches for
+  custom schemes (case-insensitive, optional trailing `:`);
+  built-in schemes refused (`InvalidUrl`); declined/oversize
+  (`>16 MiB`) responses fall through/degrade, never hard-error.
+  FR-E5 written; integration tests in `protocol_handlers.rs` +
+  `api_freeze.rs` lock. E5 stays IN_PROGRESS — no PASS claimed;
+  CI-only verification (no local builds per AGENTS.md §2.2;
+  `cargo fmt` only).
 - **A9 P4 follow-up: two-arg `skew()` + `grad` angles (feat/p4-a9-skew-grad-nextleg19):**
   `feather-css` now parses `skew(ax [, ay])` (CSS Transforms 1; `ay`
   defaults to 0, i.e. `skewX`). The combined form resolves to ONE spec

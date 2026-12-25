@@ -50,6 +50,29 @@ pub type StorageArea = std::collections::BTreeMap<String, String>;
 /// JSON value exchanged with JavaScript (API-SPEC §1/§4).
 pub type JsValue = serde_json::Value;
 
+/// E5 custom protocol handler (host-registered bytes for one scheme).
+///
+/// The handler is called with the full request URL for top-level
+/// [`WebView::load_url`] navigations and for stylesheet/image
+/// subresource fetches whose resolved scheme matches, and returns the
+/// response bytes (HTML for top-level loads, CSS/image bytes for
+/// subresources). Returning `None` means "not handled" — the request
+/// falls through to the built-in loader (never a hard error, so a
+/// handler can decline schemes it does not fully serve). Handlers are
+/// host-only: pages can never register or invoke them directly, and
+/// they run synchronously on the host thread during the load. Hosts
+/// must keep handlers cheap and total (no panics; a panicking handler
+/// unwinds the load). Stored behind [`Arc`] so load-path snapshots
+/// can dispatch without borrowing conflicts with the loader slot.
+pub type ProtocolHandler = Arc<dyn Fn(&str) -> Option<Vec<u8>>>;
+
+/// Maximum bytes a custom-protocol handler may return (top-level and
+/// subresource). Oversize responses are refused (treated as "not
+/// handled": subresources degrade to "not loaded", top-level loads
+/// fall through to the built-in handling, which errors for unknown
+/// schemes) so a hostile or buggy handler cannot exhaust host memory.
+pub const MAX_PROTOCOL_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Errors returned by the public embed API (API-SPEC §1).
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -1854,6 +1877,11 @@ pub struct WebView {
     /// pointing at a vanished match. Highlight painting of the
     /// selected match is shell work (BOUNDARY §4).
     find_cursor: Option<(String, usize, Vec<FindMatch>)>,
+    /// E5 custom protocol handlers keyed by lowercased scheme
+    /// (without `:`). Host-registered via
+    /// [`WebView::register_protocol_handler`]; consulted before the
+    /// built-in loaders on top-level and subresource fetches.
+    protocol_handlers: HashMap<String, ProtocolHandler>,
     stylesheet_snapshot: feather_css::Stylesheet,
     /// B7 Web Storage (WHATWG): origin-partitioned local/session
     /// areas. Local areas mirror `<data_dir>/storage/local.json`
@@ -1949,6 +1977,7 @@ impl WebView {
             proxy: builder.proxy.clone(),
             focused_node_id: None,
             find_cursor: None,
+            protocol_handlers: HashMap::new(),
             stylesheet_snapshot: feather_css::Stylesheet::default(),
             #[cfg(feature = "js")]
             web_storage: feather_js::WebStorage {
@@ -2036,6 +2065,19 @@ impl WebView {
         let handle = LoadHandle(self.next_load_id);
         self.next_load_id += 1;
         let lower = url.to_ascii_lowercase();
+        // E5 custom protocols: a host-registered scheme serves the
+        // top-level document before any built-in handling. Built-in
+        // schemes can never be registered (see
+        // `normalize_protocol_scheme`), so this never shadows
+        // http/https/file/data/about. A declined/oversize response
+        // falls through to the built-ins below, which error for
+        // unknown schemes.
+        if let Some(bytes) = dispatch_protocol(&self.protocol_handlers, url) {
+            let html = String::from_utf8_lossy(&bytes).into_owned();
+            let owned = url.to_owned();
+            self.load_html(&html, Some(&owned))?;
+            return Ok(handle);
+        }
         if lower == "about:blank" {
             self.load_html("", Some("about:blank"))?;
             return Ok(handle);
@@ -2240,9 +2282,13 @@ impl WebView {
                         if page_is_https && href.to_ascii_lowercase().starts_with("http://") {
                             continue; // mixed content blocked (SECURITY §6)
                         }
-                        if let Some(bytes) =
-                            fetch_subresource(Some(loader), href, &url, self.https_only)
-                        {
+                        if let Some(bytes) = fetch_subresource(
+                            Some(loader),
+                            href,
+                            &url,
+                            self.https_only,
+                            &self.protocol_handlers,
+                        ) {
                             css_text.push_str(&String::from_utf8_lossy(&bytes));
                             css_text.push('\n');
                         }
@@ -2268,11 +2314,25 @@ impl WebView {
             #[cfg(feature = "net")]
             {
                 let loader_slot = self.loader.as_mut();
-                collect_images(&doc, &mut self.styles, &url, loader_slot, self.https_only)
+                collect_images(
+                    &doc,
+                    &mut self.styles,
+                    &url,
+                    loader_slot,
+                    self.https_only,
+                    &self.protocol_handlers,
+                )
             }
             #[cfg(not(feature = "net"))]
             {
-                collect_images(&doc, &mut self.styles, &url, None, self.https_only)
+                collect_images(
+                    &doc,
+                    &mut self.styles,
+                    &url,
+                    None,
+                    self.https_only,
+                    &self.protocol_handlers,
+                )
             }
         };
         // A new document starts scrolled to the top.
@@ -2385,13 +2445,20 @@ impl WebView {
                         &url,
                         loader_slot,
                         self.https_only,
+                        &self.protocol_handlers,
                     );
                 }
                 #[cfg(not(feature = "net"))]
                 {
                     let adopted = self.document.clone_without_listeners();
-                    self.images =
-                        collect_images(&adopted, &mut self.styles, &url, None, self.https_only);
+                    self.images = collect_images(
+                        &adopted,
+                        &mut self.styles,
+                        &url,
+                        None,
+                        self.https_only,
+                        &self.protocol_handlers,
+                    );
                 }
             }
         }
@@ -3257,6 +3324,53 @@ impl WebView {
         self.https_only
     }
 
+    /// E5: registered custom-protocol schemes (lowercased, sorted
+    /// for determinism). Empty when no handler is registered.
+    pub fn protocol_schemes(&self) -> Vec<String> {
+        let mut schemes: Vec<String> = self.protocol_handlers.keys().cloned().collect();
+        schemes.sort_unstable();
+        schemes
+    }
+
+    /// E5: register (or replace) the host handler for one custom
+    /// URL scheme (e.g. `"app"` serves `app://page`). Host-only;
+    /// pages can never register handlers. Schemes are case
+    /// insensitive; a trailing `:` is accepted (`"app:"`). Built-in
+    /// schemes (`http`/`https`/`file`/`data`/`about`) are refused so
+    /// handlers can never shadow the engine's own loaders.
+    ///
+    /// The handler receives the full request URL and returns the
+    /// response bytes, or `None` to decline (fall through to the
+    /// built-in handling). Responses are capped at
+    /// [`MAX_PROTOCOL_RESPONSE_BYTES`]; oversize is treated as
+    /// declined. Applies to subsequent top-level and subresource
+    /// loads.
+    ///
+    /// # Errors
+    /// [`Error::InvalidUrl`] for an empty/malformed/built-in scheme,
+    /// [`Error::Closed`] after close.
+    pub fn register_protocol_handler(
+        &mut self,
+        scheme: &str,
+        handler: impl Fn(&str) -> Option<Vec<u8>> + 'static,
+    ) -> Result<(), Error> {
+        self.ensure_open()?;
+        let scheme = normalize_protocol_scheme(scheme)?;
+        self.protocol_handlers
+            .insert(scheme, Arc::new(handler) as ProtocolHandler);
+        Ok(())
+    }
+
+    /// E5: remove the handler for `scheme` (case insensitive).
+    /// Returns `true` when a handler was registered. Clearing an
+    /// unregistered/built-in scheme is a harmless `false`.
+    pub fn unregister_protocol_handler(&mut self, scheme: &str) -> bool {
+        let trimmed = scheme.trim().trim_end_matches(':');
+        self.protocol_handlers
+            .remove(&trimmed.to_ascii_lowercase())
+            .is_some()
+    }
+
     /// Enable/disable F4 HTTPS-only mode (host-only; pages cannot).
     /// Applies to subsequent loads/subresource fetches.
     pub fn set_https_only(&mut self, on: bool) {
@@ -3474,12 +3588,20 @@ impl WebView {
                 &url,
                 loader_slot,
                 self.https_only,
+                &self.protocol_handlers,
             );
         }
         #[cfg(not(feature = "net"))]
         {
             let adopted = self.document.clone_without_listeners();
-            self.images = collect_images(&adopted, &mut self.styles, &url, None, self.https_only);
+            self.images = collect_images(
+                &adopted,
+                &mut self.styles,
+                &url,
+                None,
+                self.https_only,
+                &self.protocol_handlers,
+            );
         }
     }
 
@@ -3893,6 +4015,53 @@ fn resolve_resource(base_url: &str, reference: &str) -> Option<String> {
     feather_net::resolve_url(base_url, reference).ok()
 }
 
+/// E5: normalize a host-supplied scheme for registration/lookup.
+/// Trims, lowercases, and strips an optional trailing `:`; rejects
+/// empty schemes and anything containing `:`/`/`/whitespace so a
+/// mistyped registration fails loudly instead of silently never
+/// matching. Built-in schemes (`http`/`https`/`file`/`data`/`about`)
+/// are refused at registration: handlers can never shadow the
+/// engine's own loaders (the fetch path consults the registry only
+/// for non-built-in schemes anyway — this is defense in depth).
+fn normalize_protocol_scheme(scheme: &str) -> Result<String, Error> {
+    let trimmed = scheme.trim().trim_end_matches(':');
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower
+            .chars()
+            .any(|c| c == ':' || c == '/' || c.is_whitespace())
+        || matches!(lower.as_str(), "http" | "https" | "file" | "data" | "about")
+    {
+        return Err(Error::InvalidUrl(format!(
+            "invalid protocol scheme: {scheme}"
+        )));
+    }
+    Ok(lower)
+}
+
+/// E5: scheme (lowercased, before the first `:`) of a URL-like
+/// string, if present. Returns `""` for scheme-less references.
+fn url_scheme(url: &str) -> &str {
+    match url.split_once(':') {
+        Some((scheme, _)) if !scheme.is_empty() => scheme,
+        _ => "",
+    }
+}
+
+/// E5: dispatch to the registered handler for `url`'s scheme.
+/// Returns the handler bytes capped at
+/// [`MAX_PROTOCOL_RESPONSE_BYTES`] (oversize = not handled), or
+/// `None` when no handler is registered / the handler declined.
+fn dispatch_protocol(handlers: &HashMap<String, ProtocolHandler>, url: &str) -> Option<Vec<u8>> {
+    let scheme = url_scheme(url).to_ascii_lowercase();
+    let handler = handlers.get(&scheme)?;
+    let bytes = handler(url)?;
+    if bytes.len() > MAX_PROTOCOL_RESPONSE_BYTES {
+        return None;
+    }
+    Some(bytes)
+}
+
 /// Fetch one subresource (or file/data resource) for document loading.
 ///
 /// `loader` is `None` for non-network bases: only `data:` and (for
@@ -3911,6 +4080,7 @@ fn fetch_subresource(
     src: &str,
     base_url: &str,
     https_only: bool,
+    protocol_handlers: &HashMap<String, ProtocolHandler>,
 ) -> Option<Vec<u8>> {
     const MAX: u64 = 16 * 1024 * 1024;
     let src = src.trim();
@@ -3919,6 +4089,14 @@ fn fetch_subresource(
     }
     if src.starts_with("data:") {
         return decode_data_uri(src);
+    }
+    // E5: host-registered custom schemes dispatch before any
+    // built-in/fallback path (non-built-in schemes only — the
+    // registry refuses built-ins at registration). Returning
+    // `None` (declined/oversize) falls through to the normal paths,
+    // which degrade to `None` for undecodable schemes.
+    if let Some(bytes) = dispatch_protocol(protocol_handlers, src) {
+        return Some(bytes);
     }
     let lower_src = src.to_ascii_lowercase();
     let is_absolute_http = lower_src.starts_with("http://") || lower_src.starts_with("https://");
@@ -4009,7 +4187,9 @@ fn collect_images(
     base_url: &str,
     loader: ImageLoader<'_>,
     https_only: bool,
+    protocol_handlers: &HashMap<String, ProtocolHandler>,
 ) -> HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> {
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         doc: &feather_dom::Document,
         id: feather_dom::NodeId,
@@ -4017,14 +4197,23 @@ fn collect_images(
         base_url: &str,
         loader: &mut ImageLoader<'_>,
         https_only: bool,
+        protocol_handlers: &HashMap<String, ProtocolHandler>,
         out: &mut HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
     ) {
         if doc.tag_name(id) == "img" {
             let src = doc.get_attr(id, "src").unwrap_or("");
             #[cfg(feature = "net")]
-            let bytes = fetch_subresource(loader.as_deref_mut(), src, base_url, https_only);
+            let bytes = fetch_subresource(
+                loader.as_deref_mut(),
+                src,
+                base_url,
+                https_only,
+                protocol_handlers,
+            );
             #[cfg(not(feature = "net"))]
-            let bytes = decode_data_uri(src).or_else(|| resolve_file_resource(src, base_url));
+            let bytes = dispatch_protocol(protocol_handlers, src.trim())
+                .or_else(|| decode_data_uri(src))
+                .or_else(|| resolve_file_resource(src, base_url));
             if let Some(bytes) = bytes {
                 if let Ok(data) = feather_paint::decode_image(&bytes) {
                     let iw = data.width as f32;
@@ -4063,7 +4252,16 @@ fn collect_images(
             }
         }
         for &child in doc.children_of(id) {
-            walk(doc, child, styles, base_url, loader, https_only, out);
+            walk(
+                doc,
+                child,
+                styles,
+                base_url,
+                loader,
+                https_only,
+                protocol_handlers,
+                out,
+            );
         }
     }
     let mut out = HashMap::new();
@@ -4075,6 +4273,7 @@ fn collect_images(
         base_url,
         &mut loader_slot,
         https_only,
+        protocol_handlers,
         &mut out,
     );
     out
