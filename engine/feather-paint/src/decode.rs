@@ -80,9 +80,7 @@ fn to_rgba(color: png::ColorType, data: &[u8], count: usize) -> Result<Vec<u8>, 
             }
             Ok(rgba)
         }
-        png::ColorType::Indexed => {
-            return Err(Error::Decode("palette image was not expanded".into()));
-        }
+        png::ColorType::Indexed => Err(Error::Decode("palette image was not expanded".into())),
     }
 }
 
