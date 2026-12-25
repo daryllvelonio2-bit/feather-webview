@@ -273,6 +273,18 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // A12 print leg (shell): --print-pdf=PATH writes the engine PDF
+    // (API-SPEC §5) and exits; generation is engine-only (E3).
+    if let Some(path) = &opts.print_pdf {
+        match webview.print_to_pdf_file(std::path::Path::new(path)) {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("feather-browser: print-pdf failed: {err}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+
     let (width, height, _rgba) = webview.render_offscreen();
     println!(
         "feather-browser: foundation stub loaded {} (headless={}, render {}x{}, js={}, zoom={})",
@@ -389,5 +401,17 @@ mod tests {
         assert!(opts.focus_order);
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(!plain.focus_order);
+    }
+
+    #[test]
+    fn parses_a12_print_pdf_flag() {
+        let opts = parse_args(&[
+            "--print-pdf=out.pdf".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert_eq!(opts.print_pdf.as_deref(), Some("out.pdf"));
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(plain.print_pdf.is_none());
     }
 }

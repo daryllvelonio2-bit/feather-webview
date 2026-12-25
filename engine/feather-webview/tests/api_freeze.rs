@@ -151,6 +151,10 @@ fn freeze_method_signatures_and_stub_semantics() {
     let (w, h, rgba) = webview.render_offscreen();
     assert_eq!((w, h), webview.size());
     assert_eq!(rgba.len(), w as usize * h as usize * 4);
+    // A12 print leg: PDF 1.4 bytes from the same page (header exercised
+    // in tests/print_pdf.rs; pinned here so renaming breaks freeze first).
+    let pdf = webview.print_to_pdf().expect("a12 print");
+    assert!(pdf.starts_with(b"%PDF-1.4"));
     let _ = webview.run_event_loop_turn();
     let value: JsValue = serde_json::json!({"ok": true});
     assert!(webview.invoke_handler("freeze.ping", value).is_ok());

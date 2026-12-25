@@ -11,11 +11,13 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod decode;
+pub mod pdf;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use decode::{decode_image, decode_jpeg, decode_png, ImageData, MAX_DECODED_PIXELS};
+pub use pdf::render_paint_list_pdf;
 use feather_css::Color;
 use feather_layout::{BoxKind, LayoutBox, Rect};
 
