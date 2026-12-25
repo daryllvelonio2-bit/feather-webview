@@ -87,6 +87,7 @@ jobs:
       - name: Bench smoke subset
         run: |
           cargo bench -p feather-benches --bench engine_smoke -- --warm-up-time 1 --measurement-time 2 --sample-size 10
+          cargo bench -p feather-benches --bench css_keywords -- --warm-up-time 1 --measurement-time 2 --sample-size 10
           cargo bench -p feather-benches --bench find_matches -- --warm-up-time 1 --measurement-time 2 --sample-size 10
           # Speedup lane 10 (C3): cache-hit path (full 256-entry store,
           # worst-case scan). Same tiny sample budget as engine_smoke;
