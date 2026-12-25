@@ -15,9 +15,10 @@ use feather_webview::{
 };
 
 #[test]
-fn freeze_builder_spread_construction_and_fields() {
-    // Frozen: all six fields settable/overridable via `..new()` spread,
-    // and `new()` defaults (size 1280x800, javascript_enabled true).
+fn freeze_builder_full_construction_and_fields() {
+    // Frozen: all six fields settable directly (clippy needless_update
+    // forbids a `..new()` spread when every field is named), and
+    // `new()` defaults (size 1280x800, javascript_enabled true) below.
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
         size: (320, 200),
@@ -25,7 +26,6 @@ fn freeze_builder_spread_construction_and_fields() {
         user_agent: Some("FeatherFreeze/1.0".into()),
         data_dir: None,
         on_event: None,
-        ..WebViewBuilder::new()
     }
     .build()
     .expect("build frozen builder");
