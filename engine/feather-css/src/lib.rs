@@ -2499,16 +2499,18 @@ fn parse_angle(v: &str) -> Option<f32> {
     if let Some(n) = s.strip_suffix("deg") {
         return n.trim().parse().ok();
     }
+    // `grad` must precede `rad`: "100grad" also ends in "rad", and
+    // stripping that first would leave "100g" unparseable.
+    if let Some(n) = s.strip_suffix("grad") {
+        // CSS grad: 400grad = 360deg (CSS Values 4 angle unit).
+        return n.trim().parse::<f32>().ok().map(|g| g * 0.9);
+    }
     if let Some(n) = s.strip_suffix("rad") {
         return n
             .trim()
             .parse::<f32>()
             .ok()
             .map(|r| r * 180.0 / std::f32::consts::PI);
-    }
-    if let Some(n) = s.strip_suffix("grad") {
-        // CSS grad: 400grad = 360deg (CSS Values 4 angle unit).
-        return n.trim().parse::<f32>().ok().map(|g| g * 0.9);
     }
     if let Some(n) = s.strip_suffix("turn") {
         return n.trim().parse::<f32>().ok().map(|t| t * 360.0);
@@ -2576,13 +2578,15 @@ fn parse_transform(value: &str) -> Option<TransformList> {
             "skewx" => TransformFn::SkewX(ang_arg(0)?),
             "skewy" => TransformFn::SkewY(ang_arg(0)?),
             // CSS Transforms 1: skew(ax [, ay]); ay defaults to 0.
+            // `parse_angle` returns `Option` (not `Result`), so there is
+            // no `.transpose()`; distinguish absent arg (default 0) from
+            // present-but-invalid (drop the declaration via `?`).
             "skew" => {
                 let ax = ang_arg(0)?;
-                let ay = args
-                    .get(1)
-                    .map(|a| parse_angle(a))
-                    .transpose()?
-                    .unwrap_or(0.0);
+                let ay = match args.get(1) {
+                    Some(a) => parse_angle(a)?,
+                    None => 0.0,
+                };
                 TransformFn::Skew(ax, ay)
             }
             _ => return None,
