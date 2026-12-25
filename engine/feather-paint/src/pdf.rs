@@ -24,7 +24,7 @@ fn escape_pdf_string(s: &str) -> String {
                 out.push(c);
             }
             '\n' | '\r' | '\t' => out.push(' '),
-            c if (32..=126).contains(&c) => out.push(c),
+            c if (32..=126).contains(&(c as u32)) => out.push(c),
             _ => out.push('?'),
         }
     }
