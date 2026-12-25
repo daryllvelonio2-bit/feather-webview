@@ -27,6 +27,7 @@ Options:
   --print-pdf=PATH         print to PDF at PATH (P3)
   --width=N --height=N     viewport size in pixels
   --zoom=F                 page zoom factor 0.25-5.0, e.g. 1.5 (D6)
+  --permissions=LIST       comma list of permissions to grant to the origin, e.g. geolocation,camera (F5, deny-by-default)
   --https-only             HTTPS-only mode: upgrade http loads, block http subresources (F4)
   --no-js                  run with JavaScript disabled (static viewer)
   --reduced-motion         honor prefers-reduced-motion (X5)
@@ -54,6 +55,7 @@ struct Options {
     width: Option<u32>,
     height: Option<u32>,
     zoom: Option<f32>,
+    permissions: Vec<feather_webview::Permission>,
     https_only: bool,
     no_js: bool,
     reduced_motion: bool,
@@ -83,6 +85,23 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.find = Some(v.to_owned());
         } else if arg == "--cdp" {
             opts.cdp = true;
+        } else if let Some(v) = arg.strip_prefix("--permissions=") {
+            // F5 shell leg: --permissions=geolocation,camera grants
+            // those to the loaded origin only (deny-by-default
+            // otherwise — SECURITY §6). Unknown names are a usage
+            // error, never a silent grant.
+            for name in v.split(',').filter(|s| !s.is_empty()) {
+                let permission = match name.trim().to_ascii_lowercase().as_str() {
+                    "notifications" => feather_webview::Permission::Notifications,
+                    "geolocation" => feather_webview::Permission::Geolocation,
+                    "camera" => feather_webview::Permission::Camera,
+                    "microphone" => feather_webview::Permission::Microphone,
+                    _ => return Err(()),
+                };
+                if !opts.permissions.contains(&permission) {
+                    opts.permissions.push(permission);
+                }
+            }
         } else if arg == "--https-only" {
             opts.https_only = true;
         } else if arg == "--no-js" {
@@ -169,6 +188,24 @@ fn main() -> ExitCode {
     // D6 zoom leg (shell): CLI --zoom maps to the engine zoom scale.
     if let Some(scale) = opts.zoom {
         webview.set_zoom(scale);
+    }
+
+    // F5 permissions leg (shell): grant the CLI-requested
+    // permissions to the loaded origin only (the engine normalizes
+    // the URL to scheme://host[:port] in `record`). Deny-by-default
+    // otherwise.
+    if !opts.permissions.is_empty() {
+        if let Some(url) = webview.current_url().map(str::to_owned) {
+            let mut policy = webview.permission_policy().clone();
+            for &permission in &opts.permissions {
+                policy.record(
+                    &url,
+                    permission,
+                    feather_webview::PermissionDecision::Granted,
+                );
+            }
+            webview.set_permission_policy(policy);
+        }
     }
 
     let load_result = match &opts.url {
@@ -300,6 +337,27 @@ mod tests {
         assert!(
             parse_args(&["--color-scheme=sepia".into(), "https://example.org".into()]).is_err()
         );
+    }
+
+    #[test]
+    fn parses_f5_permissions_flag() {
+        let opts = parse_args(&[
+            "--permissions=geolocation,camera".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert_eq!(
+            opts.permissions,
+            vec![
+                feather_webview::Permission::Geolocation,
+                feather_webview::Permission::Camera,
+            ]
+        );
+        // Deny-by-default: no flag → no grants.
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(plain.permissions.is_empty());
+        // Unknown permission names are a usage error, never a grant.
+        assert!(parse_args(&["--permissions=teleport".into()]).is_err());
     }
 
     #[test]

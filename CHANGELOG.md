@@ -6,6 +6,17 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **F5 Permissions engine + shell leg (feat/p3-nextleg4-f5-permissions):**
+  `PermissionPolicy`/`PermissionDecision` (Prompt/Granted/Denied,
+  deny-by-default with prompt, SECURITY §6) keyed by
+  `(origin, permission)`; `WebViewBuilder::permission_policy` +
+  `WebView::request_permission()`/`respond_permission()` (now records
+  the host verdict instead of a no-op) + `permission_decision()`/
+  `set_permission_policy()`; unknown or double-answered ids never
+  grant; grants never leak across origins/permissions. Shell
+  `--permissions=LIST` grants the listed permissions to the loaded
+  origin only. F5 → IN_PROGRESS — no PASS claimed; manual prompt UI
+  and persistence remain follow-ups.
 - **A13 dark mode engine leg (feat/p3-nextleg5-a13-darkmode, IN_PROGRESS —
   pending CI):** `prefers-color-scheme` support — `feather_css::ColorScheme`
   + `parse_stylesheet_with_scheme` (`@media (prefers-color-scheme: light|dark)`
