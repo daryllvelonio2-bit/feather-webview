@@ -11,6 +11,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod decode;
+pub mod pdf;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 pub use decode::{decode_image, decode_jpeg, decode_png, ImageData, MAX_DECODED_PIXELS};
 use feather_css::Color;
 use feather_layout::{BoxKind, LayoutBox, Rect};
+pub use pdf::render_paint_list_pdf;
 
 /// Errors returned by presenting/decoding.
 #[derive(Debug, thiserror::Error)]

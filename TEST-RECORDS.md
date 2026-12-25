@@ -48,8 +48,8 @@ Last updated: 2026-12-25 (docs/evidence-f4f5a13 off origin/main 1b6e9bd — E-02
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 23 |
-| IN_PROGRESS | 23 |
+| NOT_STARTED | 22 |
+| IN_PROGRESS | 24 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 19 |
@@ -95,7 +95,7 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 | B5 | fetch/XHR via networking layer | S/P2 | FR-C1 (via net) | integration vs local test server | NOT_STARTED | — | depends on C1/C2 |
 | B6 | Modules (ESM), JSON, Intl basics | S/P1 | TBD — write before PASS | unit + integration | NOT_STARTED | — | JSON/Intl basics P1; ESM depth TBD |
 
-| B7 | Web APIs roadmap: Storage, IndexedDB, Workers, WASM | C/P4/P5 | TBD — write before PASS | per-API unit/integration | NOT_STARTED | — | split into sub-rows when a sub-API is scheduled |
+| B7 | Web APIs roadmap: Storage, IndexedDB, Workers, WASM | C/P4/P5 | TBD — write before PASS (sub-leg FR-B7 Storage) | per-API unit/integration | IN_PROGRESS | E-026 | P3 storage leg (feat/p3-nextleg9-b7-webapis, PR #41 rebased onto origin/main edf747e incl. #36 C6 proxy + #39 A12 PDF): `feather-js` `WebStorage` origin-partitioned local/session (`window.localStorage`/`sessionStorage`, WebIDL coercion, 5M-char/area + 25M total quotas throwing `QuotaExceededError`); `feather-webview` per-load seeding under page origin + `<data_dir>/storage/local.json` persistence (schema 1, corrupt→`.bak`) + host `local_storage()`/`session_storage()` views; shell `--profile=DIR` wires `data_dir`. IndexedDB/Workers/WASM, `storage` events, eviction UX, file-backed sessions open — IN_PROGRESS only, no PASS (E-026) |
 
 ## C. Networking (P2 unless noted)
 
@@ -432,6 +432,14 @@ ix count assertion — the fixture now filters real HTTP paths and treats the ex
 - PR #33 F5 MERGED 1b6e9bd (head 3f93cd6) — PR CI run 51771210928 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51771210928 (completed/SUCCESS, pull_request). Engine leg recorded in E-024 stands; F5 row citation corrected E-023→E-024/E-025. F5 stays IN_PROGRESS: FR-F5 manual prompt UI and persistence across restarts remain open (deny-default engine + `--permissions=LIST` host grants shipped only).
 - NOT verified / left IN_PROGRESS: F4 (TLS-upgrade success, live-TLS downgrade refusal, exceptions UI, manual QA), A13 (both-schemes goldens, OS detection, settings UI, manual QA), F5 (prompt UI, persistence, manual QA), A9 (device/pixel corpus legs, full FR-A9), plus A10/A11/M3 (ADR-010/011/012 PROPOSED), M1 (FR-M1 corpus/IME/pause-resume/data-dir/budgets), X3 (quiet-machine numbers). No row flipped to PASS — FUNCTIONAL-SPEC criteria not fully met by cited evidence for any candidate.
 - Dashboard recomputed vs all 74 rows on 1b6e9bd + this tick: NOT_STARTED 23 · IN_PROGRESS 23 · PASS 19 · WAIVED 1 · DEFERRED 8 (no status changed by this entry; expected F4/A13/F5/A9 stays known only).
+
+### E-026 — 2026-12-25 — B7 — IN_PROGRESS (Web Storage engine+shell leg; CI pending at writing)
+
+- Branch: `feat/p3-nextleg9-b7-webapis` (PR #41, head 9875f1f) rebased onto `origin/main` edf747e (includes #36 C6 proxy 6e36d0b + #39 A12 PDF edf747e + G1/evidence) · Runner: CI run PENDING at commit time (watcher started at push; run URL recorded in PR body on completion) — **NOT verified, no success claimed**
+- Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android); local `cargo fmt --all` only (AGENTS.md §2.2 — no local builds/tests/clippy).
+- Result (code landed pre-rebase, unverified until CI): `feather-js` `WebStorage`/`StorageArea` origin-partitioned on `DomBridge` + `storage_origin()`; `window.localStorage`/`sessionStorage` (`getItem`/`setItem`/`removeItem`/`clear`/`key`/`length`, WebIDL DOMString coercion); quotas 5M chars/area + 25M total local throw `QuotaExceededError` leaving prior values intact. `feather-webview` seeds bridge per load under page origin, adopts mutations, persists local areas to `<data_dir>/storage/local.json` (schema 1, atomic tmp+rename; corrupt → `.bak` + fresh) on load/eval/close; session never on disk; host `local_storage(origin)`/`session_storage(origin)` views. Shell `--profile=DIR` wires engine `data_dir`. Merge kept C6 proxy + A12 PDF + B7 code; `api_freeze.rs` still names all 16 `WebViewBuilder` fields (B7 adds no builder field) + B7 host-view lock + A12 print lock. B7 flipped NOT_STARTED→IN_PROGRESS only (dashboard NOT_STARTED 22, IN_PROGRESS 24, PASS 19, WAIVED 1, DEFERRED 8, total 74) — **no PASS flipped**.
+- NOT verified (honest): CI run for this rebased head, clippy/docs/standalone/boundary jobs, all new tests' execution (`web_storage.rs`, feather-js storage units, shell `parses_b7_profile_flag`), IndexedDB/Workers/WASM sub-APIs, `storage` events, quota-eviction UX, file-backed sessions, UTF-16-exact quota accounting, manual QA. No device/emulator verification attempted (code-only leg).
+- Follow-up: on green CI, record the run URL in this entry; then `storage` events + remaining B7 sub-APIs before any PASS consideration.
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a

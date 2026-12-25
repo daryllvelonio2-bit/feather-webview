@@ -18,7 +18,7 @@ RELEASE.md.
   corrupt → `.bak` + fresh) on load/eval/close; session areas stay
   in-memory. Host views `WebView::local_storage(origin)`/
   `session_storage(origin)`. Shell `--profile=DIR` now wires the
-  engine `data_dir` (was parse-only). B7 stays NOT_STARTED in
+  engine `data_dir` (was parse-only). B7 stays IN_PROGRESS in
   records — no PASS claimed; `storage` events, eviction UX, and
   file-backed sessions remain follow-ups. CI-only verification
   (no local builds per AGENTS.md §2.2; `cargo fmt` only).
