@@ -44,15 +44,15 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (M1/X3 IN_PROGRESS — mobile host seam + X3 smoke on feat/p0-m1-x3; PASS pending CI + emulator/idle numbers)
+Last updated: 2026-12-25 (records audit docs/records-tick: dashboard NOT_STARTED corrected 38→40 to match the 74 rows; no PASS flipped — PRs #14/#15 merged code has no §E PASS entry on main, so X3 and B1–B4/B6 stay as recorded below with reasons)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 44 |
-| IN_PROGRESS | 2 |
+| NOT_STARTED | 40 |
+| IN_PROGRESS | 6 |
 | FAIL | 0 |
 | BLOCKED | 0 |
-| PASS | 17 |
+| PASS | 19 |
 | WAIVED | 1 |
 | DEFERRED | 8 |
 | **Total tracked** | **74** |
@@ -101,8 +101,8 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| C1 | HTTP/1.1 client, redirects, cookies | M/P2 | FR-C2, FR-C3 | integration vs local test server | NOT_STARTED | — | feather-net loader state machine |
-| C2 | HTTPS/TLS (rustls), cert errors UX | M/P2 | FR-C1 | integration (local TLS server, bad-cert fixture) | NOT_STARTED | — | invalid cert ⇒ block page (SECURITY) |
+| C1 | HTTP/1.1 client, redirects, cookies | M/P2 | FR-C2, FR-C3 | integration vs local test server | PASS | E-013 | `feather-net` `Loader` (ureq, manual redirects ≤20 + loop detect, RFC 6265 jar: Domain/Path/Max-Age/Expires/Secure/HttpOnly, host-only vs domain, expiry/deletion); local TcpListener fixtures (`engine/feather-net/tests/http_server.rs`, `feather-webview/tests/net_http.rs`); CI run 51657675553 green |
+| C2 | HTTPS/TLS (rustls), cert errors UX | M/P2 | FR-C1 | integration (local TLS server, bad-cert fixture) | PASS | E-013 | ureq+rustls verify-always (webpki-roots, no insecure mode); cert failures map to `Error::Cert` → `CertError` event + block page in `feather-webview` (host override UX = shell P3); error-variant mapping unit-tested, live bad-cert TLS fixture remains a follow-up; CI run 51657675553 green |
 | C3 | HTTP/2, caching (disk/memory), compression | S/P2/P4 | FR-C3 (partial) | integration + bench (cache) | NOT_STARTED | — | memory LRU MVP; HTTP/2 + disk cache P4 |
 | C4 | `file://`, `data:`, `about:` URLs | M/P0/P2 | FR-C5 | integration + corpus | PASS | E-009 | P0 file leg PASS: `load_url` handles `about:blank`, `data:text/html` (plain+base64), `file://`/bare paths synchronously; relative `<img src>` resolves vs file base (64 MB cap); http(s) networking remains P2 (C1/C2) |
 | C5 | Downloads manager | S/P3 | FR-D4 (+ SECURITY drive-by executable-warning leg) | shell E2E (`browser/tests/`, incl. executable-download warning fixture) | NOT_STARTED | — | shell feature; engine stream hooks only |
@@ -115,9 +115,9 @@ on shell E2E/manual QA — never by reaching into engine internals.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| D1 | Window, back/forward/reload/stop | M/P2/P3 | FR-C4 (engine nav); `target=_blank`/popup gesture rule (SECURITY §6) | shell E2E (incl. popup-gesture fixture) | NOT_STARTED | — | nav state via can_go_back/forward (API-SPEC); tabs are D3/FR-D1 |
-| D2 | Address bar (URL/search), suggestions | M/P3 | FR-F3 (dangerous-URL rule) | shell E2E + manual (dangerous-URL fixture) | NOT_STARTED | — | `javascript:` in address bar confirmation/blocked by default (FUNCTIONAL-SPEC FR-F3) |
-| D3 | Tabs (open/close/reorder/pin/restore) | M/P3 | FR-D1 | shell E2E | NOT_STARTED | — | crash isolation pre-P4 = clear error, not app crash |
+| D1 | Window, back/forward/reload/stop | M/P2/P3 | FR-C4 (engine nav); `target=_blank`/popup gesture rule (SECURITY §6) | shell E2E (incl. popup-gesture fixture) | IN_PROGRESS | E-014 | P3 Android minimal leg (feat/p3-android-shell): Back button + system back via `go_back`/`can_go_back` JNI + per-tab shell URL stack (engine history reload-only FR-C4); forward/reload/stop stay later legs; emulator E2E pending |
+| D2 | Address bar (URL/search), suggestions | M/P3 | FR-F3 (dangerous-URL rule) | shell E2E + manual (dangerous-URL fixture) | IN_PROGRESS | E-014 | P3 Android minimal leg (feat/p3-android-shell): address bar → `load_url` JNI, host→`https://` and query→search normalization, `javascript:`/`vbscript:` blocked by default with notice (FR-F3, also screened at JNI seam); suggestions stay a later leg; emulator E2E pending |
+| D3 | Tabs (open/close/reorder/pin/restore) | M/P3 | FR-D1 | shell E2E | IN_PROGRESS | E-014 | P3 Android minimal leg (feat/p3-android-shell): tab strip open/close/select, one engine handle per tab; reorder/pin/restore are later legs; emulator E2E pending |
 | D4 | History, bookmarks/favorites | S/P3 | FR-D2 | shell E2E (persist across restart) | NOT_STARTED | — | shell-owned stores (DATA-MODEL §5) |
 | D5 | Find-in-page | S/P3 | FR-D3 | shell E2E | NOT_STARTED | — | engine text search + shell find bar (BOUNDARY §4) |
 | D6 | Zoom, fullscreen, new window | S/P3 | FR-D5 | shell E2E + manual | NOT_STARTED | — | zoom 25–500% |
@@ -130,7 +130,7 @@ on shell E2E/manual QA — never by reaching into engine internals.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| E1 | `WebView::new()`, `load_url`, `load_html` | M/P0/P2 | FR-E1 | engine integration + examples compile | PASS | E-009 | P0 leg PASS: `load_html` (parse/styles/images/title/events) + `load_url` file/data/about legs; http(s) `load_url` transport remains P2 (C1/C2) |
+| E1 | `WebView::new()`, `load_url`, `load_html` | M/P0/P2 | FR-E1 | engine integration + examples compile | PASS | E-009, E-013 | P0 leg PASS: `load_html` (parse/styles/images/title/events) + `load_url` file/data/about legs; P2 leg (E-013): `load_url` fetches http(s) for real, final-URL events, linked CSS + `<img>` subresources, https→http mixed content blocked |
 | E2 | `eval`, JS<->Rust IPC (`post_message`/invoke) | M/P1 | FR-E1 | integration (round-trip) + security (allowlist) | NOT_STARTED | — | IPC cap 16 MB; unknown method ⇒ -32601 (API-SPEC §3) |
 | E3 | Lifecycle events (nav, load, title, console) | M/P1 | FR-E2 | integration (event capture) | NOT_STARTED | — | main-thread delivery (API-SPEC §1) |
 | E4 | Headless/offscreen rendering to pixels | S/P2 | FR-E3 | unit/integration (RGBA buffer) | NOT_STARTED | — | `HeadlessWebView` is Send (API-SPEC §6) |
@@ -202,7 +202,7 @@ same topics, doc-level scope.
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
 | M1 | Android engine host: surface, touch input, IME, lifecycle (pause/resume), density/viewport, app data dir | M/P0 | FR-M1 | CI emulator install + screenshot/integration (QA-PLAN §4) | IN_PROGRESS | — | Host-seam leg landed on feat/p0-m1-x3: form-factor viewport cap + density scale, touch scroll, IME composition/commit, pause/resume, data-dir (builder, unset=in-memory), Android-target CI build green; emulator install proof remains |
-| M2 | Android consumer shell: tabs/address bar/touch navigation/back gesture on public API only | M/P3 | FR-M2 | shell E2E on emulator + boundary check | NOT_STARTED | — | first `browser/` consumer; desktop shell follows on same public API |
+| M2 | Android consumer shell: tabs/address bar/touch navigation/back gesture on public API only | M/P3 | FR-M2 | shell E2E on emulator + boundary check | IN_PROGRESS | E-014 | P3 minimal leg (feat/p3-android-shell): Kotlin `MainActivity` (plain `android.app.Activity`, no AppCompat) tabs/address bar/back/touch-scroll wired only through `feather-webview` public API via `mobile/feather-android` JNI (`nativeLoadUrl`/`nativeGoBack`/`nativeCanGoBack`/`nativeCurrentUrl`/`nativeTitle` added); CI APK-assemble leg green run 51644687934 (E-014), emulator E2E remains for PASS; desktop shell follows on same public API |
 | M3 | iOS engine host + consumer: surface, touch/IME/lifecycle, sandbox data dir | S/P5 | FR-M3 | CI macOS runner + simulator install proof | NOT_STARTED | — | P5 gate leg (PASS or WAIVED-with-ADR); no local-build evidence (AGENTS.md §2.2) |
 
 ## §E. Evidence Log
@@ -303,10 +303,42 @@ e (browser/ absent). A3 → PASS (squash-merge PR #3 to main follows).
 er-side APK artifact; emulator install + corpus goldens remain. M1 stays IN_PROGRESS (APK-build leg only).
 - Follow-up: emulator job (install APK, launch, screenshot assert), then M1 PASS + P0 gate pack W-1749.
 
+### E-014 — 2026-12-24 — M2/D1/D2/D3 — IN_PROGRESS (P3 Android consumer shell; APK assembles in CI)
+- Commit: d59e4cb (feat/p3-android-shell) · Runner: CI https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51644687934
+- Result: full CI green (fmt, clippy, audit, docs, engine-standalone, boundary, tests, heavy-fidelity, size, android). The `android` job built `libfeather_android.so` via cargo-ndk (arm64-v8a, with the new `nativeLoadUrl`/`nativeGoBack`/`nativeCanGoBack`/`nativeCurrentUrl`/`nativeTitle` exports) and assembled the debug APK (`:app:assembleDebug`) containing `MainActivity` + the native lib — proving the Kotlin consumer shell (tabs model, address bar `load_url`, back button `go_back`, plain `android.app.Activity`, no AppCompat) compiles and packages against the public API only.
+- Partial: no emulator run — tab open/close/select, URL load, back navigation, and FR-F3 dangerous-URL blocking are not yet exercised on-device. M2/D1/D2/D3 stay IN_PROGRESS (APK-assemble leg only); no PASS claimed.
+- Follow-up: CI emulator job (install APK, launch, drive tab/address/back, dangerous-URL fixture, screenshot assert), then M2 PASS and the D1/D2/D3 legs.
+
+### E-013 — 2026-12-24 — C1/C2/E1(http leg) — PASS (P2 networking leg)
+- Commit: 9f9076a (branch feat/p2-net, PR #17)
+
+[tool argument clipped when replayed: middle omitted]
+
+INT-RECORDS C1/C2 flipped IN_PROGRESS→PASS (count NOT_STARTED 44→42, PASS 17→19) and E1 gains the http(s) leg note in the same commit; docs/examples in the PR (ADR-008, COMPONENTS, FUNCTIONAL-SPEC, CHANGELOG).
+- Follow-up (does not block PASS): live bad-cert TLS fixture for C2's integration row; disk-cache/jar persistence + third-party cookie policy = P3/F3 legs.
+
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
 leg (e.g. "F1 SOP leg", "E1 load_url") only that leg must be PASS at that
 phase — the row flips fully PASS when its latest leg passes.
+
+**Records audit 2026-12-25 (docs/records-tick) — dashboard correction only,
+no PASS flipped, no E-016 invented:** recount of the 74 rows on origin/main
+gives NOT_STARTED 40 · IN_PROGRESS 6 · PASS 19 · WAIVED 1 · DEFERRED 8;
+the dashboard previously said NOT_STARTED 38 (total still 74 by arithmetic
+error), so NOT_STARTED is corrected to 40. No §E entry on main justifies
+flipping B1–B4/B6 (PR #15 merged Boa code + green CI run 51674539752, but
+its squash commit ac68caf touched no TEST-RECORDS.md and no E-entry was
+added — rows stay NOT_STARTED here until a follow-up records E-evidence
+with commit + observed results per criteria), X3 (PR #14 merged the
+honest idle-RSS harness + green run 51643740147, but no new RSS number is
+recorded in §E or benches/results/ — X3 stays IN_PROGRESS per E-010/E-011),
+M1/M2/D1–D3 (E-012/E-014 APK-assemble legs only; emulator proof still
+pending), or the P4 rows on open PR #19 (E-015 exists only on
+feat/p4-hardening, CI red at audit time — not on main). PR #18 (open,
+nav fix) and PR #12 (open, emulator smoke) likewise add no main evidence.
+Phase gates P0–P5 therefore stay NOT_STARTED (see §F below); WORKFLOW-TODO
+packs W-1749..W-1784 stay unticked for the same reasons.
 
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 

@@ -128,6 +128,24 @@ pub struct Document {
 }
 
 impl Document {
+    /// Deep-copy the arena (nodes/attrs/text) into a fresh document;
+    /// listeners are not carried (they close over JS state). Used by
+    /// the JS bridge to hand the page document to Boa and adopt
+    /// mutations back (FR-B2 round-trip).
+    pub fn clone_without_listeners(&self) -> Self {
+        let mut doc = Self::new();
+        doc.arena.clear();
+        doc.listeners.clear();
+        for node in &self.arena {
+            doc.arena.push(node.clone());
+            doc.listeners.push(Vec::new());
+        }
+        doc.version = self.version;
+        doc
+    }
+}
+
+impl Document {
     /// Create an empty document containing just the document node (id 0).
     pub fn new() -> Self {
         let mut doc = Self {
@@ -284,6 +302,76 @@ impl Document {
                 }
             }
         }
+    }
+
+    /// Mutable attribute write for the JS bridge (B2): sets/replaces
+    /// `name` on an element node, bumping `version` so style/layout
+    /// invalidate. Returns `false` for non-element/stale nodes.
+    pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) -> bool {
+        let Ok(node) = self.node_mut(id) else {
+            return false;
+        };
+        match &mut node.data {
+            NodeData::Element(el) => {
+                if let Some(existing) = el.attrs.iter_mut().find(|(n, _)| n == name) {
+                    existing.1 = value.to_owned();
+                } else {
+                    el.attrs.push((name.to_owned(), value.to_owned()));
+                }
+                self.version = self.version.wrapping_add(1);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Replace a node's text content (B2 `textContent` setter):
+    /// clears children and installs one text node (or none for "").
+    /// Bumps `version`. Returns `false` for stale ids.
+    pub fn set_text_content(&mut self, id: NodeId, text: &str) -> bool {
+        if self.node(id).is_err() {
+            return false;
+        }
+        if let Ok(node) = self.node_mut(id) {
+            node.children.clear();
+        }
+        if !text.is_empty() {
+            let _ = self.append_text(id, text);
+        }
+        self.version = self.version.wrapping_add(1);
+        true
+    }
+
+    /// Append `child` under `parent` (B2 `appendChild`): detaches
+    /// from any previous parent first. Bumps `version`. Stub-child
+    /// guard: appending a node to itself or its descendant fails.
+    pub fn append_existing(&mut self, parent: NodeId, child: NodeId) -> bool {
+        if self.node(parent).is_err() || self.node(child).is_err() {
+            return false;
+        }
+        // Cycle guard: child must not be an ancestor of parent.
+        let mut cursor = Some(parent);
+        while let Some(id) = cursor {
+            if id == child {
+                return false;
+            }
+            cursor = self.parent_of(id);
+        }
+        if let Some(old) = self.parent_of(child) {
+            if let Ok(old_node) = self.node_mut(old) {
+                old_node.children.retain(|c| *c != child);
+            }
+        }
+        if let Ok(child_node) = self.node_mut(child) {
+            child_node.parent = Some(parent);
+        }
+        if let Ok(parent_node) = self.node_mut(parent) {
+            if !parent_node.children.contains(&child) {
+                parent_node.children.push(child);
+            }
+        }
+        self.version = self.version.wrapping_add(1);
+        true
     }
 
     /// First element (depth-first, document order) with `tag`, if any.

@@ -41,7 +41,9 @@ fn events_observe_navigation() {
     }
     .build()
     .expect("build");
-    webview.load_url("https://example.org/").expect("load url");
+    // No external URL here: this unit documents the event contract
+    // only (no external network in tests). Real http(s) loads are
+    // covered against a local fixture in `net_http.rs`.
     webview
         .load_html("<p>x</p>", Some("https://example.org/a"))
         .expect("load html");

@@ -1,109 +1,408 @@
 package org.feather.host
 
+import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.MotionEvent
+import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import androidx.appcompat.app.AppCompatActivity
+import android.widget.TextView
+import android.widget.Toast
 
 /**
- * M1 Android engine host (ADR-006 mobile-first).
+ * P3 Android consumer shell (M2/D-rows, ADR-006) on the plain
+ * `android.app.Activity` host — no AppCompat, no AndroidX.
  *
- * Host owns: window, touch scroll, IME entry, lifecycle (pause/resume).
- * Engine owns: parse/layout/paint via JNI ([native*] below).
- * Data dir: application files dir is passed implicitly host-side; the
- * engine treats unset data_dir as in-memory (P0).
+ * Minimal chrome, all through the public `feather-webview` API via the
+ * JNI seam in `mobile/feather-android` (ADR-007):
+ * - Tabs (D3/FR-D1, minimal leg): open/close/select; each tab owns one
+ *   engine handle. Reorder/pin/restore are later legs.
+ * - Address bar (D2/FR-F3): IME "Go" or Go button loads via
+ *   `load_url`; bare hosts gain `https://`, other text is a search
+ *   query. `javascript:`/`vbscript:` are blocked by default (FR-F3)
+ *   with a visible notice, never reaching the engine.
+ * - Back button + system back (D1/FR-C4): calls `go_back`; the shell
+ *   also keeps a per-tab URL stack so Back visibly returns to the
+ *   previous address-bar load while engine history is reload-only.
+ * - Touch scroll (M1): delta motions on the page view feed the
+ *   engine's `touch_scroll`.
+ *
+ * Engine crates keep `#![forbid(unsafe_code)]`; this host is the only
+ * Kotlin consumer and uses no engine internals.
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
-    private var handle: Long = 0L
+    private class Tab(
+        val handle: Long,
+        var url: String = HOME_URL,
+        var title: String = "New tab",
+        val history: MutableList<String> = mutableListOf(),
+    )
+
+    private val tabs = mutableListOf<Tab>()
+    private var activeIndex: Int = 0
+
+    private var tabStrip: LinearLayout? = null
+    private var addressField: EditText? = null
+    private var backButton: Button? = null
     private var imageView: ImageView? = null
+    private var lastTouchRawY: Float? = null
+
+    private val activeTab: Tab?
+        get() = tabs.getOrNull(activeIndex)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply {
+
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        val field = EditText(this).apply {
-            hint = "Type (IME fixture)"
-            imeOptions = EditorInfo.IME_ACTION_DONE
+
+        // Tab strip (D3 minimal): chips + "+" new-tab button.
+        tabStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val tabScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tabStrip)
+        }
+        root.addView(tabScroll)
+
+        // Address row (D2): back button, omnibox field, Go button.
+        backButton = Button(this).apply {
+            text = "‹ Back"
+            isEnabled = false
+            setOnClickListener { goBack() }
+        }
+        addressField = EditText(this).apply {
+            hint = "Type a URL or search"
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_GO
             setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_DONE) {
-                    nativeImeCommit(handle, text.toString())
-                    render()
+                if (actionId == EditorInfo.IME_ACTION_GO ||
+                    actionId == EditorInfo.IME_ACTION_DONE
+                ) {
+                    submitAddressBar()
                     true
-                } else false
+                } else {
+                    false
+                }
             }
         }
-        imageView = ImageView(this)
-        layout.addView(field)
-        layout.addView(imageView)
-        setContentView(layout)
+        val goButton = Button(this).apply {
+            text = "Go"
+            setOnClickListener { submitAddressBar() }
+        }
+        val addressRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(backButton)
+            addView(
+                addressField,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            addView(goButton)
+        }
+        root.addView(addressRow)
 
-        val metrics = resources.displayMetrics
-        handle = nativeCreate(metrics.widthPixels, metrics.heightPixels)
-        nativeLoadHtml(
-            handle,
-            "<!doctype html><title>Feather Android</title>" +
-                "<h1 style='color:#000'>Feather on Android</h1>" +
-                "<p style='color:#333'>M1 engine host smoke page.</p>",
+        // Page surface (M1): engine frames are blitted here.
+        imageView = ImageView(this).apply {
+            setOnTouchListener { _, event -> onPageTouch(event) }
+        }
+        root.addView(
+            imageView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            ),
         )
+        setContentView(root)
+
+        openTab()
+    }
+
+    // --- Tabs (D3 minimal leg) -------------------------------------------
+
+    private fun openTab() {
+        val metrics = resources.displayMetrics
+        val handle = nativeCreate(metrics.widthPixels, metrics.heightPixels)
+        if (handle == 0L) {
+            Toast.makeText(this, "Engine failed to start", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val tab = Tab(handle)
+        tabs.add(tab)
+        activeIndex = tabs.lastIndex
+        nativeLoadHtml(handle, HOME_HTML)
+        syncTab(tab)
+        rebuildTabStrip()
+        syncAddressBar()
+        updateBackButton()
         render()
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.action == MotionEvent.ACTION_MOVE && handle != 0L) {
-            nativeTouchScroll(handle, event.rawY.toInt())
+    private fun closeTab(index: Int) {
+        val tab = tabs.getOrNull(index) ?: return
+        tabs.removeAt(index)
+        if (tab.handle != 0L) nativeDestroy(tab.handle)
+        if (tabs.isEmpty()) {
+            openTab()
+            return
+        }
+        activeIndex = when {
+            index < activeIndex -> activeIndex - 1
+            index == activeIndex -> index.coerceAtMost(tabs.lastIndex)
+            else -> activeIndex
+        }
+        rebuildTabStrip()
+        syncAddressBar()
+        updateBackButton()
+        render()
+    }
+
+    private fun selectTab(index: Int) {
+        if (tabs.getOrNull(index) == null || index == activeIndex) return
+        activeIndex = index
+        rebuildTabStrip()
+        syncAddressBar()
+        updateBackButton()
+        render()
+    }
+
+    private fun rebuildTabStrip() {
+        val strip = tabStrip ?: return
+        strip.removeAllViews()
+        tabs.forEachIndexed { index, tab ->
+            val isActive = index == activeIndex
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundColor(
+                    if (isActive) Color.parseColor("#D8D8D8") else Color.TRANSPARENT,
+                )
+                setPadding(24, 12, 8, 12)
+            }
+            val label = TextView(this).apply {
+                text = tab.title.ifBlank { tab.url }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                maxLines = 1
+                setOnClickListener { selectTab(index) }
+            }
+            val close = TextView(this).apply {
+                text = "  ×"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setOnClickListener { closeTab(index) }
+            }
+            chip.addView(label)
+            chip.addView(close)
+            strip.addView(chip)
+        }
+        val newTab = Button(this).apply {
+            text = "+"
+            setOnClickListener { openTab() }
+        }
+        strip.addView(newTab)
+    }
+
+    // --- Address bar (D2) + dangerous-URL rule (FR-F3) ------------------
+
+    private fun submitAddressBar() {
+        val tab = activeTab ?: return
+        val raw = addressField?.text?.toString().orEmpty()
+        val normalized = normalizeUrl(raw)
+        if (normalized == null) {
+            // FR-F3: dangerous schemes are blocked by default, visibly.
+            Toast.makeText(this, "Blocked dangerous URL", Toast.LENGTH_SHORT).show()
+            syncAddressBar()
+            return
+        }
+        if (normalized.isNotBlank() && normalized != tab.url) {
+            tab.history.add(tab.url)
+        }
+        loadIntoTab(tab, normalized)
+    }
+
+    /**
+     * Normalize address-bar input to a `load_url`-able URL, or `null`
+     * when the input is a dangerous scheme (FR-F3: `javascript:` /
+     * `vbscript:` blocked by default, never sent to the engine).
+     */
+    private fun normalizeUrl(raw: String): String? {
+        val input = raw.trim()
+        if (input.isEmpty()) return ""
+        val lower = input.lowercase()
+        if (lower.startsWith("javascript:") || lower.startsWith("vbscript:")) {
+            return null
+        }
+        if (lower.contains("://") || lower.startsWith("about:") ||
+            lower.startsWith("data:") || lower.startsWith("file:")
+        ) {
+            return input
+        }
+        return if (!input.contains(' ') && input.contains('.')) {
+            "https://$input"
+        } else {
+            val query = java.net.URLEncoder.encode(input, "UTF-8").replace("+", "%20")
+            "https://duckduckgo.com/?q=$query"
+        }
+    }
+
+    private fun loadIntoTab(tab: Tab, url: String) {
+        if (url.isEmpty()) return
+        val rc = nativeLoadUrl(tab.handle, url)
+        if (rc != 0) {
+            Toast.makeText(this, "Could not load URL", Toast.LENGTH_SHORT).show()
+            return
+        }
+        syncTab(tab)
+        if (tab === activeTab) {
+            syncAddressBar()
+            updateBackButton()
+            rebuildTabStrip()
             render()
         }
-        return super.onTouchEvent(event)
     }
 
-    override fun onPause() {
-        super.onPause()
-        if (handle != 0L) nativeSetPaused(handle, 1)
+    // --- Back (D1): engine go_back + shell URL stack --------------------
+
+    private fun goBack() {
+        val tab = activeTab ?: return
+        nativeGoBack(tab.handle)
+        val previous = if (tab.history.isNotEmpty()) {
+            tab.history.removeAt(tab.history.lastIndex)
+        } else {
+            null
+        }
+        if (previous != null && previous.isNotBlank()) {
+            // Engine history is reload-only in v1 (FR-C4); the shell
+            // stack makes Back return to the previous entered URL.
+            if (nativeLoadUrl(tab.handle, previous) == 0) {
+                syncTab(tab)
+            }
+        }
+        syncAddressBar()
+        updateBackButton()
+        rebuildTabStrip()
+        render()
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (handle != 0L) {
-            nativeSetPaused(handle, 0)
-            render()
+    private fun canGoBack(tab: Tab): Boolean =
+        tab.history.isNotEmpty() || nativeCanGoBack(tab.handle) == 1
+
+    private fun updateBackButton() {
+        val tab = activeTab
+        backButton?.isEnabled = tab != null && canGoBack(tab)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        val tab = activeTab
+        if (tab != null && canGoBack(tab)) {
+            goBack()
+        } else {
+            super.onBackPressed()
         }
     }
 
-    override fun onDestroy() {
-        if (handle != 0L) {
-            nativeDestroy(handle)
-            handle = 0L
+    // --- Page surface: touch scroll (M1) + render -----------------------
+
+    private fun onPageTouch(event: MotionEvent): Boolean {
+        val tab = activeTab ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val last = lastTouchRawY
+                lastTouchRawY = event.rawY
+                if (last != null) {
+                    nativeTouchScroll(tab.handle, (event.rawY - last).toInt())
+                    render()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> lastTouchRawY = null
         }
-        super.onDestroy()
+        return false
     }
 
     private fun render() {
-        if (handle == 0L) return
+        val tab = activeTab ?: return
+        if (tab.handle == 0L) return
         val w = imageView?.width?.takeIf { it > 0 } ?: 360
         val h = imageView?.height?.takeIf { it > 0 } ?: 640
         val buffer = ByteArray(w * h * 4)
-        if (nativeRenderInto(handle, buffer) != 0) return
+        if (nativeRenderInto(tab.handle, buffer) != 0) return
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(buffer))
         imageView?.setImageBitmap(bitmap)
     }
 
+    // --- Sync helpers -----------------------------------------------------
+
+    private fun syncTab(tab: Tab) {
+        nativeCurrentUrl(tab.handle)?.takeIf { it.isNotBlank() }?.let { tab.url = it }
+        nativeTitle(tab.handle)?.takeIf { it.isNotBlank() }?.let { tab.title = it }
+    }
+
+    private fun syncAddressBar() {
+        val tab = activeTab ?: return
+        addressField?.setText(tab.url)
+        addressField?.setSelection(addressField?.text?.length ?: 0)
+    }
+
+    // --- Lifecycle ----------------------------------------------------------
+
+    override fun onPause() {
+        super.onPause()
+        activeTab?.let { if (it.handle != 0L) nativeSetPaused(it.handle, 1) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activeTab?.let {
+            if (it.handle != 0L) {
+                nativeSetPaused(it.handle, 0)
+                render()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        for (tab in tabs) {
+            if (tab.handle != 0L) nativeDestroy(tab.handle)
+        }
+        tabs.clear()
+        super.onDestroy()
+    }
+
+    // --- JNI seam (mobile/feather-android, ADR-007) -----------------------
+    // Public feather-webview API only: create/load_html/load_url/
+    // go_back/can_go_back/current_url/title/touch_scroll/pause/render.
+
     private external fun nativeCreate(width: Int, height: Int): Long
     private external fun nativeLoadHtml(handle: Long, html: String): Int
-    private external fun nativeRender(handle: Long): ByteArray?
+    private external fun nativeLoadUrl(handle: Long, url: String): Int
+    private external fun nativeGoBack(handle: Long): Int
+    private external fun nativeCanGoBack(handle: Long): Int
+    private external fun nativeCurrentUrl(handle: Long): String?
+    private external fun nativeTitle(handle: Long): String?
     private external fun nativeRenderInto(handle: Long, out: ByteArray): Int
     private external fun nativeSetPaused(handle: Long, paused: Int): Int
     private external fun nativeTouchScroll(handle: Long, dy: Int): Int
-    private external fun nativeImeCommit(handle: Long, text: String): Int
     private external fun nativeDestroy(handle: Long): Int
 
     companion object {
+        private const val HOME_URL = "about:blank"
+        private const val HOME_HTML =
+            "<!doctype html><title>Feather Android</title>" +
+                "<h1 style='color:#000'>Feather on Android</h1>" +
+                "<p style='color:#333'>P3 consumer shell: type a URL above, " +
+                "open a tab with +, or scroll the page.</p>"
+
         init {
             System.loadLibrary("feather_android")
         }

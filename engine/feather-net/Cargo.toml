@@ -6,13 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 homepage.workspace = true
 repository.workspace = true
-description = "Loader, HTTP/HTTPS (rustls), cache and cookies for the Feather engine"
+description = "Loader, HTTP/HTTPS (ureq + rustls), cache and cookies for the Feather engine"
 keywords = ["webview", "browser", "html", "engine"]
 categories = ["rendering::engine"]
 
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true
+ureq = { version = "3", features = ["cookies"] }
+url = "2"
 
 [features]
 default = []

@@ -20,9 +20,9 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-B5 JS disabled setting: scripts don't run; noscript content shown.
 
 ## Networking (P2)
-- FR-C1 GET https URL with TLS verify; invalid cert → block page with override flow.
-- FR-C2 Redirects (301/302/307) followed ≤20; loop detected → error page.
-- FR-C3 Cookies set/read per RFC 6265; third-party policy configurable.
+- FR-C1 GET https URL with TLS verify; invalid cert → block page with override flow. (P2 leg on `feat/p2-net`: ureq+rustls verify-always in `feather-net`, cert failures block as `Error::Cert` → `CertError` event + interstitial in `feather-webview`; host override UX remains shell policy.)
+- FR-C2 Redirects (301/302/303/307/308) followed ≤20; loop detected → error. (P2 leg: manual redirect loop in `feather-net` with `TooManyRedirects`/`RedirectLoop` errors.)
+- FR-C3 Cookies set/read per RFC 6265; third-party policy configurable. (P2 leg: RFC 6265 subset jar — Domain/Path/Max-Age/Expires/Secure/HttpOnly, host-only vs domain cookies, expiry/deletion; third-party blocking policy is the P3/F3 leg.)
 - FR-C4 Back/forward restores page state: **reload-only for v1.0** (no bfcache — deferred; bfcache = back/forward page-cache retention, not in v1.0 scope).
 - FR-C5 `file://` relative resources resolve; `data:` URLs render.
 
