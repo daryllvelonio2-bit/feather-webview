@@ -232,16 +232,26 @@ pub fn visual_runs(text: &str, rtl_base: bool) -> Vec<(BidiClass, String)> {
     runs
 }
 
-/// Grapheme-cluster count (lite: char count withZWJ/skin-tone/variation
-/// selectors folded into the preceding cluster; full UAX#29 deferred).
+/// Grapheme-cluster count (lite: char count with combining marks,
+/// ZWJ sequences, skin-tone/variation selectors folded into the
+/// preceding cluster; full UAX#29 deferred).
 pub fn grapheme_clusters(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut prev_was_zwj = false;
     for ch in text.chars() {
         let cp = ch as u32;
-        let joins = (0x200D..=0x200D).contains(&cp)
+        let is_zwj = cp == 0x200D;
+        let joins = prev_was_zwj
+            || is_zwj
+            || (0x0300..=0x036F).contains(&cp)
+            || (0x1AB0..=0x1AFF).contains(&cp)
+            || (0x1DC0..=0x1DFF).contains(&cp)
+            || (0x20D0..=0x20FF).contains(&cp)
+            || (0xFE20..=0xFE2F).contains(&cp)
             || (0xFE00..=0xFE0F).contains(&cp)
             || (0x1F3FB..=0x1F3FF).contains(&cp)
             || (0xE0020..=0xE007F).contains(&cp);
+        prev_was_zwj = is_zwj;
         if joins {
             if let Some(last) = out.last_mut() {
                 last.push(ch);
