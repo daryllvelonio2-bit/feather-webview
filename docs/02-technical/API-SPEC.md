@@ -91,11 +91,58 @@ feather-browser [OPTIONS] [URL]
 ```
 Exit codes: 0 ok, 1 load error, 2 usage error.
 
-## 6. Versioning & Stability
-API frozen at 1.0 (P5). Pre-1.0: minor bumps may break. `#[non_exhaustive]` on
-event/error enums from day one to allow growth.
+## 6. Versioning & Stability — API 1.0 freeze (P5 prep, ADR-012 PROPOSED)
+
+**Status (2026-12-25): PROPOSED freeze.** ADR-012 proposes freezing API
+**1.0.0** as tabled below. While ADR-012 is PROPOSED the freeze is **not**
+in effect and no Cargo version is bumped: pre-1.0 rules still apply
+(minors may break). The freeze takes effect only when ADR-012 is Accepted
+and merged (plus the release-time conditions in ADR-012 / RELEASE §7).
+Machine lock: `engine/feather-webview/tests/api_freeze.rs`.
+
+`#[non_exhaustive]` on event/error enums from day one to allow growth
+(`Error`, `WebViewEvent`, `LogLevel`, `ErrorKind`, `Permission`): existing
+variants may not be removed/renamed; new variants may be added in a minor.
+`WebViewBuilder` is deliberately **not** `#[non_exhaustive]` and its six
+fields freeze as-is (adding the attribute would break existing
+`..WebViewBuilder::new()` consumers — ADR-012).
+
+### 6.1 Frozen surface (matches shipped `feather-webview` on `main` e2930b7)
+
+| Item | Frozen form |
+|---|---|
+| Types | `WebView`, `HeadlessWebView`, `WebViewBuilder`, `LoadHandle` (`id()`), `Window(u32)`, `JsValue` = `serde_json::Value` |
+| Builder fields | `window`, `size`, `javascript_enabled` (default `true`), `user_agent`, `data_dir` (`None` = in-memory), `on_event`; `new()` / `build()` |
+| WebView methods | `new`, `load_url`, `load_html`, `eval`, `run_event_loop_turn`, `invoke_handler`, `set_zoom`, `reload`, `stop`, `can_go_back`, `can_go_forward`, `go_back`, `go_forward`, `document`, `computed_style`, `title`, `current_url`, `respond_permission`, `respond_cert`, `render_offscreen`, `size`, `set_viewport`, `css_viewport_width`, `set_paused`, `is_paused`, `touch_scroll`, `scroll_offset`, `ime_set_composition`, `ime_commit`, `close`, `javascript_enabled`, `user_agent`, `data_dir` |
+| HeadlessWebView | `new(size)`, `load_and_render`, `inner` |
+| Events | `StartedLoading`, `FinishedLoading`, `TitleChanged`, `Console`, `NavigationRequested`, `Ipc`, `Error`, `PermissionRequested`, `CertError`, `DownloadStarted`, `ResponseStarted` |
+| Features | `js`, `net`, `offscreen`, `wgpu-surface` (declared evaluation stub, no code — Z7); defaults `js`+`net` |
+| JS/IPC | §3 `window.feather.invoke`/`onInvoke`; §4 `{id, method, params}` JSON, 16 MB cap, unknown method ⇒ `-32601` |
+
+Unknown HTML elements (`<canvas>`, `<video>`, `<audio>` included) render as
+generic inline containers and never panic (STANDARDS Compatibility Policy;
+ADR-010 waives A10/A11 for v1.0 — no canvas/media API exists to freeze).
+
+### 6.2 Frozen-as-is limitations (documented stubs — tightening = major)
+
+Reload-only history (FR-C4: `can_go_back`/`can_go_forward` false);
+`set_zoom`/`stop`/`respond_permission`/`respond_cert` are no-ops;
+`invoke_handler` emits `WebViewEvent::Ipc` synchronously and returns
+`Null`. TEST-RECORDS rows E2/E3 are still `NOT_STARTED` on `main` despite
+the P1 code — reconcile before the tag decision (RELEASE §7).
+
+### 6.3 Change rules after freeze
+
+Removing/renaming any §6.1 item, changing a signature, changing defaults,
+or tightening a §6.2 stub into different observable behavior = **major**.
+Adding methods, enum variants, or features = **minor**. See ADR-012.
 
 ## 7. Threading Guarantees
-`WebView` is `!Send` in P0 (UI-thread affinity, same as the host window
-on every platform — winit desktop, Android/iOS host on mobile).
-Offscreen renderer (`HeadlessWebView`) is `Send` for test/CI use.
+
+`WebView` is `!Send` (UI-thread affinity, same as the host window on every
+platform — winit desktop, Android/iOS host on mobile).
+`HeadlessWebView` is **`!Send` since P1** (corrected from the earlier
+`Send` claim): it transitively holds Boa's single-threaded `Context`;
+an `unsafe` Send impl is forbidden in `engine/**` (boundary job, ADR-007),
+so headless CI use is single-threaded per process. Restoring `Send`
+requires an ADR-007 exception — post-1.0, tracked in ADR-012.

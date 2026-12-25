@@ -6,6 +6,15 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **P5 release prep (feat/p5-release, PROPOSED — pending CI + review):**
+  ADR-010 (waive A10 Canvas 2D/WebGL + A11 video/audio for v1.0), ADR-011
+  (waive M3 iOS host+consumer for v1.0), ADR-012 (API 1.0.0 freeze table +
+  SemVer rules); API-SPEC §6 rewritten to the shipped surface with §7
+  `Send` corrected to `!Send`; RELEASE §7 1.0 checklist (no version bump,
+  tag, publish, or signing in this PR); `api_freeze.rs` locks the frozen
+  surface, stub semantics, and `<canvas>`/`<video>`/`<audio>` no-panic
+  degradation. TEST-RECORDS A10/A11/M3 → IN_PROGRESS (E-015) — no PASS or
+  WAIVED flips until the ADRs merge; not verified until CI is green.
 - **P2 networking leg (feat/p2-net):** `feather-net` implements HTTPS
   GET via ureq + rustls (ADR-008: verify-always, webpki-roots, gzip),
   manual redirect following (≤20, loop-detected, FR-C2), an RFC 6265
