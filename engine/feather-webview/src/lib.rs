@@ -1449,6 +1449,11 @@ pub struct WebView {
 
 impl WebView {
     fn from_builder(builder: WebViewBuilder) -> Self {
+        // B7: read persisted local storage BEFORE the struct literal
+        // consumes `builder.data_dir` (partial moves of builder
+        // fields are fine, but using it afterwards is not).
+        #[cfg(feature = "js")]
+        let persisted_local = load_local_storage(builder.data_dir.as_deref());
         Self {
             size: builder.size,
             javascript_enabled: builder.javascript_enabled,
@@ -1496,7 +1501,7 @@ impl WebView {
             stylesheet_snapshot: feather_css::Stylesheet::default(),
             #[cfg(feature = "js")]
             web_storage: feather_js::WebStorage {
-                local: load_local_storage(builder.data_dir.as_deref()),
+                local: persisted_local,
                 session: std::collections::BTreeMap::new(),
             },
         }
@@ -1805,7 +1810,7 @@ impl WebView {
                     .bridge()
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .set_document(bridge_doc.clone());
+                    .set_document(bridge_doc);
                 engine
                     .bridge()
                     .lock()
