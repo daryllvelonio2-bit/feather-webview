@@ -497,19 +497,30 @@ fn c6_http_proxy_connect_tunnels_to_origin() {
             let origin_addr = origin_addr.clone();
             let seen_connect = Arc::clone(&seen_connect);
             thread::spawn(move || {
-                // Read the CONNECT request line + headers. ureq may send
-                // the tunneled GET pipelined in the same read; bytes after
-                // the CONNECT headers belong to the upstream. Forward them.
+                // Read until the full header block arrives. A single
+                // read() may return a partial head under load; treating
+                // it as complete truncates the absolute-form path and
+                // the origin 404s. Bytes after `\r\n\r\n` (e.g. a
+                // pipelined tunneled request) belong to the upstream.
                 let mut buf = vec![0u8; 8192];
-                let n = match client.read(&mut buf) {
-                    Ok(n) => n,
-                    Err(_) => return,
+                let mut n = 0usize;
+                let head_end = loop {
+                    match client.read(&mut buf[n..]) {
+                        Ok(0) | Err(_) => break n,
+                        Ok(k) => {
+                            n += k;
+                            if let Some(p) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") {
+                                break p + 4;
+                            }
+                            if n >= buf.len() {
+                                break n;
+                            }
+                        }
+                    }
                 };
-                let head_end = buf[..n]
-                    .windows(4)
-                    .position(|w| w == b"\r\n\r\n")
-                    .map(|p| p + 4)
-                    .unwrap_or(n);
+                if n == 0 {
+                    return;
+                }
                 let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
                 let first = head.lines().next().unwrap_or("").to_owned();
                 seen_connect.lock().expect("lock").push(first.clone());
@@ -532,7 +543,7 @@ fn c6_http_proxy_connect_tunnels_to_origin() {
                     };
                     let version = first.split_whitespace().nth(2).unwrap_or("HTTP/1.1");
                     format!(
-                        "GET {path} {version}\r\n{}\r\n",
+                        "GET {path} {version}\r\n{}\r\n\r\n",
                         &head[head.find('\n').map(|i| i + 1).unwrap_or(head.len())..]
                             .trim_end_matches(['\r', '\n'])
                     )
