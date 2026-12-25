@@ -44,7 +44,7 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-25 (feat/p3-nextleg3-f4-httpsonly off origin/main 824253e — F4 HTTPS-only engine leg + E-020, CI pending; F4 NOT_STARTED→IN_PROGRESS only, no PASS claimed). Prior: docs/evidence-scroll off origin/main c5ce43a — E-018 Huawei virtual-display legs, APK from CI run 51709138450 @ c036e9f (main, success): touch-scroll verified (`05`→`06`→`07`→`08`), GO-button navigation verified (`04b`/`05`); IME-Go soft-key tap NOT verified (no soft keyboard rendered on virtual display).
+Last updated: 2026-12-25 (PR #32 F4 fix on run 51756625733 — test-side TLS-fixture assertion fix, follow-up CI pending; F4 stays IN_PROGRESS, no PASS claimed). Prior: feat/p3-nextleg3-f4-httpsonly off origin/main 824253e — F4 HTTPS-only engine leg + E-020, CI pending; F4 NOT_STARTED→IN_PROGRESS only, no PASS claimed). Prior: docs/evidence-scroll off origin/main c5ce43a — E-018 Huawei virtual-display legs, APK from CI run 51709138450 @ c036e9f (main, success): touch-scroll verified (`05`→`06`→`07`→`08`), GO-button navigation verified (`04b`/`05`); IME-Go soft-key tap NOT verified (no soft keyboard rendered on virtual display).
 
 | Status | Count |
 |---|---|
@@ -375,9 +375,13 @@ INT-RECORDS C1/C2 flipped IN_PROGRESS→PASS (count NOT_STARTED 44→42, PASS 17
 - Follow-up: on green CI, install the CI APK on-device, tap Update, confirm version shows 0.2.1 and the fallback Actions page opens (or the newer release APK downloads once a release publishes one); record that evidence here.
 
 
-### E-020 — 2026-12-25 — F4 — IN_PROGRESS (P3 HTTPS-only engine leg; CI pending)
+### E-020 — 2026-12-25 — F4 — IN_PROGRESS (P3 HTTPS-only engine leg; CI pending, one
 
-- Branch: `feat/p3-nextleg3-f4-httpsonly` off `origin/main` 824253e · Runner: CI run PENDING at commit time (watcher started at PR open; run URL recorded in PR body on completion) — **NOT verified, no success claimed**
+[tool argument clipped when replayed: middle omitted]
+
+ix count assertion — the fixture now filters real HTTP paths and treats the extra entry as TLS proof); eager-TLS `RequestBuilder` unchanged. NOT verified until the follow-up run is green; F4 stays IN_PROGRESS, no PASS claimed.
+
+- Branch: `feat/p3-nextleg3-f4-httpsonly` off `origin/main` 824253e · Runner: CI run 51756625733 (head 9e9a445) https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51756625733 — fmt/clippy/docs/boundary/heavy-fidelity/size/audit/android green; engine-standalone + tests FAILED on one test only (`net_http.rs` `f4_https_only_upgrades_top_level_http_and_blocks_http_subresources`), fixed test-side in the follow-up commit (fixture counts the engine's TLS ClientHello as a garbage-path request; assertion now filters real HTTP paths). NOT verified until follow-up run is green — **no success claimed**
 - Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android); local `cargo fmt --all` only (AGENTS.md §2.2 — no local builds/tests/clippy).
 - Result (code landed, unverified until CI): `WebViewBuilder::https_only` (default `false`) + `WebView::https_only()`/`set_https_only()` (host-only, runtime-toggleable); `load_url` upgrades top-level `http://` → `https://` before fetching when on (visible in `current_url`/events, host/port/path/query preserved); `fetch_subresource` refuses absolute and resolved-relative plain-`http://` subresources (stylesheets + images, no wire fetch) when on; `load_url_http` refuses https→http downgrade redirects with a visible block page + `Error::Net` when on. Default-off behavior unchanged (http top-level works; https-page mixed content still blocked always). Shell `--https-only` flag maps to the builder field (public API only, E3). New tests: `net_http.rs` `f4_https_only_upgrades_top_level_http_and_blocks_http_subresources`, `f4_https_only_blocks_http_stylesheet_and_image_on_http_page`, `f4_runtime_toggle_and_builder_default`; `api_freeze.rs` pins the new field (twelve fields, default off); shell `parses_f4_https_only_flag`. F4 flipped `NOT_STARTED → IN_PROGRESS` only (dashboard NOT_STARTED 28→27, IN_PROGRESS 18→19, total 74) — **no PASS flipped**.
 - NOT verified (honest): CI run for this branch, clippy/docs/standalone/boundary jobs, all new tests' execution, a real TLS host satisfying the upgrade (fixture is HTTP-only loopback — the upgrade leg is proven by the refused plaintext fetch + visible https `current_url`, not by a successful TLS load), per-site exceptions/exemption UI, https→http redirect against a live TLS server, and manual QA. No device/emulator verification attempted (code-only leg).

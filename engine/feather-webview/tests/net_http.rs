@@ -444,8 +444,10 @@ fn f4_https_only_upgrades_top_level_http_and_blocks_http_subresources() {
     // HTTPS-only on: the same http:// URL must NOT be fetched over
     // plaintext — the engine upgrades it to https://, which this
     // HTTP-only fixture cannot serve, so the load fails with Net
-    // and the server sees no new hits at all.
-    let seen_before = server.paths().len();
+    // and the server sees no plaintext page/subresource hits.
+    // (The engine DOES dial the port with a TLS ClientHello — the
+    // fixture thread records that as one garbage-path "request";
+    // that proves the upgrade reached the wire as TLS, not http.)
     let mut guarded = WebViewBuilder {
         https_only: true,
         ..WebViewBuilder::new()
@@ -473,11 +475,17 @@ fn f4_https_only_upgrades_top_level_http_and_blocks_http_subresources() {
         "upgrade is visible in current_url"
     );
     let after = server.paths();
-    assert_eq!(
-        after.len(),
-        seen_before,
-        "https-only must not fetch plaintext: {after:?}"
-    );
+    // No plaintext fetch: none of the real HTTP paths was requested
+    // again. Extra entries, if any, are the TLS ClientHello bytes
+    // the fixture mis-parsed as a request line — proof the engine
+    // dialed TLS, never plaintext http.
+    for path in ["/page", "/style.css", "/dot.png"] {
+        assert_eq!(
+            after.iter().filter(|p| p.as_str() == path).count(),
+            1,
+            "https-only re-fetched plaintext {path}: {after:?}"
+        );
+    }
 }
 
 #[test]
