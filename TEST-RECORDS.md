@@ -52,8 +52,8 @@ Prior: (PR #44 feat/p3-nextleg12-e3-console rebased onto origin/main aaac7a1 (#4
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 17 |
-| IN_PROGRESS | 29 |
+| NOT_STARTED | 16 |
+| IN_PROGRESS | 30 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 19 |
@@ -85,7 +85,7 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 | A9 | Transforms, animations/transitions | C/P4 | FR-A9 | corpus + unit (parse/sample) | IN_PROGRESS | E-015, E-025 | P4 leg: transform (translate/scale/rotate/skew/matrix %-of-box + origin) → paint affine (bounds translation; full affine raster later), transition/animation sampling w/ cubic-bezier, reduced-motion → base styles; @keyframes/font-size% anim transform caveat in FUNCTIONAL-SPEC. PR #34 (cafba13) MERGED — scale/rotate/skew affines now rasterize by inverse sampling (PR CI 51760559073 SUCCESS); device/pixel legs + full FR-A9 corpus open — IN_PROGRESS only, no PASS (E-025) |
 | A10 | Canvas 2D / WebGL | C/P5 | TBD — write before PASS | unit + corpus | IN_PROGRESS | E-015 | P5 prep: research gate (W-0310) → ADR-010 PROPOSED waive for v1.0 (no criteria/code/corpus today); WAIVED only on ADR merge; unknown-element no-panic locked by api_freeze.rs |
 | A11 | Video/audio (`<video>`, `<audio>`) | C/P5 | TBD — write before PASS | unit + corpus | IN_PROGRESS | E-015 | P5 prep: research gate (W-0338) → ADR-010 PROPOSED waive for v1.0 (no media decoder/control today); WAIVED only on ADR merge; unknown-element no-panic locked by api_freeze.rs |
-| A12 | Print + PDF export | S/P3 | TBD — write before PASS | integration (PDF bytes) | NOT_STARTED | — | `--print-pdf` CLI (API-SPEC §4) |
+| A12 | Print + PDF export | S/P3 | TBD — write before PASS | integration (PDF bytes) | IN_PROGRESS | E-035 | P3 PDF leg (PR #39 merged onto origin/main): deterministic single-page PDF from paint list in `feather-paint` (`render_paint_list_pdf`); lane-19 perf leg (PR #68) makes content-stream number/string emission allocation-free (`push_num`/`push_escaped_pdf_string`), byte-identical to legacy `num()` incl. `-0`→`0`. `--print-pdf` CLI (API-SPEC §4) + full criteria open — IN_PROGRESS only, no PASS (E-035) |
 | A13 | Dark mode (`prefers-color-scheme`) | S/P3 | FR-A13 | corpus (both schemes) | IN_PROGRESS | E-023, E-025 | P3 engine leg: host `ColorScheme` (light default) + `@media (prefers-color-scheme:)` matching + runtime re-parse; system-scheme detection + both-schemes corpus goldens open — IN_PROGRESS only, no PASS (E-023; merged PR #35 d568bc9, PR CI 51761123706 SUCCESS — E-025) |
 
 ## B. JavaScript (P1 unless noted)
@@ -591,6 +591,14 @@ ix count assertion — the fixture now filters real HTTP paths and treats the ex
 - Result (code landed, unverified until CI): lossless speedup of the D5 find scan (FR-X2) — `find_in_page` compares candidate windows in place via `eq_ignore_ascii_case` instead of allocating `text.to_ascii_lowercase()` per text node and `tag.to_ascii_lowercase()` per element per query; skip-tag checks are in-place folds. The find cursor drops its never-read `Vec<FindMatch>` snapshot (`find`/`find_step` cloned the full result vector on every call) and stores only `(trimmed query, selected index)`; `find_current`/`find_step` already re-scanned live, so revalidation/clamp/clear semantics are unchanged. New tests: `find_in_page.rs` +2 (multibyte byte-exact offsets incl. `café CAFÉ`, mixed-case `<SCRIPT>` skip). New nightly Criterion bench `benches/benches/find_matches.rs` (256 miss-heavy paragraphs + 3 trailing hits; asserts the hit count every iteration). FUNCTIONAL-SPEC FR-D3 gains the speedup-leg note. D5 stays **IN_PROGRESS** — no PASS claimed, no status flip (dashboard vs 74 rows: NOT_STARTED 17 · IN_PROGRESS 29 · PASS 19 · WAIVED 1 · DEFERRED 8, unchanged — D5 already IN_PROGRESS via E-021/E-032).
 - NOT verified (honest): CI run for this branch, clippy/docs/standalone/boundary jobs, all new/existing tests' execution, bench numbers (nightly only — no before/after median claimed in this PR), highlight painting, windowed find bar, shell E2E, manual QA. No device/emulator verification attempted (code-only leg). Main #58 C3-perf (E-033) + #61 paint-perf kept intact on merge.
 - Follow-up: on green CI, record the run URL in this entry; compare nightly `find_matches` medians before/after merge; then highlight-all painting + windowed find bar before any PASS consideration.
+
+### E-035 — 2026-12-25 — A12 — IN_PROGRESS (lane-19 PDF num-emission perf; CI fix for run 51864994021 — CI pending at writing)
+
+- Branch: `feat/perf-nextleg30-lane19` (PR #68, head 447352e) · Runner: CI run PENDING at commit time (watcher started at push) — **NOT verified, no success claimed**
+- Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android); local `cargo fmt --all` only (AGENTS.md §2.2 — no local builds/tests/clippy).
+- **CI failure fix 2026-12-25 (run 51864994021 at 447352e: clippy/engine-standalone/tests FAILED, root causes from job logs 160348592868/160348592860/160348592806):** (1) clippy `-D warnings` failed on `unused import: std::fmt::Write` at `engine/feather-paint/src/pdf.rs:51` — the inner import shadowed nothing needed (`write!` into `io::Cursor` resolves via the top-level `std::io::Write`); removed the inner import. (2) `pdf::tests::push_num_matches_legacy_formatting` panicked at `pdf.rs:686`: `push_num(-0)` emitted `-0` (left) vs expected `0` (right) — `-0.00` trimmed to `-0`, which slipped past the empty/`-` → `0` fallback; now `-0` also normalizes to `0`. Same single test failure caused both the tests and engine-standalone job failures. A12 stays **IN_PROGRESS**, no PASS flipped; follow-up CI **NOT verified**.
+- NOT verified (honest): follow-up CI run for this fix, clippy/docs/standalone/boundary jobs, all tests' execution, `--print-pdf` CLI leg, and manual QA. No device/emulator verification attempted (code-only leg).
+- Follow-up: on green CI, record the run URL in this entry; `--print-pdf` CLI + A12 criteria before any PASS consideration.
 
 ### E-029 — 2026-12-25 — E3/H3 — IN_PROGRESS (console-capture engine+shell leg; CI pending at writing)
 

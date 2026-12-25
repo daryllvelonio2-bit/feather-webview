@@ -48,7 +48,6 @@ fn push_escaped_pdf_string(out: &mut String, s: &str) {
 fn push_num(out: &mut String, v: f32) {
     let mut buf = [0u8; 32];
     let written = {
-        use std::fmt::Write as _;
         // Clamp the same way `num` does so the text matches exactly.
         let clamped = if v.is_finite() {
             v.clamp(-1_000_000.0, 1_000_000.0)
@@ -61,7 +60,7 @@ fn push_num(out: &mut String, v: f32) {
     };
     let s = std::str::from_utf8(&buf[..written]).unwrap_or("0");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s.is_empty() || s == "-" {
+    if s.is_empty() || s == "-" || s == "-0" {
         out.push('0');
     } else {
         out.push_str(s);
