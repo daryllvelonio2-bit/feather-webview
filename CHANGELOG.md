@@ -6,6 +6,18 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **A9 P4 follow-up: two-arg `skew()` + `grad` angles (feat/p4-a9-skew-grad-nextleg19):**
+  `feather-css` now parses `skew(ax [, ay])` (CSS Transforms 1; `ay`
+  defaults to 0, i.e. `skewX`). The combined form resolves to ONE spec
+  affine (`a=d=1, c=tan(ax), b=tan(ay)`) instead of composing
+  `skewX * skewY`, which would also shear `d` — so `skew(30deg, 15deg)`
+  and `skewX(30deg) skewY(15deg)` now paint differently, per spec.
+  Transform interpolation lerps both skew angles. Angles also accept
+  the CSS `grad` unit (400grad = 360deg) alongside `deg`/`rad`/`turn`,
+  so `rotate`/`skew*` in grads parse instead of dropping the whole
+  declaration. A9 stays IN_PROGRESS — no PASS claimed; full FR-A9
+  corpus, device/pixel legs and 3D transforms remain open. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt` only).
 - **G4 logical box properties leg (feat/p4-g4-logical-nextleg20):**
   `margin`/`padding` `-inline-start`/`-inline-end`/`-block-start`/
   `-block-end` longhands + `margin-inline`/`margin-block`/
