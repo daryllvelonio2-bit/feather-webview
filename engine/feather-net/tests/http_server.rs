@@ -561,7 +561,10 @@ fn c6_http_proxy_connect_tunnels_to_origin() {
                     return;
                 }
                 let _ = client.flush();
-                // Pipe both directions until either side closes.
+                // Pipe both directions until both sides close. Each
+                // direction has its own thread + clone, and each
+                // shutdowns its write half when its read side ends so
+                // the peer sees EOF, never a premature close mid-read.
                 let mut client_read = match client.try_clone() {
                     Ok(s) => s,
                     Err(_) => return,
@@ -570,7 +573,15 @@ fn c6_http_proxy_connect_tunnels_to_origin() {
                     Ok(s) => s,
                     Err(_) => return,
                 };
-                let t = thread::spawn(move || {
+                let mut upstream_read = match upstream.try_clone() {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                let mut client_write = match client.try_clone() {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                let client_to_upstream = thread::spawn(move || {
                     let mut b = [0u8; 8192];
                     loop {
                         match client_read.read(&mut b) {
@@ -582,25 +593,24 @@ fn c6_http_proxy_connect_tunnels_to_origin() {
                             }
                         }
                     }
-                    // Client half closed: propagate EOF upstream so the
-                    // origin can finish; without this the loader can out-
-                    // live the proxy thread (flaky broken-pipe on CI).
                     let _ = upstream_write.shutdown(std::net::Shutdown::Write);
                 });
-                let mut b = [0u8; 8192];
-                loop {
-                    match upstream.read(&mut b) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            if client.write_all(&b[..n]).is_err() {
-                                break;
+                let upstream_to_client = thread::spawn(move || {
+                    let mut b = [0u8; 8192];
+                    loop {
+                        match upstream_read.read(&mut b) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if client_write.write_all(&b[..n]).is_err() {
+                                    break;
+                                }
                             }
                         }
                     }
-                }
-                let _ = upstream.shutdown(std::net::Shutdown::Write);
-                let _ = client.shutdown(std::net::Shutdown::Write);
-                let _ = t.join();
+                    let _ = client_write.shutdown(std::net::Shutdown::Write);
+                });
+                let _ = upstream_to_client.join();
+                let _ = client_to_upstream.join();
             });
         }
     });
