@@ -154,7 +154,7 @@ on shell E2E/manual QA — never by reaching into engine internals.
 | G1 | Keyboard navigation, focus ring, tab order | M/P3 | TBD — write before PASS (ACCESSIBILITY §1) | manual keyboard pass + automated focus checks | NOT_STARTED | — | WCAG 2.2 AA shell target |
 | G2 | Screen-reader tree (a11y API) | S/P4 | FR-G2 (ACCESSIBILITY §3) | manual (Orca smoke) + unit | IN_PROGRESS | E-015 | P4 leg: platform-neutral `accessibility_tree()` (roles/names/levels/live, decorative excluded) + `focusable_nodes()`; AT-SPI/Android mapping + Orca/TalkBack smoke remain (no SR claim yet); CI pending |
 | G3 | Zoom/text scaling, high contrast | S/P3 | FR-D5, FR-G3 | shell E2E + manual | IN_PROGRESS | E-026 | P3 engine+shell leg (feat/p3-nextleg11-g3-textscale): host `text_scale` 100–200% (clamped 1.0–2.0, ACCESSIBILITY §2) + `min_font_size` floor (default 12px, 0 = off) scale/floor every computed `font-size` on load and on runtime set (recompute from retained snapshot, no refetch; `em`/line-height follow via layout); distinct from page zoom (`zoom` 25–500%, FR-D5, untouched); shell `--text-scale=`/`--min-font-size=`. Follow-up leg (feat/p3-nextleg16-highcontrast, PR #48, rebased onto origin/main a200c8b incl. #47 D7): host `ContrastPreference` (`no-preference` default/`more`/`custom`, ACCESSIBILITY §2) in `feather-css` + `feather-webview` (`WebViewBuilder::contrast_preference`/`contrast_preference()`/`set_contrast_preference()`, host-only) drives `@media (prefers-contrast: more\|no-preference)` matching on every load; runtime switch re-parses retained author CSS without refetch, independent of A13 scheme and text scale/floor; shell `--contrast=`. Shell E2E + manual QA, `x5_checks` manual legs, FR-X1 both-schemes corpus open — IN_PROGRESS only, no PASS (E-026) |
-| G4 | RTL layout, Unicode/emoji, IME input | S/P4 | FR-G4 | corpus + manual | IN_PROGRESS | E-015 | P4-lite leg: `direction` inheritance + start/end alignment flip, bidi-lite runs/visual order, grapheme-lite clusters; full UAX#9/#29, logical props, color emoji, IME-composition rendering remain; CI pending |
+| G4 | RTL layout, Unicode/emoji, IME input | S/P4 | FR-G4 | corpus + manual | IN_PROGRESS | E-015, E-029 | P4-lite leg: `direction` inheritance + start/end alignment flip, bidi-lite runs/visual order, grapheme-lite clusters; logical margin/padding props leg merged PR #52 (fd3e9ce); lane-6 follow-up (feat/lane6-nextleg2, E-029): logical `inset-*`/`inset-inline`/`inset-block` + physical `inset` shorthand and logical `border-inline-*`/`border-block-*` longhands+shorthands (`-width`/`-style`/`-color`) mapping by final cascaded direction; full UAX#9/#29, color emoji, IME-composition rendering, vertical writing modes remain — IN_PROGRESS only, no PASS |
 | G5 | Localized UI strings (i18n framework) | C/P4 | FR-G5 | unit (string externalization) | IN_PROGRESS | E-015 | P4 leg: `builtin_strings(locale)` en/de/es + en fallback chain (unknown locale/key rules); Fluent/gettext file loader = shell follow-up; CI pending |
 
 ## H. Developer Experience
@@ -447,6 +447,32 @@ ix count assertion — the fixture now filters real HTTP paths and treats the ex
 - Result (code landed, unverified until CI): `feather-js` `WebStorage`/`StorageArea` origin-partitioned on `DomBridge` + `storage_origin()`; `window.localStorage`/`sessionStorage` (`getItem`/`setItem`/`removeItem`/`clear`/`key`/`length`, WebIDL DOMString coercion); quotas 5M chars/area + 25M total local throw `QuotaExceededError` leaving prior values intact. `feather-webview` seeds bridge per load under page origin, adopts mutations, persists local areas to `<data_dir>/storage/local.json` (schema 1, atomic tmp+rename; corrupt → `.bak` + fresh) on load/eval/close; session never on disk; host `local_storage(origin)`/`session_storage(origin)` views. Shell `--profile=DIR` wires engine `data_dir`. Merge kept C6 proxy + A12 PDF + B7 code; `api_freeze.rs` names all 17 `WebViewBuilder` fields (B7 adds no builder field; G3 text_scale/min_font_size kept) + B7 host-view lock + A12 print lock + G3 locks. B7 flipped NOT_STARTED→IN_PROGRESS only (dashboard NOT_STARTED 21, IN_PROGRESS 25, PASS 19, WAIVED 1, DEFERRED 8, total 74; G3 already IN_PROGRESS on origin/main) — **no PASS flipped**.
 - NOT verified (honest): CI run for this merged head, clippy/docs/standalone/boundary jobs, all new tests' execution (`web_storage.rs`, feather-js storage units, shell `parses_b7_profile_flag`), IndexedDB/Workers/WASM sub-APIs, `storage` events, quota-eviction UX, file-backed sessions, UTF-16-exact quota accounting, manual QA. No device/emulator verification attempted (code-only leg).
 - Follow-up: on green CI, record the run URL in this entry; then `storage` events + remaining B7 sub-APIs before any PASS consideration.
+
+### E-029 — 2026-12-25 — G4 logical inset/border props follow-up — IN_PROGRESS (lane-6 leg; CI pending)
+
+- Leg: `feat/lane6-nextleg2` on `origin/main` fd3e9ce (#52). Root approach:
+  extend `feather-css::logical_physical`/`mapped_declaration` (the merged
+  #52 margin/padding mapping) to `inset` (maps to plain physical
+  `left`/`right`/`top`/`bottom` ComputedStyle fields) and to border
+  logical longhands `border-{inline,block}-{start,end}-{width,style,color}`
+  (logical side is infix, not suffix — fixed root cause) plus
+  `border-inline`/`border-block`/`border-*-start` shorthands expanded
+  then re-tagged logical so cascade position is preserved; physical
+  `inset` box shorthand added. Resolved against the element's final
+  cascaded `direction`, LTR default.
+- Test: `cargo test -p feather-css g4_` — 3 passed (incl. new
+  `g4_logical_inset_border_props_map_by_direction`: LTR/RTL inset,
+  physical inset shorthand, border logical longhand/shorthand,
+  later-physical-wins, bad-value no-panic); `cargo test --workspace`
+  green locally; clippy clean on feather-css.
+- Row chosen: G4 (IN_PROGRESS, FR-G4 explicitly deferred
+  inset-inline/border logical props). Caveat: `border-inline-start:
+  nope` follows the existing physical `expand_border_shorthand`
+  defaulting (width medium, style none) — no panic, not a new
+  validation.
+- Status: G4 stays IN_PROGRESS — no PASS claim. Full UAX#9/#29,
+  color emoji, IME-composition rendering, vertical writing modes,
+  corpus/manual legs remain open. CI pending at writing.
 
 ### E-028 — 2026-12-25 — C3 — IN_PROGRESS (memory HTTP cache leg; CI pending at writing)
 
