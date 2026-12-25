@@ -129,9 +129,16 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   shorthands resolve against the element's final cascaded `direction`
   (LTR default; RTL flips inline sides; block sides are top/bottom in
   the horizontal writing mode) and feed the existing physical
-  `ComputedStyle`/layout fields, keeping cascade position. Full
-  UAX#9/#29, `inset-inline`/border logical props and vertical writing
-  modes later. G4 stays IN_PROGRESS, no PASS claim.
+  `ComputedStyle`/layout fields, keeping cascade position. **Logical
+  inset/border leg (lane-6 follow-up on fd3e9ce):**
+  `inset-inline-start`/`-end`/`-block-start`/`-block-end` +
+  `inset-inline`/`inset-block` shorthands and the physical `inset`
+  shorthand, plus `border-inline-*`/`border-block-*` longhands
+  (`-width`/`-style`/`-color`) and `border-inline`/`border-block`
+  shorthands, resolve against the element's final cascaded
+  `direction` the same way (inline-start = left LTR / right RTL).
+  Full UAX#9/#29 and vertical writing modes later. G4 stays
+  IN_PROGRESS, no PASS claim.
 - FR-G5 i18n: `builtin_strings(locale)` — en fallback merged under
   de/es; unknown locale → en; unknown key → key. Fluent loader plugs in
   at the shell (ACCESSIBILITY §5).

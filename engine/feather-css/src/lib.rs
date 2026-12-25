@@ -1295,6 +1295,46 @@ pub fn expand_logical_box_shorthand(
 /// opposite; `block-start`/`block-end` are top/bottom regardless.
 /// Returns `None` for non-logical properties or unsupported boxes.
 fn logical_physical(property: &str, direction: Direction) -> Option<(&'static str, &'static str)> {
+    // Border longhands are `border-{logical}-{width,style,color}` (and
+    // the `border-{logical}` shorthand's expanded form), where the
+    // logical side is NOT the suffix — e.g. `border-inline-start-width`.
+    if let Some(rest) = property.strip_prefix("border-") {
+        for logical in ["inline-start", "inline-end", "block-start", "block-end"] {
+            let prefix: &'static str = if rest == logical {
+                "border"
+            } else if let Some(kind) = rest.strip_prefix(logical).and_then(|r| r.strip_prefix('-'))
+            {
+                match kind {
+                    "width" => "border-width",
+                    "style" => "border-style",
+                    "color" => "border-color",
+                    _ => continue,
+                }
+            } else {
+                continue;
+            };
+            let side: &'static str = match logical {
+                "block-start" => "top",
+                "block-end" => "bottom",
+                "inline-start" => {
+                    if direction == Direction::Rtl {
+                        "right"
+                    } else {
+                        "left"
+                    }
+                }
+                _ => {
+                    if direction == Direction::Rtl {
+                        "left"
+                    } else {
+                        "right"
+                    }
+                }
+            };
+            return Some((prefix, side));
+        }
+        return None;
+    }
     let (prefix, logical) = if let Some(p) = property.strip_suffix("-inline-start") {
         (p, "inline-start")
     } else if let Some(p) = property.strip_suffix("-inline-end") {
@@ -1309,6 +1349,11 @@ fn logical_physical(property: &str, direction: Direction) -> Option<(&'static st
     let prefix: &'static str = match prefix {
         "margin" => "margin",
         "padding" => "padding",
+        "inset" => "inset",
+        "border" => "border",
+        "border-width" => "border-width",
+        "border-style" => "border-style",
+        "border-color" => "border-color",
         _ => return None,
     };
     let side: &'static str = match logical {
@@ -1380,6 +1425,27 @@ pub fn parse_declarations(block: &str) -> Vec<Declaration> {
             }
             "margin-inline" | "margin-block" | "padding-inline" | "padding-block" => {
                 out.extend(expand_logical_box_shorthand(&property, &value, important));
+            }
+            "inset" => {
+                // Physical box shorthand over inset longhands (top/right/
+                // bottom/left apply_declaration keys).
+                for d in expand_box_shorthand("inset", &value, important) {
+                    out.push(Declaration {
+                        property: d.property.trim_start_matches("inset-").to_string(),
+                        value: d.value,
+                        important: d.important,
+                    });
+                }
+            }
+            "inset-inline"
+            | "inset-block"
+            | "border-inline"
+            | "border-block"
+            | "border-inline-start"
+            | "border-inline-end"
+            | "border-block-start"
+            | "border-block-end" => {
+                out.extend(expand_logical_inset_border(&property, &value, important));
             }
             "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
                 out.extend(expand_border_shorthand(&property, &value, important));
@@ -3063,13 +3129,72 @@ fn consider(
 /// order against physical longhands still decides who wins each side.
 fn mapped_declaration(direction: Direction, decl: &Declaration) -> Declaration {
     match logical_physical(&decl.property, direction) {
-        Some((prefix, side)) => Declaration {
-            property: format!("{prefix}-{side}"),
-            value: decl.value.clone(),
-            important: decl.important,
-        },
+        Some((prefix, side)) => {
+            let property = if prefix == "inset" {
+                // `inset-inline-start` maps to plain `left`/`right`;
+                // `inset-block-start` maps to `top`/`bottom`.
+                side.to_string()
+            } else if prefix == "border" {
+                format!("border-{side}")
+            } else if let Some(kind) = prefix.strip_prefix("border-") {
+                // `border-width-inline-start` -> `border-{side}-width`
+                format!("border-{side}-{kind}")
+            } else {
+                format!("{prefix}-{side}")
+            };
+            Declaration {
+                property,
+                value: decl.value.clone(),
+                important: decl.important,
+            }
+        }
         None => decl.clone(),
     }
+}
+
+/// Expand `inset-inline`/`inset-block` (1-2 lengths) into longhands,
+/// and `border-inline`/`border-block` + per-side logical border
+/// shorthands (`border-inline-start: 2px solid red`) into logical
+/// `border-*-{width,style,color}` longhands (mapped later by
+/// `mapped_declaration`). `inset` itself is a box shorthand over
+/// physical sides; logical forms are handled here so rollover order
+/// in the cascade is preserved.
+fn expand_logical_inset_border(property: &str, value: &str, important: bool) -> Vec<Declaration> {
+    if property == "inset-inline" || property == "inset-block" {
+        return expand_logical_box_shorthand(property, value, important);
+    }
+    // Logical border shorthands reuse the physical border parser, then
+    // re-tag each emitted physical longhand as its logical counterpart.
+    let physical = match property {
+        "border-inline-start" => "border-left",
+        "border-inline-end" => "border-right",
+        "border-block-start" => "border-top",
+        "border-block-end" => "border-bottom",
+        "border-inline" | "border-block" => "border",
+        _ => return Vec::new(),
+    };
+    let logical_sides: &[&str] = match property {
+        "border-inline" => &["inline-start", "inline-end"],
+        "border-block" => &["block-start", "block-end"],
+        "border-inline-start" => &["inline-start"],
+        "border-inline-end" => &["inline-end"],
+        "border-block-start" => &["block-start"],
+        _ => &["block-end"],
+    };
+    let expanded = expand_border_shorthand(physical, value, important);
+    let mut out = Vec::with_capacity(expanded.len());
+    for (i, decl) in expanded.into_iter().enumerate() {
+        // expand_border_shorthand emits width/style/color per side in
+        // order; map chunk index to the logical side name.
+        let chunk = (i / 3).min(logical_sides.len() - 1);
+        let kind = decl.property.rsplit('-').next().unwrap_or("width");
+        out.push(Declaration {
+            property: format!("border-{}-{kind}", logical_sides[chunk]),
+            value: decl.value,
+            important: decl.important,
+        });
+    }
+    out
 }
 
 /// Built-in UA stylesheet (P0 subset, origin tier `UserAgent`).
@@ -3694,6 +3819,80 @@ mod tests {
         let st = cs.get(&div).expect("div");
         assert_eq!(st.margin_left, Length::Px(0.0));
         assert_eq!(st.margin_right, Length::Px(0.0));
+    }
+
+    #[test]
+    fn g4_logical_inset_border_props_map_by_direction() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        // LTR inset: inline-start=left, block-start=top.
+        let css = parse_stylesheet(
+            "div { position: absolute; inset-inline-start: 1px; inset-inline-end: 2px;              inset-block-start: 3px; inset-block-end: 4px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.left, Length::Px(1.0));
+        assert_eq!(st.right, Length::Px(2.0));
+        assert_eq!(st.top, Length::Px(3.0));
+        assert_eq!(st.bottom, Length::Px(4.0));
+        // RTL inset flips inline; block unchanged.
+        let css = parse_stylesheet(
+            "div { direction: rtl; inset-inline-start: 1px; inset-block-end: 4px;              inset-inline: 5px 6px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.right, Length::Px(5.0));
+        assert_eq!(st.left, Length::Px(6.0));
+        assert_eq!(st.bottom, Length::Px(4.0));
+        // Physical `inset` shorthand (top right bottom left).
+        let css = parse_stylesheet("div { inset: 1px 2px 3px 4px; }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.top, Length::Px(1.0));
+        assert_eq!(st.right, Length::Px(2.0));
+        assert_eq!(st.bottom, Length::Px(3.0));
+        assert_eq!(st.left, Length::Px(4.0));
+        // Border logical longhands + shorthand, LTR then RTL.
+        let css = parse_stylesheet(
+            "div { border-inline-start: 2px solid red; border-block-end-width: 5px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.border_width[3], Length::Px(2.0)); // left idx 3
+        assert_eq!(st.border_style[3], BorderStyle::Solid);
+        assert_eq!(st.border_width[2], Length::Px(5.0)); // bottom idx 2
+        let css = parse_stylesheet(
+            "body { direction: rtl; } div { border-inline-start-width: 7px;              border-inline: 1px dashed blue; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        // inline shorthand later in source order wins both sides (RTL:
+        // inline-start=right). border-width longhand before it loses.
+        assert_eq!(st.border_width[1], Length::Px(1.0)); // right idx 1
+        assert_eq!(st.border_width[3], Length::Px(1.0)); // left idx 3
+        assert_eq!(st.border_style[1], BorderStyle::Dashed);
+        // Later physical longhand wins over earlier logical.
+        let css = parse_stylesheet("div { inset-inline-start: 9px; left: 30px; }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        assert_eq!(cs.get(&div).expect("div").left, Length::Px(30.0));
+        // Bad logical values dropped, never panic.
+        let css = parse_stylesheet(
+            "div { inset-inline-start: nope; inset-inline: 1px 2px 3px;              border-inline-start: nope; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        // `left` defaults to Auto (no inset set); bad logical values
+        // are dropped, never applied.
+        assert_eq!(st.left, Length::Auto);
+        // border-inline-start with junk: width defaults/medium path in
+        // expand_border_shorthand (no width token => 3px solid? style
+        // none) — assert only that it does not panic and left stays
+        // parseable/structured.
+        let _ = st.border_width[3];
     }
 
     #[test]
