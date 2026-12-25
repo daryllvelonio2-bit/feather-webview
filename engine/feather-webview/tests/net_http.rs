@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use feather_webview::{WebViewBuilder, WebViewEvent};
+use feather_webview::{ThirdPartyCookiePolicy, WebViewBuilder, WebViewEvent};
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -316,4 +316,74 @@ fn load_url_cookies_round_trip_through_webview_loader() {
     let sent = server.captured();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].header("cookie"), Some("tok=xyz"));
+}
+
+#[test]
+fn f3_default_blocks_third_party_subresource_cookies_via_webview() {
+    // End-to-end WebView surface: default blocked, host flip to
+    // Allow is recorded, and same-site cookies still flow. The
+    // cross-site *wire* denial is proven in feather-net's
+    // `get_for_top_site` tests (http_server.rs); here the fixture
+    // host is its own top-site, so document + stylesheet are
+    // first-party and must keep working under the Block default.
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/page".to_owned(),
+        respond(
+            200,
+            vec![("Set-Cookie".into(), "top=1; Path=/".into())],
+            b"<link rel=stylesheet href=/sub.css><p>hi</p>",
+        ),
+    );
+    routes.insert(
+        "/sub.css".to_owned(),
+        respond(
+            200,
+            vec![
+                ("Content-Type".into(), "text/css".into()),
+                ("Set-Cookie".into(), "sub=1; Path=/".into()),
+            ],
+            b"p{color:red}",
+        ),
+    );
+    let server = serve(routes);
+    let mut webview = WebViewBuilder::new().build().expect("build");
+    assert_eq!(webview.third_party_cookies(), ThirdPartyCookiePolicy::Block);
+    assert!(!webview.third_party_cookies().allows_cross_site());
+    webview.load_url(&server.url("/page")).expect("load page");
+    // First-party document + same-site stylesheet: both cookies flow.
+    // (`/sub.css` is hit twice — the stylesheet fetch that *sets*
+    // `sub=1` can only carry `top=1`; the later top-level load is
+    // the one that proves `sub=1` was stored and sent.)
+    webview.load_url(&server.url("/sub.css")).expect("load sub");
+    let sent = server.captured();
+    let sub_path: Vec<&CapturedRequest> = sent.iter().filter(|r| r.path == "/sub.css").collect();
+    assert_eq!(sub_path.len(), 2, "stylesheet fetch + top-level load");
+    let first_cookie = sub_path[0].header("cookie").unwrap_or("");
+    assert!(
+        first_cookie.contains("top=1"),
+        "top cookie sent to stylesheet: {first_cookie:?}"
+    );
+    let cookie = sub_path[1].header("cookie").unwrap_or("");
+    assert!(cookie.contains("top=1"), "top cookie sent: {cookie:?}");
+    assert!(
+        cookie.contains("sub=1"),
+        "sub cookie stored+sent: {cookie:?}"
+    );
+
+    // Host flips policy at runtime; accessor reflects it.
+    webview.set_third_party_cookies(ThirdPartyCookiePolicy::Allow);
+    assert_eq!(webview.third_party_cookies(), ThirdPartyCookiePolicy::Allow);
+    let opted = WebViewBuilder {
+        third_party_cookies: Some(ThirdPartyCookiePolicy::Allow),
+        ..WebViewBuilder::new()
+    }
+    .build()
+    .expect("build opted");
+    assert_eq!(opted.third_party_cookies(), ThirdPartyCookiePolicy::Allow);
+    let defaulted = WebViewBuilder::new().build().expect("build default");
+    assert_eq!(
+        defaulted.third_party_cookies(),
+        ThirdPartyCookiePolicy::Block
+    );
 }

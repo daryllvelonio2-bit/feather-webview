@@ -11,16 +11,17 @@ use std::sync::{Arc, Mutex};
 
 use feather_webview::{
     Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission, SandboxPolicy,
-    WebView, WebViewBuilder, WebViewEvent, Window,
+    ThirdPartyCookiePolicy, WebView, WebViewBuilder, WebViewEvent, Window,
 };
 
 #[test]
 fn freeze_builder_full_construction_and_fields() {
-    // Frozen: all ten fields settable directly (clippy needless_update
+    // Frozen: all eleven fields settable directly (clippy needless_update
     // forbids a `..new()` spread when every field is named), and
     // `new()` defaults (size 1280x800, javascript_enabled true) below.
     // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale)
-    // pinned here so adding a field breaks this freeze lock first.
+    // and the F3 field (third_party_cookies) pinned here so adding a
+    // field breaks this freeze lock first.
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
         size: (320, 200),
@@ -32,6 +33,7 @@ fn freeze_builder_full_construction_and_fields() {
         devtools_enabled: false,
         sandbox_policy: Some(SandboxPolicy::new()),
         locale: Some("de".into()),
+        third_party_cookies: Some(ThirdPartyCookiePolicy::Allow),
     }
     .build()
     .expect("build frozen builder");
@@ -43,10 +45,15 @@ fn freeze_builder_full_construction_and_fields() {
     assert!(!webview.devtools_enabled());
     assert!(!webview.sandbox_policy().allows("anything"));
     assert_eq!(webview.locale(), "de");
+    assert_eq!(webview.third_party_cookies(), ThirdPartyCookiePolicy::Allow);
     assert!(matches!(webview.eval("1"), Err(Error::Js(_))));
     let defaults = WebViewBuilder::new().build().expect("build defaults");
     assert_eq!(defaults.size(), (1280, 800));
     assert!(defaults.javascript_enabled());
+    assert_eq!(
+        defaults.third_party_cookies(),
+        ThirdPartyCookiePolicy::Block
+    );
 }
 
 #[test]

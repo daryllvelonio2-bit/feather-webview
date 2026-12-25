@@ -13,7 +13,10 @@ categories = ["rendering::engine"]
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true
-ureq = { version = "3", features = ["cookies"] }
+# No `cookies` feature: ureq's built-in jar would store/send cookies
+# behind this crate's back, bypassing the hand-written RFC 6265 jar
+# and the F3 third-party policy (SECURITY §6). Ours is the only jar.
+ureq = { version = "3" }
 url = "2"
 
 [features]

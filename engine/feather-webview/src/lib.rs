@@ -193,6 +193,37 @@ impl SandboxPolicy {
     }
 }
 
+/// F3 third-party cookie policy (FR-C3, SECURITY §6): cross-site
+/// `Set-Cookie` storage and `Cookie` sending are blocked by default.
+/// Hosts opt in explicitly; pages can never set this. Mirrors
+/// `feather_net::ThirdPartyCookies` (handed to the loader when the
+/// `net` feature is on; recorded-only in static builds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ThirdPartyCookiePolicy {
+    /// Block cross-site storage + sending (secure default).
+    #[default]
+    Block,
+    /// Allow cross-site cookies like first-party ones.
+    Allow,
+}
+
+impl ThirdPartyCookiePolicy {
+    /// Whether cross-site cookies may be stored/sent.
+    pub fn allows_cross_site(self) -> bool {
+        matches!(self, Self::Allow)
+    }
+
+    /// The `feather-net` policy with the same verdict.
+    #[cfg(feature = "net")]
+    fn to_net_policy(self) -> feather_net::ThirdPartyCookies {
+        match self {
+            Self::Allow => feather_net::ThirdPartyCookies::Allow,
+            Self::Block => feather_net::ThirdPartyCookies::Block,
+        }
+    }
+}
+
 /// Reader-mode document (D8): extracted title + blocks.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ReaderDocument {
@@ -945,6 +976,9 @@ pub struct WebViewBuilder {
     pub sandbox_policy: Option<SandboxPolicy>,
     /// UI locale tag (G5), e.g. `"en"`, `"de"`. Default `"en"`.
     pub locale: Option<String>,
+    /// F3 third-party cookie policy; `None` = blocked by default
+    /// (SECURITY §6). Requires the `net` feature to take effect.
+    pub third_party_cookies: Option<ThirdPartyCookiePolicy>,
 }
 
 impl WebViewBuilder {
@@ -1033,6 +1067,7 @@ pub struct WebView {
     devtools_enabled: bool,
     sandbox_policy: SandboxPolicy,
     locale: String,
+    third_party_cookies: ThirdPartyCookiePolicy,
     stylesheet_snapshot: feather_css::Stylesheet,
 }
 
@@ -1058,6 +1093,10 @@ impl WebView {
             #[cfg(feature = "net")]
             loader: Some(feather_net::Loader::new(feather_net::ClientOptions {
                 user_agent: builder.user_agent.clone(),
+                third_party_cookies: builder
+                    .third_party_cookies
+                    .unwrap_or_default()
+                    .to_net_policy(),
                 ..feather_net::ClientOptions::default()
             })),
             ime_text: String::new(),
@@ -1069,6 +1108,7 @@ impl WebView {
             devtools_enabled: builder.devtools_enabled,
             sandbox_policy: builder.sandbox_policy.unwrap_or_default(),
             locale: builder.locale.unwrap_or_else(|| "en".to_string()),
+            third_party_cookies: builder.third_party_cookies.unwrap_or_default(),
             stylesheet_snapshot: feather_css::Stylesheet::default(),
         }
     }
@@ -1176,7 +1216,7 @@ impl WebView {
                 .loader
                 .as_mut()
                 .ok_or_else(|| Error::Net("network loader unavailable".into()))?;
-            match loader.get(&requested) {
+            match loader.get_for_top_site(&requested, &requested, &[]) {
                 Ok(resp) => resp,
                 Err(feather_net::Error::Cert(detail)) => {
                     let host = feather_net::parse_http_url(&requested)
@@ -1670,6 +1710,23 @@ impl WebView {
         self.sandbox_policy = policy
     }
 
+    /// Current F3 third-party cookie policy (default blocked).
+    pub fn third_party_cookies(&self) -> ThirdPartyCookiePolicy {
+        self.third_party_cookies
+    }
+
+    /// Set the F3 third-party cookie policy (host-only; pages
+    /// cannot). Applies to subsequent loads/subresource fetches;
+    /// already-stored cookies are kept (sending from cross-site
+    /// hops stays blocked at send time).
+    pub fn set_third_party_cookies(&mut self, policy: ThirdPartyCookiePolicy) {
+        self.third_party_cookies = policy;
+        #[cfg(feature = "net")]
+        if let Some(loader) = self.loader.as_mut() {
+            loader.options_mut().third_party_cookies = policy.to_net_policy();
+        }
+    }
+
     /// UI locale tag (G5).
     pub fn locale(&self) -> &str {
         &self.locale
@@ -1922,7 +1979,7 @@ fn fetch_subresource(
     }
     if is_absolute_http {
         let loader = loader?;
-        let response = loader.get(src).ok()?;
+        let response = loader.get_for_top_site(src, base_url, &[]).ok()?;
         if response.body.len() as u64 > MAX {
             return None;
         }
@@ -1930,7 +1987,7 @@ fn fetch_subresource(
     }
     if let Some(loader_ref) = loader {
         let absolute = resolve_resource(base_url, src)?;
-        let response = loader_ref.get(&absolute).ok()?;
+        let response = loader_ref.get_for_top_site(&absolute, base_url, &[]).ok()?;
         if response.body.len() as u64 > MAX {
             return None;
         }
