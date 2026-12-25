@@ -1089,8 +1089,8 @@ fn elem_text_get(
     let Some(id) = node_id_of(this, ctx) else {
         return Ok(JsValue::from(js_string!("")));
     };
-    let text = with_bridge(|bridge| bridge.with_document(|d| d.text_content(id)))
-        .unwrap_or_default();
+    let text =
+        with_bridge(|bridge| bridge.with_document(|d| d.text_content(id))).unwrap_or_default();
     Ok(JsValue::from(js_string!(text)))
 }
 
