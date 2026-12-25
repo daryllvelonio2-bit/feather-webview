@@ -127,8 +127,14 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeLoadUrl(
         let Some(webview) = state.webview.as_mut() else {
             return -1;
         };
+        // Map engine errors to distinct JNI codes so the Kotlin shell
+        // can show a specific notice instead of a generic failure:
+        // -6 blocked scheme (above), -7 network, -8 invalid URL,
+        // -3 other (parse/io/closed/js).
         match webview.load_url(trimmed) {
             Ok(_) => 0,
+            Err(feather_webview::Error::Net(_)) => -7,
+            Err(feather_webview::Error::InvalidUrl(_)) => -8,
             Err(_) => -3,
         }
     })
