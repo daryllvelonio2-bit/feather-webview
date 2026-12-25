@@ -687,6 +687,57 @@ impl LocalizedStrings {
     }
 }
 
+/// G3 text-scale sanitizer: finite values clamp to 1.0–2.0
+/// (ACCESSIBILITY §2, 100–200%); non-finite input → 1.0.
+fn sanitize_text_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(1.0, 2.0)
+    } else {
+        1.0
+    }
+}
+
+/// G3 min-font sanitizer: finite non-negative passes through;
+/// negative/non-finite → 0.0 (floor off). The 12.0 default lives in
+/// `WebViewBuilder::new` (the documented defaults constructor), so
+/// `..WebViewBuilder::new()` spreads inherit it; a raw
+/// `WebViewBuilder::default()` spread leaves the floor off.
+fn sanitize_min_font_size(px: f32) -> f32 {
+    if px.is_finite() && px > 0.0 {
+        px
+    } else {
+        0.0
+    }
+}
+
+/// Apply G3 text scaling + min-font floor in place to a computed
+/// style map: each `font_size` is multiplied by `text_scale` then
+/// raised to `min_font` (0 = off). Layout resolves `em`/`rem`
+/// lengths and line-height against the scaled `font_size`, so the
+/// scaling propagates without a re-cascade; image intrinsic-size
+/// hints were injected against unscaled styles (see
+/// `collect_images` note in `load_html`) — re-running
+/// `collect_images` after a runtime change restores them, which
+/// `set_text_scale`/`set_min_font_size` do. No-op at (1.0, 0).
+fn apply_text_scaling(
+    styles: &mut std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+    text_scale: f32,
+    min_font: f32,
+) {
+    if text_scale == 1.0 && min_font <= 0.0 {
+        return;
+    }
+    for style in styles.values_mut() {
+        let mut px = style.font_size * text_scale;
+        if min_font > 0.0 {
+            px = px.max(min_font);
+        }
+        if px.is_finite() && px > 0.0 {
+            style.font_size = px;
+        }
+    }
+}
+
 /// Contrast ratio (WCAG) between text `fg` and background `bg` (X5).
 pub fn contrast_ratio(fg: feather_css::Color, bg: feather_css::Color) -> f32 {
     // Alpha-composite over the white page canvas (paint skips a==0
@@ -1362,6 +1413,17 @@ pub struct WebViewBuilder {
     /// `false` (mixed content on https pages is still blocked
     /// regardless). Host-only; pages can never set this.
     pub https_only: bool,
+    /// G3 text-scaling factor (ACCESSIBILITY §2): `1.0` = 100%
+    /// text size; clamped to 1.0–2.0 (100–200%) at build/set time.
+    /// Scales computed `font-size` only — page zoom ([`WebView::zoom`],
+    /// FR-D5 25–500%) is a separate, independent control. `1.0` =
+    /// no scaling (default). Host-only; pages can never set this.
+    pub text_scale: f32,
+    /// G3 minimum font size (ACCESSIBILITY §2): computed text is
+    /// floored at this many CSS px (default 12px). `0.0` disables
+    /// the floor (author sizes pass through). Negative/non-finite
+    /// sanitize to 0.0. Host-only; pages can never set this.
+    pub min_font_size: f32,
     /// C6 proxy (`http://` CONNECT, host-only); `None` = direct.
     /// Ambient proxy env vars are never consulted (PRIVACY).
     pub proxy: Option<ProxyConfig>,
@@ -1373,6 +1435,13 @@ impl WebViewBuilder {
         Self {
             size: (1280, 800),
             javascript_enabled: true,
+            // G3 defaults (ACCESSIBILITY §2): text at 100% with the
+            // 12px minimum-font floor on. `..default()` would leave
+            // text_scale=0.0 (sanitizes to 1.0) and min_font_size=0.0
+            // (floor off) — name both explicitly so `new()` — the
+            // documented defaults constructor — carries them.
+            text_scale: 1.0,
+            min_font_size: 12.0,
             ..Self::default()
         }
     }
@@ -1399,6 +1468,8 @@ impl fmt::Debug for WebViewBuilder {
             .field("permission_policy", &self.permission_policy.is_some())
             .field("https_only", &self.https_only)
             .field("color_scheme", &self.color_scheme)
+            .field("text_scale", &self.text_scale)
+            .field("min_font_size", &self.min_font_size)
             .field("proxy", &self.proxy.as_ref().map(|p| p.redacted()))
             .finish()
     }
@@ -1482,6 +1553,13 @@ pub struct WebView {
     /// F4 HTTPS-only mode (FR-C1): upgrade top-level http→https and
     /// refuse http subresources. Host-only, default off.
     https_only: bool,
+    /// G3 text scaling (ACCESSIBILITY §2): 1.0 = 100%, clamped
+    /// 1.0–2.0; distinct from page `zoom` (FR-D5). See
+    /// [`WebView::set_text_scale`].
+    text_scale: f32,
+    /// G3 minimum font-size floor in CSS px (default 12px, the
+    /// ACCESSIBILITY §2 floor; 0 = off). See [`WebView::set_min_font_size`].
+    min_font_size: f32,
     /// C6 host proxy (validated `http://` CONNECT URI); `None` =
     /// direct. Runtime changes rebuild the loader (see
     /// [`WebView::set_proxy`]) so they take effect on later loads.
@@ -1554,6 +1632,8 @@ impl WebView {
             color_scheme: builder.color_scheme.unwrap_or_default(),
             stylesheet_text: String::new(),
             https_only: builder.https_only,
+            text_scale: sanitize_text_scale(builder.text_scale),
+            min_font_size: sanitize_min_font_size(builder.min_font_size),
             proxy: builder.proxy.clone(),
             focused_node_id: None,
             stylesheet_snapshot: feather_css::Stylesheet::default(),
@@ -1809,6 +1889,11 @@ impl WebView {
         self.stylesheet_text.clone_from(&css_text);
         self.stylesheet_snapshot = stylesheet_snapshot.clone();
         self.styles = feather_css::compute_styles(&doc, &stylesheet_snapshot, self.size.0);
+        // G3: scale/floor every computed font-size before images are
+        // collected (collect_images injects intrinsic hints into these
+        // same styles) and before layout/paint. Scale 1.0 + floor 0
+        // is a byte-identical no-op.
+        apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
         self.images = {
             #[cfg(feature = "net")]
             {
@@ -1899,6 +1984,9 @@ impl WebView {
                 self.document = mutated;
                 self.styles =
                     feather_css::compute_styles(&self.document, &stylesheet_snapshot, self.size.0);
+                // G3: re-apply after the JS-mutated recompute (same
+                // rationale as the pre-script application above).
+                apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
                 // Re-collect images against the adopted document:
                 // compute_styles above wiped the intrinsic-size
                 // hints collect_images injected into styles.
@@ -2487,6 +2575,91 @@ impl WebView {
             feather_css::parse_stylesheet_with_scheme(&self.stylesheet_text, self.size.0, scheme);
         self.stylesheet_snapshot.clone_from(&stylesheet);
         self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
+        // G3: the recompute above resets scaled sizes to author sizes;
+        // re-apply the host text scale/floor (same values, same rule
+        // as on load) so a scheme switch never silently un-scales.
+        apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+    }
+
+    /// Current G3 text-scaling factor (1.0 = 100%, ACCESSIBILITY §2).
+    pub fn text_scale(&self) -> f32 {
+        self.text_scale
+    }
+
+    /// Set the G3 text-scaling factor (host-only; pages cannot).
+    /// Clamped to 1.0–2.0 (100–200%, ACCESSIBILITY §2); non-finite
+    /// or non-positive input leaves the scale unchanged (mirrors
+    /// `set_zoom`'s rejection), values below 1.0 clamp to 1.0.
+    /// Distinct from page zoom (FR-D5, 25–500%): text scale changes
+    /// computed font sizes (and `em` lengths derived from them) but
+    /// never the CSS viewport width or the paint-list scale.
+    /// Recomputes the current document's styles from the retained
+    /// stylesheet snapshot — no reload/refetch — and re-collects
+    /// images so intrinsic-size hints are re-derived at the new
+    /// scale. No-op when the clamped value is unchanged. No events.
+    pub fn set_text_scale(&mut self, scale: f32) {
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
+        let clamped = sanitize_text_scale(scale);
+        if clamped == self.text_scale {
+            return;
+        }
+        self.text_scale = clamped;
+        self.recompute_styles();
+    }
+
+    /// Current G3 minimum font-size floor in CSS px (0 = off;
+    /// default 12px per ACCESSIBILITY §2).
+    pub fn min_font_size(&self) -> f32 {
+        self.min_font_size
+    }
+
+    /// Set the G3 minimum font-size floor (host-only; pages
+    /// cannot). `px <= 0` or non-finite disables the floor (author
+    /// sizes pass through scaled only); a positive value raises
+    /// every computed font size below it to `px` after scaling.
+    /// Recomputes styles like [`WebView::set_text_scale`]. No events.
+    pub fn set_min_font_size(&mut self, px: f32) {
+        let next = sanitize_min_font_size(px);
+        if next == self.min_font_size {
+            return;
+        }
+        self.min_font_size = next;
+        self.recompute_styles();
+    }
+
+    /// Recompute styles from the retained stylesheet snapshot at the
+    /// current G3 settings (shared by `set_text_scale` /
+    /// `set_min_font_size`): fresh cascade, then scale/floor, then
+    /// re-collect images (their intrinsic hints live in the style
+    /// map the cascade just replaced). Never panics; a no-op before
+    /// any load (empty document).
+    fn recompute_styles(&mut self) {
+        if self.document.node_count() <= 1 {
+            return;
+        }
+        let snapshot = self.stylesheet_snapshot.clone();
+        self.styles = feather_css::compute_styles(&self.document, &snapshot, self.size.0);
+        apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+        let url = self.current_url.clone().unwrap_or_default();
+        #[cfg(feature = "net")]
+        {
+            let adopted = self.document.clone_without_listeners();
+            let loader_slot = self.loader.as_mut();
+            self.images = collect_images(
+                &adopted,
+                &mut self.styles,
+                &url,
+                loader_slot,
+                self.https_only,
+            );
+        }
+        #[cfg(not(feature = "net"))]
+        {
+            let adopted = self.document.clone_without_listeners();
+            self.images = collect_images(&adopted, &mut self.styles, &url, None, self.https_only);
+        }
     }
 
     /// Extract reader-mode text (D8, FR-D8): title + paragraphs/headings/

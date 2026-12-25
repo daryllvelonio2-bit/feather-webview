@@ -17,17 +17,16 @@ use feather_webview::{
 
 #[test]
 fn freeze_builder_full_construction_and_fields() {
-    // Frozen: all sixteen fields settable directly (clippy
-    // needless_update forbids a `..new()` spread when every field is
-    // named), and `new()` defaults (size 1280x800,
-    // javascript_enabled true) below.
+    // Frozen: all seventeen fields settable directly (clippy needless_update
+    // forbids a `..new()` spread when every field is named), and
+    // `new()` defaults (size 1280x800, javascript_enabled true) below.
     // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale),
     // the F3 field (third_party_cookies), the F4 field (https_only),
-    // the F5 field (permission_policy), the A13 field
-    // (color_scheme), and the C6 field (proxy) pinned here so
-    // adding a field breaks this freeze lock first. G1 adds no
-    // builder field (focus order is derived from the document,
-    // cursor starts unfocused).
+    // the F5 field (permission_policy), the A13 field (color_scheme),
+    // the C6 field (proxy), and G3 text_scale + min_font_size
+    // (ACCESSIBILITY §2) pinned here so adding a field breaks this
+    // freeze lock first. G1 adds no builder field (focus order is
+    // derived from the document, cursor starts unfocused).
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
         size: (320, 200),
@@ -46,6 +45,8 @@ fn freeze_builder_full_construction_and_fields() {
         )),
         color_scheme: Some(ColorScheme::Dark),
         https_only: true,
+        text_scale: 1.5,
+        min_font_size: 14.0,
         proxy: Some(ProxyConfig::new("http://user:secret@127.0.0.1:8080").expect("valid proxy")),
     }
     .build()
@@ -64,6 +65,12 @@ fn freeze_builder_full_construction_and_fields() {
         .is_granted("https://example.com", Permission::Geolocation));
     assert_eq!(webview.color_scheme(), ColorScheme::Dark);
     assert!(webview.https_only(), "F4 builder flag round-trips");
+    assert_eq!(webview.text_scale(), 1.5, "G3 builder scale round-trips");
+    assert_eq!(
+        webview.min_font_size(),
+        14.0,
+        "G3 builder floor round-trips"
+    );
     // C6 freeze lock: builder proxy round-trips; redacted form drops creds.
     assert_eq!(
         webview.proxy().map(|p| p.redacted()).as_deref(),
@@ -86,6 +93,11 @@ fn freeze_builder_full_construction_and_fields() {
     // A13 freeze lock: light default; setter flips the scheme.
     assert_eq!(defaults.color_scheme(), ColorScheme::Light);
     assert!(!defaults.https_only(), "F4 HTTPS-only defaults off");
+    // G3 freeze lock: 100% text scale + 12px min-font floor default
+    // (ACCESSIBILITY §2); page zoom stays at its own 100% default.
+    assert_eq!(defaults.text_scale(), 1.0);
+    assert_eq!(defaults.min_font_size(), 12.0);
+    assert_eq!(defaults.zoom(), 1.0);
     assert_eq!(defaults.proxy(), None, "C6 proxy defaults to direct");
     // C6 validation: non-http/invalid URIs refused, never echoed.
     assert!(ProxyConfig::new("socks5://127.0.0.1:1080").is_err());
@@ -108,6 +120,13 @@ fn freeze_method_signatures_and_stub_semantics() {
     assert!(!webview.can_go_back());
     assert!(!webview.can_go_forward());
     webview.set_zoom(1.5);
+    // G3 freeze lock: text scale/floor setters are real (not stubs):
+    // round-trip + clamp, independent of page zoom.
+    webview.set_text_scale(1.5);
+    assert_eq!(webview.text_scale(), 1.5);
+    assert_eq!(webview.zoom(), 1.5, "page zoom untouched by text scale");
+    webview.set_min_font_size(16.0);
+    assert_eq!(webview.min_font_size(), 16.0);
     webview.set_color_scheme(ColorScheme::Dark);
     assert_eq!(webview.color_scheme(), ColorScheme::Dark);
     webview.set_color_scheme(ColorScheme::Light);

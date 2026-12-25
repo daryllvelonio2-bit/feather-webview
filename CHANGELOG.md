@@ -6,6 +6,16 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **G3 text-scaling engine + shell leg (feat/p3-nextleg11-g3-textscale):**
+  host `text_scale` (100–200%, clamped 1.0–2.0, ACCESSIBILITY §2) +
+  `min_font_size` floor (default 12px, 0 = off) scale/floor every
+  computed `font-size` on load and at runtime (recompute from the
+  retained stylesheet snapshot, no refetch; `em`/line-height follow
+  via layout). Independent of page zoom (FR-D5 25–500%): neither
+  moves the other's state or the CSS viewport width. A13 scheme
+  switches preserve the scale. Shell `--text-scale=` /
+  `--min-font-size=`. G3 → IN_PROGRESS (E-026) — no PASS claimed;
+  high-contrast leg, shell E2E and manual QA remain follow-ups.
 - **B7 Web Storage engine + shell leg (feat/p3-nextleg9-b7-webapis):**
   `window.localStorage`/`window.sessionStorage` WHATWG Storage views
   over origin-partitioned areas in `feather-js` (`DomBridge`):
@@ -19,8 +29,8 @@ RELEASE.md.
   in-memory. Host views `WebView::local_storage(origin)`/
   `session_storage(origin)`. Shell `--profile=DIR` now wires the
   engine `data_dir` (was parse-only). B7 stays IN_PROGRESS in
-  records — no PASS claimed; `storage` events, eviction UX, and
-  file-backed sessions remain follow-ups. CI-only verification
+  records (E-027) — no PASS claimed; `storage` events, eviction UX,
+  and file-backed sessions remain follow-ups. CI-only verification
   (no local builds per AGENTS.md §2.2; `cargo fmt` only).
 - **F5 Permissions engine + shell leg (feat/p3-nextleg4-f5-permissions):**
   `PermissionPolicy`/`PermissionDecision` (Prompt/Granted/Denied,
