@@ -308,19 +308,32 @@ impl Tokenizer {
     }
 
     fn starts_with(&self, needle: &str) -> bool {
-        let n: Vec<char> = needle.chars().collect();
-        self.chars.len() - self.pos >= n.len() && self.chars[self.pos..self.pos + n.len()] == n[..]
+        let n = needle.as_bytes();
+        // ASCII needles (`--`, `-->`, `--!>`) compare byte-wise against
+        // the char buffer's ASCII — no per-call `Vec<char>` collect.
+        // A non-ASCII char cannot match an ASCII byte, so this is exact.
+        self.chars
+            .get(self.pos..self.pos + n.len())
+            .map(|window| {
+                window
+                    .iter()
+                    .zip(n.iter())
+                    .all(|(a, b)| a.is_ascii() && *a as u32 == u32::from(*b))
+            })
+            .unwrap_or(false)
     }
 
     fn starts_with_ci(&self, needle: &str) -> bool {
-        let lower: Vec<char> = needle.to_lowercase().chars().collect();
-        if self.chars.len() - self.pos < lower.len() {
+        // `needle` is ASCII (`doctype`); `eq_ignore_ascii_case` on bytes
+        // preserves the previous char-wise semantics exactly (non-ASCII
+        // input chars never equal an ASCII byte under it).
+        if self.chars.len() - self.pos < needle.len() {
             return false;
         }
-        self.chars[self.pos..self.pos + lower.len()]
+        self.chars[self.pos..self.pos + needle.len()]
             .iter()
-            .zip(&lower)
-            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            .zip(needle.bytes())
+            .all(|(a, b)| a.eq_ignore_ascii_case(&(b as char)))
     }
 
     /// Next token. Rawtext/RCDATA content is driven by the tree builder
@@ -408,6 +421,20 @@ impl Tokenizer {
     fn comment(&mut self) -> Token {
         let mut out = String::new();
         loop {
+            // Bulk-consume up to the next `--` (the only terminator
+            // start), then check terminators once per candidate
+            // instead of probing `starts_with` at every char. Output
+            // is byte-identical to the previous per-char loop.
+            while let Some(ch) = self.peek() {
+                if ch == '-' && self.peek_at(1) == Some('-') {
+                    break;
+                }
+                out.push(ch);
+                self.pos += 1;
+            }
+            if self.peek().is_none() {
+                return Token::Comment(out);
+            }
             if self.starts_with("-->") {
                 self.pos += 3;
                 return Token::Comment(out);
@@ -416,10 +443,12 @@ impl Tokenizer {
                 self.pos += 4;
                 return Token::Comment(out);
             }
-            match self.bump() {
-                Some(ch) => out.push(ch),
-                None => return Token::Comment(out),
-            }
+            // `--` not followed by `>`/`!>` is comment data: emit the
+            // first dash and rescan from the second (a run like
+            // `---!>` must still terminate with only the leading
+            // dashes before the final `--!>` in the output).
+            out.push('-');
+            self.pos += 1;
         }
     }
 
@@ -1269,6 +1298,40 @@ mod tests {
         let (doc, _) = parse("<!--note--><p>x</p>");
         let dump = doc.dump();
         assert!(dump.contains("<!--note-->"), "dump: {dump}");
+    }
+
+    #[test]
+    fn comment_terminators_and_dash_runs() {
+        // Lane 16 (feather-html): the bulk `--` scan must stay
+        // byte-identical to the old per-char probe loop, including
+        // the `--!>` terminator and dash runs before it.
+        let cases: &[(&str, &str)] = &[
+            ("<!--a--><p>x</p>", "<!--a-->"),
+            ("<!--a -- b--><p>x</p>", "<!--a -- b-->"),
+            ("<!--a--!><p>x</p>", "<!--a-->"),
+            ("<!--a---!><p>x</p>", "<!--a--->"),
+            ("<!--a----><p>x</p>", "<!--a---->"),
+            ("<!----><p>x</p>", "<!---->"),
+            ("<!--unterminated", "<!--unterminated-->"),
+        ];
+        for (input, expected) in cases {
+            let (doc, _) = parse(input);
+            let dump = doc.dump();
+            assert!(
+                dump.contains(expected),
+                "case {input:?}: expected {expected:?} in dump: {dump}"
+            );
+        }
+    }
+
+    #[test]
+    fn doctype_case_insensitive_match_only() {
+        // `starts_with_ci("doctype")` is now byte-wise; mixed-case
+        // doctypes still parse, and a near-miss stays a bogus comment.
+        let (doc, _) = parse("<!DoCtYpE html><p>x</p>");
+        assert!(doc.dump().contains("<!doctype html>"), "{}", doc.dump());
+        let (doc, _) = parse("<!doctyp html><p>x</p>");
+        assert!(doc.dump().contains("\"x\""), "{}", doc.dump());
     }
 
     #[test]
