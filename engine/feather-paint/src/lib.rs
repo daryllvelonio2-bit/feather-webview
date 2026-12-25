@@ -211,7 +211,7 @@ pub fn build_paint_list_with_images(
         };
         let lrect = b.rect;
         let orect = if subtree_affine { lrect } else { prect };
-        let mut emit = |list: &mut PaintList, op: PaintOp, damage: Rect| {
+        let emit = |list: &mut PaintList, op: PaintOp, damage: Rect| {
             if subtree_affine {
                 list.damage = union_rect(list.damage, affine_bounds(damage, &composed));
                 list.ops.push(PaintOp::Transformed {
