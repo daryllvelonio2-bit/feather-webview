@@ -46,6 +46,22 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-D2 History/bookmarks persist across restarts (**SQLite** for history via rusqlite, JSON tree for bookmarks, atomic writes per DATA-MODEL §5).
 - FR-D3 Find-in-page: highlight all, count, next/prev, case-insensitive.
 - FR-D4 Downloads: progress, pause/cancel, open-when-done, save-dialog.
+- FR-D2 History/bookmarks (**D4 shell leg**): shell-owned history store
+  (`<profile>/history/history.json`, `schema: 1`, atomic tmp+rename;
+  corrupt file → `.bak` + fresh start per DATA-MODEL §5) records one
+  row per URL (`url`, `title`, `visit_count`, `last_visit` unix ms)
+  from finished loads only (engine public API `current_url`/`title`;
+  shell decides policy, engine never records — ENGINE-BOUNDARY §4).
+  Repeat visits dedup and bump `visit_count`; empty and
+  `javascript:`/`vbscript:`/`data:` URLs are never recorded (FR-F3).
+  Retention cap 1024 rows (oldest evicted). `--history` prints rows
+  newest-first, `--clear-history` empties the store (PRIVACY §2),
+  `--private` records nothing (PRIVACY §5). Deviation: DATA-MODEL §5
+  names SQLite (`rusqlite` only); this leg ships the same contract
+  as a JSON document with no new dependency. Bookmarks tree, star
+  button, per-site clearing, and windowed-shell E2E remain
+  follow-ups — D4 stays NOT_STARTED in records (no PASS claim; this
+  leg is code-only, CI-verified).
 - FR-D5 Zoom 25–500%, per-origin memory optional.
 - FR-G3 Text scaling (G3 leg): host `text_scale` (builder +
   `set_text_scale`, clamped 100–200% per ACCESSIBILITY §2) scales

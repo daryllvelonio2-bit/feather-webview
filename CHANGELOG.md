@@ -6,6 +6,20 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **D4 history shell leg (feat/p3-nextleg14-d4-history):** shell-owned
+  history store (`<profile>/history/history.json`, `schema: 1`,
+  DATA-MODEL §5): one row per URL (`url`, `title`, `visit_count`,
+  `last_visit` unix ms), atomic tmp+rename writes, corrupt → `.bak`
+  + fresh, 1024-row cap (oldest evicted). Finished loads record via
+  engine public API only (`current_url`/`title`); empty and
+  `javascript:`/`vbscript:`/`data:` URLs never record (FR-F3).
+  Shell `--history` prints newest-first, `--clear-history` empties
+  the store (PRIVACY §2), `--private` records nothing (PRIVACY §5).
+  No new dependency (`serde_json` workspace dep only; SQLite/
+  `rusqlite` deferred — see `history.rs` deviation note). D4 stays
+  NOT_STARTED in records — no PASS claimed; bookmarks, per-site
+  clearing, and windowed-shell E2E remain follow-ups. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt` only).
 - **G3 text-scaling engine + shell leg (feat/p3-nextleg11-g3-textscale):**
   host `text_scale` (100–200%, clamped 1.0–2.0, ACCESSIBILITY §2) +
   `min_font_size` floor (default 12px, 0 = off) scale/floor every

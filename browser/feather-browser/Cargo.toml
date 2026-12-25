@@ -18,6 +18,11 @@ path = "src/main.rs"
 # Public-API-only consumption (ENGINE-BOUNDARY E3): the shell depends on
 # exactly one engine crate. Never on feather-html/-css/-layout internals.
 feather-webview = { path = "../../engine/feather-webview", version = "0.1" }
+# D4 leg: shell-owned history JSON store (DATA-MODEL §5 prefers
+# rusqlite/SQLite; JSONL alternative was removed there, so this
+# leg ships the stores as hand-rolled `serde_json` documents with
+# no new dependency — see `history.rs` for the deviation note).
+serde_json.workspace = true
 
 [lints]
 workspace = true

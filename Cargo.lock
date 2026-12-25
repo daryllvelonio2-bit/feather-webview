@@ -152,6 +152,7 @@ name = "feather-browser"
 version = "0.1.0"
 dependencies = [
  "feather-webview",
+ "serde_json",
 ]
 
 [[package]]

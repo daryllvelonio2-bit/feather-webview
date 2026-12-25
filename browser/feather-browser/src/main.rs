@@ -13,6 +13,8 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+mod history;
+
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -40,6 +42,9 @@ Options:
   --user-agent=UA          override the user agent
   --proxy=URI              http CONNECT proxy, e.g. http://127.0.0.1:8080 (C6)
   --profile=DIR            profile/data directory (enables persisted localStorage, B7)
+  --history                record this load in shell history and print it (D4)
+  --clear-history          clear shell history and exit (D4)
+  --private                private window: record nothing (PRIVACY §5, D4)
   --version                print version and exit
   --help                   print this help and exit
 
@@ -72,6 +77,9 @@ struct Options {
     user_agent: Option<String>,
     proxy: Option<feather_webview::ProxyConfig>,
     profile: Option<String>,
+    history: bool,
+    clear_history: bool,
+    private: bool,
     version: bool,
     help: bool,
 }
@@ -165,6 +173,12 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.proxy = Some(feather_webview::ProxyConfig::new(v).map_err(|_| ())?);
         } else if let Some(v) = arg.strip_prefix("--profile=") {
             opts.profile = Some(v.to_owned());
+        } else if arg == "--history" {
+            opts.history = true;
+        } else if arg == "--clear-history" {
+            opts.clear_history = true;
+        } else if arg == "--private" {
+            opts.private = true;
         } else if arg.starts_with('-') {
             return Err(());
         } else if opts.url.is_none() {
@@ -192,6 +206,25 @@ fn main() -> ExitCode {
     if opts.version {
         // CARGO_PKG_VERSION is injected by Cargo at build time (CI builds).
         println!("feather-browser {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+
+    // D4 clear-history leg (shell): PRIVACY §2 user control — empties
+    // the shell-owned store without loading any page. No profile →
+    // nothing to clear (in-memory launches never persist). Private
+    // windows write nothing, so clearing there is a no-op success.
+    if opts.clear_history {
+        if let Some(profile) = &opts.profile {
+            if !opts.private {
+                let profile = std::path::Path::new(profile);
+                let mut store = history::HistoryStore::load(profile);
+                store.clear();
+                if let Err(err) = store.save(profile) {
+                    eprintln!("feather-browser: clear-history failed: {err}");
+                    return ExitCode::from(1);
+                }
+            }
+        }
         return ExitCode::SUCCESS;
     }
 
@@ -263,6 +296,33 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
+    // D4 history leg (shell): record the finished load (engine
+    // public API only: current_url + title) into the shell-owned
+    // store. Requires --profile (persisted profile dir) unless
+    // --private, which records nothing (PRIVACY §5). Recording is
+    // fed only by the finished load above — the shell decides the
+    // policy, the engine never records (ENGINE-BOUNDARY §4).
+    let history_store = if opts.private {
+        None
+    } else if let Some(profile_str) = &opts.profile {
+        let profile = std::path::Path::new(profile_str);
+        let mut store = history::HistoryStore::load(profile);
+        let url = webview.current_url().map(str::to_owned);
+        let title = webview.title().map(str::to_owned);
+        match url {
+            Some(url) => {
+                let _ = store.record(&url, title.as_deref(), history::now_ms());
+            }
+            None => {}
+        }
+        if let Err(err) = store.save(profile) {
+            eprintln!("feather-browser: history save failed: {err}");
+        }
+        Some(store)
+    } else {
+        None
+    };
+
     // D8 reader leg (shell): extraction is engine public API only.
     if opts.reader {
         let reader = webview.reader_text();
@@ -310,6 +370,16 @@ fn main() -> ExitCode {
     if opts.focus_order {
         for id in webview.tab_order() {
             println!("{id}");
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    // D4 history leg (shell): print the shell-owned history
+    // (newest first) and exit. --private / no-profile launches keep
+    // no store, so nothing prints (PRIVACY §5).
+    if opts.history {
+        if let Some(store) = &history_store {
+            history::print_history(store);
         }
         return ExitCode::SUCCESS;
     }
@@ -496,6 +566,25 @@ mod tests {
         assert_eq!(opts.profile.as_deref(), Some("/tmp/feather-profile"));
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(plain.profile.is_none());
+    }
+
+    #[test]
+    fn parses_d4_history_flags() {
+        // D4 shell leg: --history / --clear-history / --private are
+        // shell policy switches (PRIVACY §5 private records nothing);
+        // absent → plain load (no history recording without profile).
+        let opts = parse_args(&[
+            "--history".into(),
+            "--clear-history".into(),
+            "--private".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert!(opts.history);
+        assert!(opts.clear_history);
+        assert!(opts.private);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.history && !plain.clear_history && !plain.private);
     }
 
     #[test]
