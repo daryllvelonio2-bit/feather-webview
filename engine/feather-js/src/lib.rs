@@ -213,6 +213,13 @@ pub struct DomBridge {
     /// Origin scripts currently run as (B7 partition key). Empty =
     /// no page origin yet (storage views still answer against "").
     page_origin: Mutex<String>,
+    /// E3/H3 console capture (FR-E2, FR-B1 logging part): page
+    /// `console.*` calls + script errors queued by the JS natives,
+    /// drained by the host (`feather-webview` forwards them as
+    /// `WebViewEvent::Console`). `(level, text)` where level is
+    /// `log|info|warn|error`. In-memory only, capped so a hostile
+    /// page looping `console.log` cannot grow host memory.
+    console_messages: Mutex<Vec<(String, String)>>,
 }
 
 impl DomBridge {
@@ -390,6 +397,40 @@ impl DomBridge {
         let guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
         let areas = if local { &guard.local } else { &guard.session };
         areas.get(&origin).map(|a| a.len()).unwrap_or(0)
+    }
+
+    /// Queue one console message (E3/H3). `level` is one of
+    /// `log|info|warn|error` (unknown levels normalize to `log`);
+    /// text is capped at 16 Ki chars and the queue at 1024 entries
+    /// (oldest dropped) so hostile pages cannot exhaust host memory.
+    pub fn push_console(&self, level: &str, text: &str) {
+        const MAX_QUEUE: usize = 1024;
+        const MAX_TEXT: usize = 16 * 1024;
+        let level = match level {
+            "info" | "warn" | "error" => level.to_owned(),
+            _ => "log".to_owned(),
+        };
+        let text: String = text.chars().take(MAX_TEXT).collect();
+        let mut queue = self
+            .console_messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if queue.len() >= MAX_QUEUE {
+            queue.remove(0);
+        }
+        queue.push((level, text));
+    }
+
+    /// Drain queued console messages in emission order (E3/H3):
+    /// the host forwards each as a console event after the eval
+    /// that produced it. Drains exactly once (queue is emptied).
+    pub fn drain_console(&self) -> Vec<(String, String)> {
+        std::mem::take(
+            &mut *self
+                .console_messages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 }
 
@@ -603,6 +644,43 @@ fn install_dom(context: &mut boa_engine::Context) {
             Attribute::WRITABLE | Attribute::CONFIGURABLE,
         );
     }
+    // E3/H3 console capture: `console.log/info/warn/error/debug`
+    // (+ `console.error` shares the error fn). Each method joins
+    // its arguments with a space (`console.log("a", 1)` → `"a 1"`)
+    // and queues one (level, text) on the bridge; the host drains
+    // and forwards `WebViewEvent::Console` after the eval.
+    let console_obj = ObjectInitializer::new(context)
+        .function(
+            NativeFunction::from_fn_ptr(console_log),
+            js_string!("log"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(console_info),
+            js_string!("info"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(console_warn),
+            js_string!("warn"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(console_error),
+            js_string!("error"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(console_log),
+            js_string!("debug"),
+            1,
+        )
+        .build();
+    let _ = context.register_global_property(
+        js_string!("console"),
+        JsValue::from(console_obj),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
 }
 
 /// Build one Storage view object. `local` selects the backing area
@@ -750,6 +828,63 @@ fn storage_length(
     Ok(JsValue::from(len))
 }
 
+/// Format JS args for one console call: each argument's `display()`
+/// joined with a single space (pages' `console.log("a", 1)` prints
+/// `a 1`). Symbols display safely (never a `to_string` error path).
+/// String args print UNQUOTED: Boa's `Display` for `JsString`
+/// renders with surrounding quotes (`"hello"`), which would leak
+/// into host-visible text (`"hello" 42`, run 51799753249 variant);
+/// unwrap strings first, mirroring `arg_dom_string`/`value_to_json`.
+fn console_text(args: &[JsValue]) -> String {
+    args.iter()
+        .map(|value| match value.as_string() {
+            Some(s) => s.to_std_string_escaped(),
+            None => value.display().to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn console_log(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let text = console_text(args);
+    let _ = with_bridge(|bridge| bridge.push_console("log", &text));
+    Ok(JsValue::undefined())
+}
+
+fn console_info(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let text = console_text(args);
+    let _ = with_bridge(|bridge| bridge.push_console("info", &text));
+    Ok(JsValue::undefined())
+}
+
+fn console_warn(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let text = console_text(args);
+    let _ = with_bridge(|bridge| bridge.push_console("warn", &text));
+    Ok(JsValue::undefined())
+}
+
+fn console_error(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let text = console_text(args);
+    let _ = with_bridge(|bridge| bridge.push_console("error", &text));
+    Ok(JsValue::undefined())
+}
+
 fn doc_query_selector(
     _this: &JsValue,
     args: &[JsValue],
@@ -838,17 +973,29 @@ fn global_set_timeout(
 /// `tagName`, `textContent`, `classList`, `style`, `appendChild`,
 /// `addEventListener` (B2/B3 subset).
 fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue> {
-    let (tag, id_attr, class_attr, text) = with_bridge(|bridge| {
+    let (tag, id_attr, class_attr) = with_bridge(|bridge| {
         bridge.with_document(|d| {
             (
                 d.tag_name(id).to_owned(),
                 d.get_attr(id, "id").unwrap_or("").to_owned(),
                 d.get_attr(id, "class").unwrap_or("").to_owned(),
-                d.text_content(id),
             )
         })
     })
     .unwrap_or_default();
+    // `textContent` is a live accessor (B2 setter leg, D5): the
+    // getter reads the bridged document at access time and the
+    // setter writes through `set_text_content` (version bump), so
+    // `el.textContent = '…'` mutates the DOM the host adopts after
+    // eval instead of shadowing a stale snapshot property.
+    let text_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_text_get))
+            .name(js_string!("get textContent"))
+            .build();
+    let text_setter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_text_set))
+            .name(js_string!("set textContent"))
+            .build();
 
     let class_list = ObjectInitializer::new(ctx)
         // `this` inside classList methods is the classList object
@@ -893,10 +1040,11 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             js_string!(class_attr),
             Attribute::all(),
         )
-        .property(
+        .accessor(
             js_string!("textContent"),
-            js_string!(text),
-            Attribute::all(),
+            Some(text_getter),
+            Some(text_setter),
+            Attribute::CONFIGURABLE,
         )
         .property(
             js_string!("__nodeId"),
@@ -929,6 +1077,38 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         ctx,
     )?;
     Ok(JsValue::from(obj))
+}
+
+/// `textContent` getter (B2/D5): live read from the bridged
+/// document via the wrapper's `__nodeId` marker.
+fn elem_text_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let text = with_bridge(|bridge| bridge.with_document(|d| d.text_content(id)))
+        .unwrap_or_default();
+    Ok(JsValue::from(js_string!(text)))
+}
+
+/// `textContent` setter (B2/D5): writes through to the bridged
+/// document (`set_text_content` bumps version, clears children,
+/// installs one text node) so host-side find/layout see the
+/// mutation after eval adoption.
+fn elem_text_set(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let value = arg_dom_string(args, 0, ctx);
+    let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_text_content(id, &value)));
+    Ok(JsValue::undefined())
 }
 
 fn classlist_contains(
@@ -1178,6 +1358,51 @@ mod tests {
     }
 
     #[test]
+    fn console_calls_queue_level_and_joined_text() {
+        // E3/H3: console.log/info/warn/error/debug queue (level,
+        // space-joined args) on the bridge; drain empties once.
+        let mut engine = BoaEngine::new();
+        engine
+            .eval("console.log('a', 1); console.info('b'); console.warn('c'); console.error('d'); console.debug('e')")
+            .expect("eval console");
+        let bridge = engine.bridge();
+        let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+        let drained = guard.drain_console();
+        assert_eq!(
+            drained,
+            vec![
+                ("log".to_owned(), "a 1".to_owned()),
+                ("info".to_owned(), "b".to_owned()),
+                ("warn".to_owned(), "c".to_owned()),
+                ("error".to_owned(), "d".to_owned()),
+                ("log".to_owned(), "e".to_owned()),
+            ]
+        );
+        // Drain is exactly-once: second drain is empty.
+        assert!(guard.drain_console().is_empty());
+    }
+
+    #[test]
+    fn console_queue_is_capped_and_text_truncated() {
+        // Hostile-page bound (SECURITY §4): a looping console.log
+        // must not grow host memory unboundedly.
+        let bridge = DomBridge::new();
+        for i in 0..2000 {
+            bridge.push_console("log", &format!("m{i}"));
+        }
+        let drained = bridge.drain_console();
+        assert_eq!(drained.len(), 1024);
+        assert_eq!(drained[0].1, "m976");
+        assert_eq!(drained[1023].1, "m1999");
+        let long = "x".repeat(20_000);
+        bridge.push_console("bogus-level", &long);
+        let drained = bridge.drain_console();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].0, "log", "unknown levels normalize to log");
+        assert_eq!(drained[0].1.chars().count(), 16 * 1024);
+    }
+
+    #[test]
     fn dom_seed_and_query() {
         let mut engine = BoaEngine::new();
         let mut doc = Document::new();
@@ -1209,6 +1434,39 @@ mod tests {
                 .expect("eval"),
             "null"
         );
+    }
+
+    #[test]
+    fn textcontent_setter_writes_through_to_document() {
+        // B2/D5: `el.textContent = '…'` must mutate the bridged
+        // Document (getter re-reads live), not shadow a snapshot.
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let body = doc.append_element(0, "body", vec![]).expect("body");
+        let div = doc
+            .append_element(body, "div", vec![("id".to_owned(), "main".to_owned())])
+            .expect("div");
+        doc.append_text(div, "Hello").expect("text");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        engine
+            .eval("document.querySelector('#main').textContent = 'tick'")
+            .expect("eval");
+        assert_eq!(
+            engine
+                .eval("document.querySelector('#main').textContent")
+                .expect("eval"),
+            "\"tick\""
+        );
+        let live = engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .with_document_clone();
+        assert_eq!(live.text_content(div), "tick");
     }
 
     #[test]

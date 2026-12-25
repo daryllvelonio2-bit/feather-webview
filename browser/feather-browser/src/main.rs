@@ -36,6 +36,7 @@ Options:
   --history                print shell history (newest first) and exit (D4)
   --bookmarks              print shell bookmarks and exit (D4)
   --bookmark               bookmark the loaded page (D4)
+  --console                print page console messages and exit (E3/H3)
   --cdp                    enable the DevTools CDP-subset endpoint (E6, host opt-in)
   --screenshot=PATH        write a screenshot to PATH (P0)
   --print-pdf=PATH         print to PDF at PATH (P3)
@@ -75,6 +76,7 @@ struct Options {
     history: bool,
     bookmarks: bool,
     bookmark: bool,
+    console: bool,
     cdp: bool,
     screenshot: Option<String>,
     print_pdf: Option<String>,
@@ -127,6 +129,8 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.bookmarks = true;
         } else if arg == "--bookmark" {
             opts.bookmark = true;
+        } else if arg == "--console" {
+            opts.console = true;
         } else if arg == "--cdp" {
             opts.cdp = true;
         } else if let Some(v) = arg.strip_prefix("--permissions=") {
@@ -262,6 +266,12 @@ fn main() -> ExitCode {
 
     // Foundation stub: exercise the public API only (E3). The windowed
     // shell (tabs/address bar/history) lands at P3; Android consumer M2.
+    // E3/H3 shell leg: --console installs an event sink collecting
+    // page console messages (printed after the load below); without
+    // it the shell installs no sink (headless default).
+    let console_log: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let console_sink = std::sync::Arc::clone(&console_log);
     let builder = feather_webview::WebViewBuilder {
         javascript_enabled: eff_javascript,
         user_agent: eff_user_agent.clone(),
@@ -276,6 +286,24 @@ fn main() -> ExitCode {
         locale: Some(eff_locale.clone()),
         color_scheme: Some(eff_theme),
         contrast_preference: opts.contrast_preference,
+        on_event: if opts.console {
+            Some(Box::new(move |event| {
+                if let feather_webview::WebViewEvent::Console { level, text } = event {
+                    let name = match level {
+                        feather_webview::LogLevel::Info => "info",
+                        feather_webview::LogLevel::Warn => "warn",
+                        feather_webview::LogLevel::Error => "error",
+                        _ => "log",
+                    };
+                    console_sink
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((name.to_owned(), text));
+                }
+            }))
+        } else {
+            None
+        },
         ..feather_webview::WebViewBuilder::new()
     };
     let mut webview = match builder.build() {
@@ -461,6 +489,20 @@ fn main() -> ExitCode {
     if opts.focus_order {
         for id in webview.tab_order() {
             println!("{id}");
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    // E3/H3 console leg (shell): print captured page console in
+    // emission order as `level: text` (engine public API only);
+    // the windowed console pane / dev overlay lands with P3 shell UI.
+    if opts.console {
+        let messages = console_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for (level, text) in &messages {
+            println!("{level}: {text}");
         }
         return ExitCode::SUCCESS;
     }
@@ -754,5 +796,13 @@ mod tests {
         assert!(opts.save_settings);
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(!plain.save_settings);
+    }
+
+    #[test]
+    fn parses_e3_console_flag() {
+        let opts = parse_args(&["--console".into(), "https://example.org".into()]).expect("parse");
+        assert!(opts.console);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.console);
     }
 }
