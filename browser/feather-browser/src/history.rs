@@ -336,7 +336,7 @@ mod tests {
         assert!(store.contains("https://example.org/"));
         store.save(Some(&dir));
 
-        let loaded = BookmarkStore::load(Some(&dir));
+        let mut loaded = BookmarkStore::load(Some(&dir));
         assert_eq!(loaded.len(), 1);
         assert!(loaded.remove("https://example.org/"));
         assert!(!loaded.remove("https://example.org/"));
