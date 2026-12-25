@@ -17,6 +17,15 @@ RELEASE.md.
   `--permissions=LIST` grants the listed permissions to the loaded
   origin only. F5 → IN_PROGRESS — no PASS claimed; manual prompt UI
   and persistence remain follow-ups.
+- **F4 HTTPS-only engine leg (feat/p3-nextleg3-f4-httpsonly):**
+  `WebViewBuilder::https_only` (default off) + `WebView::https_only()`/
+  `set_https_only()`; when on, top-level `http://` loads upgrade to
+  `https://`, plain-`http://` subresources (stylesheets/images) are
+  refused without fetching, and https→http downgrade redirects are
+  refused with a block page. Mixed content on https pages stays
+  blocked regardless. Shell `--https-only` flag. F4 → IN_PROGRESS
+  (E-020) — no PASS claimed; TLS-host upgrade success remains a
+  follow-up.
 - **Android Update button (feat/update-button, M2 test leg):** visible
   `Update · v<versionName>` button under the address bar in
   `MainActivity`. Tapping it checks the latest GitHub release

@@ -28,6 +28,7 @@ Options:
   --width=N --height=N     viewport size in pixels
   --zoom=F                 page zoom factor 0.25-5.0, e.g. 1.5 (D6)
   --permissions=LIST       comma list of permissions to grant to the origin, e.g. geolocation,camera (F5, deny-by-default)
+  --https-only             HTTPS-only mode: upgrade http loads, block http subresources (F4)
   --no-js                  run with JavaScript disabled (static viewer)
   --reduced-motion         honor prefers-reduced-motion (X5)
   --locale=TAG             UI locale tag, e.g. de (G5)
@@ -54,6 +55,7 @@ struct Options {
     height: Option<u32>,
     zoom: Option<f32>,
     permissions: Vec<feather_webview::Permission>,
+    https_only: bool,
     no_js: bool,
     reduced_motion: bool,
     locale: Option<String>,
@@ -98,6 +100,8 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
                     opts.permissions.push(permission);
                 }
             }
+        } else if arg == "--https-only" {
+            opts.https_only = true;
         } else if arg == "--no-js" {
             opts.no_js = true;
         } else if arg == "--reduced-motion" {
@@ -160,6 +164,7 @@ fn main() -> ExitCode {
         size: (opts.width.unwrap_or(1280), opts.height.unwrap_or(800)),
         reduced_motion: opts.reduced_motion,
         devtools_enabled: opts.cdp,
+        https_only: opts.https_only,
         locale: opts.locale.clone(),
         ..feather_webview::WebViewBuilder::new()
     };
@@ -332,5 +337,14 @@ mod tests {
         assert!(plain.permissions.is_empty());
         // Unknown permission names are a usage error, never a grant.
         assert!(parse_args(&["--permissions=teleport".into()]).is_err());
+    }
+
+    #[test]
+    fn parses_f4_https_only_flag() {
+        let opts =
+            parse_args(&["--https-only".into(), "https://example.org".into()]).expect("parse");
+        assert!(opts.https_only);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.https_only);
     }
 }
