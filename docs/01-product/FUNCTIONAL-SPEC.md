@@ -82,7 +82,13 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   `min_font_size` floor (default 12px, 0 = off). Independent of
   page zoom (FR-D5): text scale never moves the CSS viewport width
   or the paint-list scale. Shell `--text-scale=`/`--min-font-size=`.
-  High-contrast theme leg, shell E2E and manual QA remain
+  High-contrast (`prefers-contrast`) follow-up leg: host
+  `ContrastPreference` (builder `contrast_preference` /
+  `set_contrast_preference`, default `no-preference`) drives
+  `@media (prefers-contrast: more|no-preference)` matching on
+  every load; runtime switch re-parses retained author CSS without
+  refetch, independent of the A13 color scheme and the text
+  scale/floor. Shell `--contrast=`. Shell E2E and manual QA remain
   follow-ups — G3 stays IN_PROGRESS, no PASS claim.
 - FR-A13 Dark mode (`prefers-color-scheme`): host scheme (light default,
   builder `color_scheme` / `set_color_scheme`) drives `@media
@@ -118,7 +124,16 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   (AT-SPI/NSAcc/UIA/Android) is host work — no screen-reader claim yet.
 - FR-G4 RTL lite: `direction` inherits; `text-align: start/end` flips
   under rtl. Bidi-lite (first-strong, runs, visual order) + grapheme-lite
-  clusters in `feather-text`. Full UAX#9/#29 + logical props later.
+  clusters in `feather-text`. **Logical box props leg (P4 follow-up,
+  `feat/p4-g4-logical-nextleg20`):** `margin`/`padding`
+  `-inline-start`/`-inline-end`/`-block-start`/`-block-end` longhands +
+  `margin-inline`/`margin-block`/`padding-inline`/`padding-block`
+  shorthands resolve against the element's final cascaded `direction`
+  (LTR default; RTL flips inline sides; block sides are top/bottom in
+  the horizontal writing mode) and feed the existing physical
+  `ComputedStyle`/layout fields, keeping cascade position. Full
+  UAX#9/#29, `inset-inline`/border logical props and vertical writing
+  modes later. G4 stays IN_PROGRESS, no PASS claim.
 - FR-G5 i18n: `builtin_strings(locale)` — en fallback merged under
   de/es; unknown locale → en; unknown key → key. Fluent loader plugs in
   at the shell (ACCESSIBILITY §5).

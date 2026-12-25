@@ -458,6 +458,13 @@ fn persist_local_storage(
 /// pages observe it only through `@media (prefers-color-scheme: …)`.
 pub use feather_css::ColorScheme;
 
+/// Preferred contrast (G3 high-contrast follow-up, ACCESSIBILITY §2):
+/// re-exported from `feather-css` so embedders name one type.
+/// Host-owned — set via [`WebViewBuilder::contrast_preference`] or
+/// [`WebView::set_contrast_preference`]; pages observe it only
+/// through `@media (prefers-contrast: more|no-preference|custom)`.
+pub use feather_css::ContrastPreference;
+
 /// C6 proxy configuration (host-only; pages can never set it).
 ///
 /// Mirrors `feather_net::parse_proxy` validation: only `http://`
@@ -1407,6 +1414,10 @@ pub struct WebViewBuilder {
     /// A13 preferred color scheme; `None` = light (default). Drives
     /// `@media (prefers-color-scheme: …)` matching on every load.
     pub color_scheme: Option<ColorScheme>,
+    /// G3 high-contrast follow-up preferred contrast; `None` =
+    /// no-preference (default). Drives
+    /// `@media (prefers-contrast: …)` matching on every load.
+    pub contrast_preference: Option<ContrastPreference>,
     /// F4 HTTPS-only mode (FR-C1, SECURITY §6): when `true`,
     /// top-level `http://` loads are upgraded to `https://` and
     /// plain-`http://` subresources are never fetched. Default
@@ -1476,6 +1487,7 @@ impl fmt::Debug for WebViewBuilder {
             .field("cache_max_entries", &self.cache_max_entries)
             .field("cache_max_bytes", &self.cache_max_bytes)
             .field("color_scheme", &self.color_scheme)
+            .field("contrast_preference", &self.contrast_preference)
             .field("text_scale", &self.text_scale)
             .field("min_font_size", &self.min_font_size)
             .field("proxy", &self.proxy.as_ref().map(|p| p.redacted()))
@@ -1553,6 +1565,10 @@ pub struct WebView {
     /// A13 host color scheme (light default); drives `@media`
     /// `(prefers-color-scheme: …)` on every stylesheet parse.
     color_scheme: ColorScheme,
+    /// G3 high-contrast follow-up host contrast preference
+    /// (no-preference default); drives `@media (prefers-contrast: …)`
+    /// on every stylesheet parse. Host-only; pages cannot set it.
+    contrast_preference: ContrastPreference,
     /// Raw author CSS text of the current document (inline `<style>`
     /// plus fetched sheets, cascade order), retained so
     /// [`WebView::set_color_scheme`] can re-parse it under the new
@@ -1644,6 +1660,7 @@ impl WebView {
             pending_permissions: std::collections::HashMap::new(),
             next_permission_id: 1,
             color_scheme: builder.color_scheme.unwrap_or_default(),
+            contrast_preference: builder.contrast_preference.unwrap_or_default(),
             stylesheet_text: String::new(),
             https_only: builder.https_only,
             text_scale: sanitize_text_scale(builder.text_scale),
@@ -1898,8 +1915,12 @@ impl WebView {
                 }
             }
         }
-        let stylesheet_snapshot =
-            feather_css::parse_stylesheet_with_scheme(&css_text, self.size.0, self.color_scheme);
+        let stylesheet_snapshot = feather_css::parse_stylesheet_with_scheme_and_contrast(
+            &css_text,
+            self.size.0,
+            self.color_scheme,
+            self.contrast_preference,
+        );
         self.stylesheet_text.clone_from(&css_text);
         self.stylesheet_snapshot = stylesheet_snapshot.clone();
         self.styles = feather_css::compute_styles(&doc, &stylesheet_snapshot, self.size.0);
@@ -2621,13 +2642,49 @@ impl WebView {
         if self.stylesheet_text.is_empty() {
             return;
         }
-        let stylesheet =
-            feather_css::parse_stylesheet_with_scheme(&self.stylesheet_text, self.size.0, scheme);
+        let stylesheet = feather_css::parse_stylesheet_with_scheme_and_contrast(
+            &self.stylesheet_text,
+            self.size.0,
+            scheme,
+            self.contrast_preference,
+        );
         self.stylesheet_snapshot.clone_from(&stylesheet);
         self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
         // G3: the recompute above resets scaled sizes to author sizes;
         // re-apply the host text scale/floor (same values, same rule
         // as on load) so a scheme switch never silently un-scales.
+        apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+    }
+
+    /// Current G3 high-contrast preference (no-preference default).
+    pub fn contrast_preference(&self) -> ContrastPreference {
+        self.contrast_preference
+    }
+
+    /// Set the contrast preference (host-only; pages cannot).
+    /// Re-parses the current document's retained author CSS under
+    /// the new preference and recomputes styles, so `@media
+    /// (prefers-contrast: more|no-preference)` rules flip without a
+    /// reload or refetch; the next `load_html`/`load_url` parses
+    /// under it too. Independent of [`WebView::color_scheme`] (A13)
+    /// and of the G3 text scale/floor (both preserved across the
+    /// switch). No-op when unchanged. Never panics.
+    pub fn set_contrast_preference(&mut self, contrast: ContrastPreference) {
+        if contrast == self.contrast_preference {
+            return;
+        }
+        self.contrast_preference = contrast;
+        if self.stylesheet_text.is_empty() {
+            return;
+        }
+        let stylesheet = feather_css::parse_stylesheet_with_scheme_and_contrast(
+            &self.stylesheet_text,
+            self.size.0,
+            self.color_scheme,
+            contrast,
+        );
+        self.stylesheet_snapshot.clone_from(&stylesheet);
+        self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
         apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
     }
 
@@ -3403,6 +3460,84 @@ mod tests {
         fresh.load_html(page, None).expect("load after switch");
         let fp = find_p(&fresh);
         assert_eq!(fresh.computed_style(fp).expect("style").color.r, 200);
+    }
+
+    #[test]
+    fn g3_contrast_builder_switch_and_render() {
+        let page = "<style>\
+            @media (prefers-contrast: more) { p { color: rgb(200,0,0); } }\
+            @media (prefers-contrast: no-preference) { p { color: rgb(0,0,200); } }\
+            </style><p>paint me</p>";
+        fn find_p(wv: &WebView) -> feather_dom::NodeId {
+            fn walk(
+                doc: &feather_dom::Document,
+                id: feather_dom::NodeId,
+            ) -> Option<feather_dom::NodeId> {
+                if doc.tag_name(id) == "p" {
+                    return Some(id);
+                }
+                for &child in doc.children_of(id) {
+                    if let Some(found) = walk(doc, child) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            walk(wv.document(), wv.document().document_node()).expect("p node")
+        }
+        // Default: no-preference; runtime switch flips without reload.
+        let mut webview = WebView::new().expect("build");
+        assert_eq!(
+            webview.contrast_preference(),
+            ContrastPreference::NoPreference
+        );
+        webview.load_html(page, None).expect("load");
+        let p = find_p(&webview);
+        assert_eq!(webview.computed_style(p).expect("p style").color.b, 200);
+        webview.set_contrast_preference(ContrastPreference::More);
+        assert_eq!(webview.contrast_preference(), ContrastPreference::More);
+        assert_eq!(webview.computed_style(p).expect("p style").color.r, 200);
+        // Independent of the A13 color scheme (untouched by the switch).
+        assert_eq!(webview.color_scheme(), ColorScheme::Light);
+        // Custom matches neither `more` nor `no-preference`.
+        webview.set_contrast_preference(ContrastPreference::Custom);
+        assert_eq!(
+            webview.computed_style(p).expect("p style").color,
+            feather_css::Color::rgb(0, 0, 0)
+        );
+        webview.set_contrast_preference(ContrastPreference::NoPreference);
+        assert_eq!(webview.computed_style(p).expect("p style").color.b, 200);
+        // Builder More + same-value set is a no-op (styles kept).
+        let mut more_wv = WebViewBuilder {
+            contrast_preference: Some(ContrastPreference::More),
+            ..WebViewBuilder::new()
+        }
+        .build()
+        .expect("build more");
+        assert_eq!(more_wv.contrast_preference(), ContrastPreference::More);
+        more_wv.load_html(page, None).expect("load more");
+        let mp = find_p(&more_wv);
+        assert_eq!(more_wv.computed_style(mp).expect("style").color.r, 200);
+        more_wv.set_contrast_preference(ContrastPreference::More);
+        assert_eq!(more_wv.computed_style(mp).expect("style").color.r, 200);
+        // Switch before any load: following load parses under it.
+        let mut fresh = WebView::new().expect("build");
+        fresh.set_contrast_preference(ContrastPreference::More);
+        fresh.load_html(page, None).expect("load after switch");
+        let fp = find_p(&fresh);
+        assert_eq!(fresh.computed_style(fp).expect("style").color.r, 200);
+        // Contrast switch preserves the G3 text scale/floor.
+        let mut scaled = WebViewBuilder {
+            text_scale: 2.0,
+            min_font_size: 0.0,
+            ..WebViewBuilder::new()
+        }
+        .build()
+        .expect("build scaled");
+        scaled.load_html(page, None).expect("load scaled");
+        scaled.set_contrast_preference(ContrastPreference::More);
+        assert_eq!(scaled.text_scale(), 2.0);
+        assert_eq!(scaled.color_scheme(), ColorScheme::Light);
     }
 
     #[test]
