@@ -1189,28 +1189,27 @@ pub fn parse_color(value: &str) -> Option<Color> {
     if let Some(inner) =
         strip_ascii_case_insensitive_prefix(v, "rgb(").and_then(|s| s.strip_suffix(')'))
     {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() != 3 {
+        // Speedup (lane 22): stream the comma parts instead of
+        // collecting a Vec<&str>; require exactly 3 parts.
+        let mut it = inner.split(',').map(str::trim);
+        let (Some(p0), Some(p1), Some(p2), None) = (it.next(), it.next(), it.next(), it.next())
+        else {
             return None;
-        }
-        let mut ch = [0u8; 3];
-        for (i, p) in parts.iter().enumerate() {
-            ch[i] = parse_channel(p)?;
-        }
+        };
+        let ch = [parse_channel(p0)?, parse_channel(p1)?, parse_channel(p2)?];
         return Some(Color::rgb(ch[0], ch[1], ch[2]));
     }
     if let Some(inner) =
         strip_ascii_case_insensitive_prefix(v, "rgba(").and_then(|s| s.strip_suffix(')'))
     {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() != 4 {
+        let mut it = inner.split(',').map(str::trim);
+        let (Some(p0), Some(p1), Some(p2), Some(p3), None) =
+            (it.next(), it.next(), it.next(), it.next(), it.next())
+        else {
             return None;
-        }
-        let mut ch = [0u8; 3];
-        for (i, p) in parts.iter().take(3).enumerate() {
-            ch[i] = parse_channel(p)?;
-        }
-        let alpha: f32 = parts[3].parse().ok()?;
+        };
+        let ch = [parse_channel(p0)?, parse_channel(p1)?, parse_channel(p2)?];
+        let alpha: f32 = p3.parse().ok()?;
         let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
         return Some(Color {
             r: ch[0],
@@ -1222,13 +1221,14 @@ pub fn parse_color(value: &str) -> Option<Color> {
     if let Some(inner) =
         strip_ascii_case_insensitive_prefix(v, "hsl(").and_then(|s| s.strip_suffix(')'))
     {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() != 3 {
+        let mut it = inner.split(',').map(str::trim);
+        let (Some(p0), Some(p1), Some(p2), None) = (it.next(), it.next(), it.next(), it.next())
+        else {
             return None;
-        }
-        let h: f32 = parts[0].parse().ok()?;
-        let s: f32 = parts[1].trim_end_matches('%').parse::<f32>().ok()? / 100.0;
-        let l: f32 = parts[2].trim_end_matches('%').parse::<f32>().ok()? / 100.0;
+        };
+        let h: f32 = p0.parse().ok()?;
+        let s: f32 = p1.trim_end_matches('%').parse::<f32>().ok()? / 100.0;
+        let l: f32 = p2.trim_end_matches('%').parse::<f32>().ok()? / 100.0;
         return Some(hsl_to_rgb(h, s, l));
     }
     named_color(v)
@@ -1368,12 +1368,25 @@ fn split_number_unit(v: &str) -> Option<(&str, &str)> {
 
 /// Expand `margin`/`padding` (1–4 values) into TRBL declarations.
 pub fn expand_box_shorthand(property: &str, value: &str, important: bool) -> Vec<Declaration> {
-    let parts: Vec<&str> = value.split_whitespace().collect();
-    let vals: Vec<Length> = parts.iter().filter_map(|p| parse_length(p)).collect();
-    if vals.len() != parts.len() || vals.is_empty() || vals.len() > 4 {
+    // Speedup (lane 22): parse the 1–4 lengths into a fixed array
+    // instead of two collecting Vecs (parts + vals); any unparseable
+    // token or a count outside 1..=4 still drops the declaration.
+    let mut vals = [Length::Px(0.0); 4];
+    let mut count = 0usize;
+    for part in value.split_whitespace() {
+        if count >= 4 {
+            return Vec::new();
+        }
+        let Some(len) = parse_length(part) else {
+            return Vec::new();
+        };
+        vals[count] = len;
+        count += 1;
+    }
+    if count == 0 {
         return Vec::new();
     }
-    let (t, r, b, l) = match vals.len() {
+    let (t, r, b, l) = match count {
         1 => (vals[0], vals[0], vals[0], vals[0]),
         2 => (vals[0], vals[1], vals[0], vals[1]),
         3 => (vals[0], vals[1], vals[2], vals[1]),
@@ -1421,12 +1434,24 @@ pub fn expand_logical_box_shorthand(
     value: &str,
     important: bool,
 ) -> Vec<Declaration> {
-    let parts: Vec<&str> = value.split_whitespace().collect();
-    let vals: Vec<Length> = parts.iter().filter_map(|p| parse_length(p)).collect();
-    if vals.len() != parts.len() || vals.is_empty() || vals.len() > 2 {
+    // Speedup (lane 22): fixed-array parse, no collecting Vecs (same
+    // shape as `expand_box_shorthand`); bad/>2-value decls drop.
+    let mut vals = [Length::Px(0.0); 2];
+    let mut count = 0usize;
+    for part in value.split_whitespace() {
+        if count >= 2 {
+            return Vec::new();
+        }
+        let Some(len) = parse_length(part) else {
+            return Vec::new();
+        };
+        vals[count] = len;
+        count += 1;
+    }
+    if count == 0 {
         return Vec::new();
     }
-    let (start, end) = if vals.len() == 1 {
+    let (start, end) = if count == 1 {
         (vals[0], vals[0])
     } else {
         (vals[0], vals[1])
@@ -1535,22 +1560,51 @@ fn logical_physical(property: &str, direction: Direction) -> Option<(&'static st
 
 /// Strip CSS comments `/* ... */` (unterminated → drop to EOF).
 fn strip_comments(css: &str) -> String {
+    // Speedup (lane 22): scan the UTF-8 bytes in place and retain the
+    // comment-free ranges of the original sheet instead of collecting
+    // every char into a Vec<char> and pushing char-by-char. `/*`/`*/`
+    // are ASCII, so they can never occur inside a multi-byte scalar;
+    // slicing on those byte offsets is always on char boundaries and
+    // yields byte-identical output.
+    let bytes = css.as_bytes();
     let mut out = String::with_capacity(css.len());
-    let bytes: Vec<char> = css.chars().collect();
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == '/' && bytes[i + 1] == '*' {
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            out.push_str(&css[seg_start..i]);
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == '*' && bytes[i + 1] == '/') {
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 i += 1;
             }
             i = (i + 2).min(bytes.len());
+            seg_start = i;
         } else {
-            out.push(bytes[i]);
             i += 1;
         }
     }
+    out.push_str(&css[seg_start..]);
     out
+}
+
+/// Byte offset of a trailing `!important` in `value` (the last
+/// occurrence, ASCII-case-insensitive — the same match the old
+/// lowercased-copy `rfind` found), or `None`. Allocation-free.
+fn find_important_suffix(value: &str) -> Option<usize> {
+    const NEEDLE: &[u8] = b"!important";
+    let bytes = value.as_bytes();
+    if bytes.len() < NEEDLE.len() {
+        return None;
+    }
+    let mut end = bytes.len();
+    while end >= NEEDLE.len() {
+        let start = end - NEEDLE.len();
+        if bytes[start..end].eq_ignore_ascii_case(NEEDLE) {
+            return Some(start);
+        }
+        end -= 1;
+    }
+    None
 }
 
 /// Parse a declaration block (`a: b; c: d !important`) tolerantly.
@@ -1568,13 +1622,18 @@ pub fn parse_declarations(block: &str) -> Vec<Declaration> {
         if property.is_empty() {
             continue;
         }
-        let mut value = piece[colon + 1..].trim().to_string();
-        let mut important = false;
-        let lower = value.to_ascii_lowercase();
-        if let Some(pos) = lower.rfind("!important") {
-            important = true;
-            value = value[..pos].trim().to_string();
-        }
+        // Speedup (lane 22): find a trailing `!important` in the
+        // trimmed value slice with an ASCII-case-insensitive backward
+        // scan instead of lowercasing the whole value into a second
+        // String on every declaration. The owned value is allocated
+        // once, directly from the pre-`!` slice (no second
+        // trim+to_string copy either).
+        let raw_value = piece[colon + 1..].trim();
+        let (value_slice, important) = match find_important_suffix(raw_value) {
+            Some(pos) => (raw_value[..pos].trim_end(), true),
+            None => (raw_value, false),
+        };
+        let value = value_slice.to_string();
         match property.as_str() {
             "margin" | "padding" => {
                 out.extend(expand_box_shorthand(&property, &value, important));
@@ -1680,7 +1739,8 @@ fn expand_border_shorthand(property: &str, value: &str, important: bool) -> Vec<
     let mut style: Option<BorderStyle> = None;
     let mut color: Option<Color> = None;
     for token in value.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
+        // Speedup (lane 22): compare in place instead of allocating a
+        // lowercased copy of every token just for this one check.
         if style.is_none() {
             if let Some(s) = parse_border_style(token) {
                 style = Some(s);
@@ -1693,7 +1753,7 @@ fn expand_border_shorthand(property: &str, value: &str, important: bool) -> Vec<
                 continue;
             }
         }
-        if color.is_none() && lower != "currentcolor" {
+        if color.is_none() && !token.eq_ignore_ascii_case("currentcolor") {
             if let Some(c) = parse_color(token) {
                 color = Some(c);
             }
@@ -1774,20 +1834,31 @@ fn expand_border_sides(property: &str, value: &str, important: bool) -> Vec<Decl
 }
 
 fn expand_flex_shorthand(value: &str, important: bool) -> Vec<Declaration> {
-    let tokens: Vec<&str> = value.split_whitespace().collect();
-    let lower = value.trim().to_ascii_lowercase();
-    let (grow, shrink, basis) = match (tokens.len(), lower.as_str()) {
-        (_, "none") => (0.0, 0.0, "auto".to_string()),
-        (_, "auto") => (1.0, 1.0, "auto".to_string()),
-        (_, "initial") => (0.0, 1.0, "auto".to_string()),
-        (1, _) => {
+    // Speedup (lane 22): stream tokens into a fixed array and compare
+    // the whole value in place — no Vec<&str> collection and no
+    // lowercased copy of the value on the common path.
+    let mut tokens: [&str; 4] = [""; 4];
+    let mut token_count = 0usize;
+    for tok in value.split_whitespace() {
+        if token_count >= 4 {
+            return Vec::new();
+        }
+        tokens[token_count] = tok;
+        token_count += 1;
+    }
+    let trimmed = value.trim();
+    let (grow, shrink, basis) = match token_count {
+        _ if trimmed.eq_ignore_ascii_case("none") => (0.0, 0.0, "auto".to_string()),
+        _ if trimmed.eq_ignore_ascii_case("auto") => (1.0, 1.0, "auto".to_string()),
+        _ if trimmed.eq_ignore_ascii_case("initial") => (0.0, 1.0, "auto".to_string()),
+        1 => {
             if let Ok(g) = tokens[0].parse::<f32>() {
                 (g, 1.0, "0%".to_string())
             } else {
                 (1.0, 1.0, tokens[0].to_string())
             }
         }
-        (2, _) => {
+        2 => {
             if let (Ok(g), Ok(s)) = (tokens[0].parse::<f32>(), tokens[1].parse::<f32>()) {
                 (g, s, "0%".to_string())
             } else if let Ok(g) = tokens[0].parse::<f32>() {
@@ -1796,7 +1867,7 @@ fn expand_flex_shorthand(value: &str, important: bool) -> Vec<Declaration> {
                 return Vec::new();
             }
         }
-        (3, _) => {
+        3 => {
             let (Ok(g), Ok(s)) = (tokens[0].parse::<f32>(), tokens[1].parse::<f32>()) else {
                 return Vec::new();
             };
@@ -3950,6 +4021,65 @@ mod tests {
     }
 
     #[test]
+    fn lane22_declaration_and_color_parse_lossless() {
+        // `!important` suffix: case-insensitive, last occurrence wins,
+        // surrounding whitespace trimmed — same results as the old
+        // lowercased-copy scan, one owned copy per value.
+        let d = parse_declarations("color: red !IMPORTANT; margin: 1px 2px !important");
+        assert_eq!(d.len(), 5); // color + 4 margin longhands
+        assert!(d.iter().all(|x| x.important));
+        let color = d.iter().find(|x| x.property == "color").expect("color");
+        assert_eq!(color.value, "red");
+        let none = parse_declarations("color: red");
+        assert!(!none[0].important);
+        assert_eq!(none[0].value, "red");
+        // A `!important` that is not at the end still strips (legacy
+        // `rfind` semantics): value keeps only what precedes it.
+        let mid = parse_declarations("color: red !important blue");
+        assert!(mid[0].important);
+        assert_eq!(mid[0].value, "red");
+        // Comment stripping is byte-identical, incl. multi-byte chars
+        // around/inside comments and an unterminated trailing comment.
+        assert_eq!(strip_comments("a/*x*/bé/*y*/c"), "abéc");
+        assert_eq!(strip_comments("a/*unterminated"), "a");
+        assert_eq!(strip_comments("héllo"), "héllo");
+        assert_eq!(strip_comments(""), "");
+        // Functional colors: exact arity enforced without collecting.
+        assert_eq!(parse_color("rgb(1,2,3)"), Some(Color::rgb(1, 2, 3)));
+        assert_eq!(parse_color("rgb(1,2)"), None);
+        assert_eq!(parse_color("rgb(1,2,3,4)"), None);
+        assert_eq!(
+            parse_color("rgba(1, 2, 3, 0.5)"),
+            Some(Color {
+                r: 1,
+                g: 2,
+                b: 3,
+                a: 128,
+            })
+        );
+        assert_eq!(parse_color("rgba(1,2,3)"), None);
+        assert_eq!(
+            parse_color("hsl(0, 100%, 50%)"),
+            Some(Color::rgb(255, 0, 0))
+        );
+        // Box shorthand: fixed-array parse keeps drop semantics.
+        assert_eq!(expand_box_shorthand("margin", "1px bogus", false).len(), 0);
+        assert_eq!(
+            expand_box_shorthand("margin", "1px 2px 3px 4px 5px", false).len(),
+            0
+        );
+        assert_eq!(expand_box_shorthand("margin", "1px 2px", false).len(), 4);
+        assert_eq!(
+            expand_logical_box_shorthand("margin-inline", "1px 2px 3px", false).len(),
+            0
+        );
+        assert_eq!(
+            expand_logical_box_shorthand("margin-inline", "1px", false).len(),
+            2
+        );
+    }
+
+    #[test]
     fn a9_transform_transition_animation_parse_and_sample() {
         let (doc, _body, div) = doc_with_div(vec![], "x");
         let css = parse_stylesheet(
@@ -4346,5 +4476,85 @@ mod tests {
         let css = parse_stylesheet("div { direction: rtl; float: INLINE-START; }", 1280);
         let cs = compute_styles(&doc, &css, 1280);
         assert_eq!(cs.get(&div).expect("div").float, Float::Right);
+    }
+
+    #[test]
+    fn lane22_declaration_parse_is_lossless() {
+        // Pins for the lane-22 alloc-free declaration path: the
+        // backward !important scan, streamed rgb()/hsl() parts,
+        // fixed-array box shorthand, byte-wise comment strip, and
+        // in-place border/flex keyword compares must match the old
+        // allocating implementation exactly (X3/FR-X2 lossless).
+        let decls = parse_declarations("color: RED !IMPORTANT; margin: 10px 20px");
+        assert_eq!(decls.len(), 5);
+        assert_eq!(decls[0].property, "color");
+        assert_eq!(decls[0].value, "RED");
+        assert!(decls[0].important);
+        assert_eq!(decls[1].property, "margin-top");
+        assert_eq!(decls[1].value, "10px");
+        assert_eq!(decls[2].property, "margin-right");
+        assert_eq!(decls[2].value, "20px");
+        assert!(!decls[1].important);
+        // Trailing whitespace/words after !important do not hide it
+        // from the last-occurrence scan (old rfind semantics).
+        let decls = parse_declarations("color: blue!important}");
+        assert_eq!(decls.len(), 1);
+        assert_eq!(decls[0].value, "blue");
+        assert!(decls[0].important);
+        // rgb()/rgba()/hsl() shapes: exact arity enforced.
+        assert_eq!(parse_color("rgb( 1 , 2 , 3 )"), Some(Color::rgb(1, 2, 3)));
+        assert_eq!(parse_color("rgb(1,2)"), None);
+        assert_eq!(parse_color("rgb(1,2,3,4)"), None);
+        assert_eq!(
+            parse_color("rgba(1,2,3,0.5)"),
+            parse_color("rgba(1, 2, 3, 0.5)")
+        );
+        assert_eq!(parse_color("rgba(1,2,3)"), None);
+        assert!(parse_color("hsl(120, 50%, 50%)").is_some());
+        assert_eq!(parse_color("hsl(120, 50%)"), None);
+        assert_eq!(parse_color("hsl(120, 50%, 50%, 0.5)"), None);
+        // Box shorthand arity: 5 values or a bad token drops the decl.
+        assert!(expand_box_shorthand("margin", "1px 2px 3px 4px 5px", false).is_empty());
+        assert!(expand_box_shorthand("margin", "1px bogus", false).is_empty());
+        assert_eq!(
+            expand_box_shorthand("margin", "1px 2px 3px", false).len(),
+            4
+        );
+        assert!(expand_logical_box_shorthand("margin-inline", "1px 2px 3px", false).is_empty());
+        assert_eq!(
+            expand_logical_box_shorthand("margin-inline", "1px 2px", false).len(),
+            2
+        );
+        // Comment strip is byte-identical incl. multibyte content.
+        assert_eq!(strip_comments("a/*x*/b"), "ab");
+        assert_eq!(strip_comments("/*unterminated"), "");
+        assert_eq!(strip_comments("café/* café */x"), "caféx");
+        assert_eq!(
+            strip_comments("no comments / * here"),
+            "no comments / * here"
+        );
+        // Border shorthand: CURRENTCOLOR token (any case) is not a color.
+        let decls = parse_declarations("border: 2px SOLID CURRENTCOLOR");
+        let props: Vec<&str> = decls.iter().map(|d| d.property.as_str()).collect();
+        assert!(props.contains(&"border-top-color"));
+        let color_decl = decls
+            .iter()
+            .find(|d| d.property == "border-top-color")
+            .expect("border color decl");
+        assert_eq!(color_decl.value, "currentcolor");
+        let style_decl = decls
+            .iter()
+            .find(|d| d.property == "border-top-style")
+            .expect("border style decl");
+        assert_eq!(style_decl.value, "solid");
+        // Flex shorthand keywords compare case-insensitively in place;
+        // 4+ tokens drop, single non-keyword token is a basis.
+        let decls = parse_declarations("flex: NONE");
+        assert_eq!(decls[0].value, "0");
+        assert_eq!(decls[2].value, "auto");
+        assert!(parse_declarations("flex: 1 2 3 4").is_empty());
+        let decls = parse_declarations("flex: 50%");
+        assert_eq!(decls[0].value, "1");
+        assert_eq!(decls[2].value, "50%");
     }
 }
