@@ -11,11 +11,14 @@
 //! `--focus-order` dumps the engine tab order (public API only).
 //! D4 leg: shell-owned history/bookmarks (`history.json`/
 //! `bookmarks.json` under `--profile`, FR-D2); see `history` module.
+//! D7 leg: `--profile=DIR` settings (`<dir>/settings.json`) seed the
+//! engine options; CLI flags win over stored values.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod history;
+mod settings;
 
 use std::process::ExitCode;
 
@@ -40,13 +43,15 @@ Options:
   --min-font-size=N        minimum font size in px, 0=off (G3)
   --permissions=LIST       comma list of permissions to grant to the origin, e.g. geolocation,camera (F5, deny-by-default)
   --https-only             HTTPS-only mode: upgrade http loads, block http subresources (F4)
+  --no-cache                 clear the HTTP cache before loading (C3)
   --no-js                  run with JavaScript disabled (static viewer)
   --reduced-motion         honor prefers-reduced-motion (X5)
   --locale=TAG             UI locale tag, e.g. de (G5)
   --color-scheme=SCHEME    light (default) or dark (A13)
   --user-agent=UA          override the user agent
   --proxy=URI              http CONNECT proxy, e.g. http://127.0.0.1:8080 (C6)
-  --profile=DIR            profile/data directory (enables persisted localStorage, B7)
+  --profile=DIR            profile/data directory (persisted localStorage B7; settings.json D7)
+  --save-settings          persist current CLI/settings to <profile>/settings.json (D7)
   --version                print version and exit
   --help                   print this help and exit
 
@@ -75,6 +80,7 @@ struct Options {
     min_font_size: Option<f32>,
     permissions: Vec<feather_webview::Permission>,
     https_only: bool,
+    no_cache: bool,
     no_js: bool,
     reduced_motion: bool,
     locale: Option<String>,
@@ -82,6 +88,7 @@ struct Options {
     user_agent: Option<String>,
     proxy: Option<feather_webview::ProxyConfig>,
     profile: Option<String>,
+    save_settings: bool,
     version: bool,
     help: bool,
 }
@@ -131,6 +138,8 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             }
         } else if arg == "--https-only" {
             opts.https_only = true;
+        } else if arg == "--no-cache" {
+            opts.no_cache = true;
         } else if arg == "--no-js" {
             opts.no_js = true;
         } else if arg == "--reduced-motion" {
@@ -181,6 +190,8 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.proxy = Some(feather_webview::ProxyConfig::new(v).map_err(|_| ())?);
         } else if let Some(v) = arg.strip_prefix("--profile=") {
             opts.profile = Some(v.to_owned());
+        } else if arg == "--save-settings" {
+            opts.save_settings = true;
         } else if arg.starts_with('-') {
             return Err(());
         } else if opts.url.is_none() {
@@ -211,21 +222,41 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // D7 settings leg (shell): `<profile>/settings.json` seeds the
+    // engine options; CLI flags win over stored values. No profile
+    // ⇒ defaults only, nothing read or written.
+    let profile_dir = opts.profile.as_ref().map(std::path::PathBuf::from);
+    let stored = settings::Settings::load(profile_dir.as_deref());
+    let eff_zoom = opts.zoom.or(Some(stored.zoom));
+    let eff_text_scale = opts.text_scale.or(Some(stored.text_scale));
+    let eff_min_font_size = opts.min_font_size.or(Some(stored.min_font_size));
+    let eff_theme = opts
+        .color_scheme
+        .unwrap_or_else(|| feather_webview::ColorScheme::from_host_value(&stored.theme));
+    let eff_javascript = !opts.no_js && stored.javascript_enabled;
+    let eff_https_only = opts.https_only || stored.https_only;
+    let eff_reduced_motion = opts.reduced_motion || stored.reduced_motion;
+    let eff_locale = opts.locale.clone().unwrap_or_else(|| stored.locale.clone());
+    let eff_user_agent = opts
+        .user_agent
+        .clone()
+        .or_else(|| stored.user_agent.clone());
+
     // Foundation stub: exercise the public API only (E3). The windowed
     // shell (tabs/address bar/history) lands at P3; Android consumer M2.
     let builder = feather_webview::WebViewBuilder {
-        javascript_enabled: !opts.no_js,
-        user_agent: opts.user_agent.clone(),
+        javascript_enabled: eff_javascript,
+        user_agent: eff_user_agent.clone(),
         // B7 shell leg: --profile wires the engine data_dir so
         // localStorage persists per origin (public API only, E3).
-        data_dir: opts.profile.as_ref().map(std::path::PathBuf::from),
+        data_dir: profile_dir.clone(),
         size: (opts.width.unwrap_or(1280), opts.height.unwrap_or(800)),
-        reduced_motion: opts.reduced_motion,
+        reduced_motion: eff_reduced_motion,
         devtools_enabled: opts.cdp,
-        https_only: opts.https_only,
+        https_only: eff_https_only,
         proxy: opts.proxy.clone(),
-        locale: opts.locale.clone(),
-        color_scheme: opts.color_scheme,
+        locale: Some(eff_locale.clone()),
+        color_scheme: Some(eff_theme),
         ..feather_webview::WebViewBuilder::new()
     };
     let mut webview = match builder.build() {
@@ -236,20 +267,49 @@ fn main() -> ExitCode {
         }
     };
 
-    // D6 zoom leg (shell): CLI --zoom maps to the engine zoom scale.
-    if let Some(scale) = opts.zoom {
+    // D6 zoom leg (shell): CLI --zoom (or stored zoom) maps to the
+    // engine zoom scale; the engine clamps to 25-500%.
+    if let Some(scale) = eff_zoom {
         webview.set_zoom(scale);
     }
 
-    // G3 text-scaling leg (shell): CLI --text-scale/--min-font-size
-    // map to the engine text scale (100-200%) and min-font floor.
-    // Applied before load so the first render is already scaled;
-    // the engine clamps the scale to 1.0-2.0.
-    if let Some(scale) = opts.text_scale {
+    // C3 cache leg (shell): --no-cache clears the engine HTTP cache
+    // before loading (manual reload semantics).
+    if opts.no_cache {
+        webview.clear_cache();
+    }
+    // G3 text-scaling leg (shell): --text-scale/--min-font-size (or
+    // stored values) map to the engine text scale (100-200%) and
+    // min-font floor. Applied before load so the first render is
+    // already scaled; the engine clamps the scale to 1.0-2.0.
+    if let Some(scale) = eff_text_scale {
         webview.set_text_scale(scale);
     }
-    if let Some(px) = opts.min_font_size {
+    if let Some(px) = eff_min_font_size {
         webview.set_min_font_size(px);
+    }
+
+    // D7 save leg: `--save-settings` persists the effective values
+    // (CLI winning over stored) to `<profile>/settings.json`.
+    // Without `--profile` this is a usage error: there is nowhere
+    // durable to write, and silently dropping the request would lie.
+    if opts.save_settings {
+        if profile_dir.is_none() {
+            eprintln!("feather-browser: --save-settings requires --profile=DIR");
+            return ExitCode::from(2);
+        }
+        let effective = settings::Settings {
+            zoom: webview.zoom(),
+            text_scale: webview.text_scale(),
+            min_font_size: webview.min_font_size(),
+            theme: eff_theme.as_str().to_owned(),
+            javascript_enabled: eff_javascript,
+            https_only: eff_https_only,
+            reduced_motion: eff_reduced_motion,
+            locale: eff_locale.clone(),
+            user_agent: eff_user_agent.clone(),
+        };
+        effective.save(profile_dir.as_deref());
     }
 
     // F5 permissions leg (shell): grant the CLI-requested
@@ -383,7 +443,7 @@ fn main() -> ExitCode {
 
     let (width, height, _rgba) = webview.render_offscreen();
     println!(
-        "feather-browser: foundation stub loaded {} (headless={}, render {}x{}, js={}, zoom={}, text-scale={}, history={})",
+        "feather-browser: foundation stub loaded {} (headless={}, render {}x{}, js={}, zoom={}, text-scale={}, theme={}, https-only={}, history={})",
         opts.url.as_deref().unwrap_or("about:blank"),
         opts.headless,
         width,
@@ -391,6 +451,8 @@ fn main() -> ExitCode {
         !opts.no_js,
         webview.zoom(),
         webview.text_scale(),
+        eff_theme.as_str(),
+        eff_https_only,
         history_store.len(),
     );
     ExitCode::SUCCESS
@@ -541,6 +603,14 @@ mod tests {
     }
 
     #[test]
+    fn parses_c3_no_cache_flag() {
+        let opts = parse_args(&["--no-cache".into(), "https://example.org".into()]).expect("parse");
+        assert!(opts.no_cache);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.no_cache);
+    }
+
+    #[test]
     fn parses_b7_profile_flag() {
         // B7 shell leg: --profile=<dir> maps to the engine data_dir
         // (persisted localStorage); absent → in-memory storage.
@@ -581,5 +651,20 @@ mod tests {
         assert!(!plain.history);
         assert!(!plain.bookmarks);
         assert!(!plain.bookmark);
+    }
+
+    #[test]
+    fn parses_d7_save_settings_flag() {
+        // D7 shell leg: --save-settings persists effective values to
+        // <profile>/settings.json; absent by default.
+        let opts = parse_args(&[
+            "--profile=/tmp/feather-profile".into(),
+            "--save-settings".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert!(opts.save_settings);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.save_settings);
     }
 }

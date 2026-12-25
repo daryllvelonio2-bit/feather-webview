@@ -25,6 +25,21 @@
 //!   no verification-off knob anywhere in this crate. Any TLS failure
 //!   maps to [`Error::Cert`] and the load fails; the host override flow
 //!   (`CertError` event + `respond_cert`) lives in `feather-webview`.
+//! - HTTP cache (C3 leg, RFC 9111 subset): an in-memory, bounded
+//!   [`HttpCache`] inside [`Loader`]. Only final GET responses with
+//!   explicit freshness (`Cache-Control: max-age`/`s-maxage`, a future
+//!   `Expires`, or the RFC 9111 heuristic `Last-Modified` lifetime) and
+//!   a storable status (200/301/404/410) are stored; `no-store` /
+//!   `no-cache` / `private` responses and requests are never stored or
+//!   served, `Vary` (except `*`, never stored) is honoured via captured
+//!   secondary request headers, `Set-Cookie` is stripped from stored
+//!   copies, and eviction is LRU by entry count + total bytes
+//!   ([`ClientOptions::cache_max_entries`] /
+//!   [`ClientOptions::cache_max_bytes`]; 0 disables). Cache hits skip
+//!   the network entirely and set [`Response::from_cache`]; stale
+//!   entries are always refetched (no revalidation — `ETag` /
+//!   conditional requests are a later leg). HTTP/2 and disk cache
+//!   remain later C3 legs.
 //!
 //! The loader is synchronous (matching the `WebView` UI-thread model in
 //! P0/P2); callers that must not block the UI thread run it on a worker.
@@ -85,6 +100,17 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// User-Agent sent when the embedder does not supply one.
 pub const DEFAULT_USER_AGENT: &str = "Feather/0.1";
 
+/// Default HTTP-cache entry cap (C3; LRU eviction).
+pub const DEFAULT_CACHE_MAX_ENTRIES: usize = 256;
+
+/// Default HTTP-cache total body-byte cap (C3; LRU eviction).
+pub const DEFAULT_CACHE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Statuses the C3 cache leg stores (RFC 9111 §3: cacheable by
+/// default). Everything else (redirects mid-chain, auth/range
+/// semantics, 5xx) is never stored by this leg.
+const CACHEABLE_STATUSES: [u16; 4] = [200, 301, 404, 410];
+
 /// State of one in-flight load (COMPONENTS.md §feather-net).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadState {
@@ -108,6 +134,14 @@ pub struct ClientOptions {
     pub max_body_bytes: u64,
     /// Third-party cookie policy (F3; default blocked, SECURITY §6).
     pub third_party_cookies: ThirdPartyCookies,
+    /// HTTP cache (C3): maximum entries retained in memory
+    /// (LRU-evicted). `0` disables the cache entirely. Default
+    /// [`DEFAULT_CACHE_MAX_ENTRIES`].
+    pub cache_max_entries: usize,
+    /// HTTP cache (C3): maximum total stored body bytes. `0` disables.
+    /// An entry larger than this is never stored. Default
+    /// [`DEFAULT_CACHE_MAX_BYTES`].
+    pub cache_max_bytes: u64,
     /// Proxy URI (C6), e.g. `http://127.0.0.1:8080`. Host-supplied
     /// only — never read from the environment (PRIVACY). `None`
     /// (default) = direct connections, ambient proxy env ignored.
@@ -122,6 +156,8 @@ impl Default for ClientOptions {
             timeout: DEFAULT_TIMEOUT,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             third_party_cookies: ThirdPartyCookies::default(),
+            cache_max_entries: DEFAULT_CACHE_MAX_ENTRIES,
+            cache_max_bytes: DEFAULT_CACHE_MAX_BYTES,
             proxy: None,
         }
     }
@@ -227,6 +263,9 @@ pub struct Response {
     pub headers: Vec<(String, String)>,
     /// Decoded response body (gzip transparently handled by ureq).
     pub body: Vec<u8>,
+    /// Whether this response was served from the in-memory HTTP cache
+    /// (C3) without touching the network.
+    pub from_cache: bool,
 }
 
 impl Response {
@@ -311,6 +350,7 @@ pub struct Loader {
     agent: ureq::Agent,
     jar: CookieJar,
     options: ClientOptions,
+    cache: HttpCache,
 }
 
 impl Loader {
@@ -346,6 +386,7 @@ impl Loader {
         Self {
             agent: ureq::Agent::new_with_config(config),
             jar: CookieJar::new(),
+            cache: HttpCache::new(options.cache_max_entries, options.cache_max_bytes),
             options,
         }
     }
@@ -374,6 +415,25 @@ impl Loader {
     /// flips after construction). Applies to subsequent requests.
     pub fn options_mut(&mut self) -> &mut ClientOptions {
         &mut self.options
+    }
+
+    /// The in-memory HTTP cache (C3). Hits avoid the network; stale
+    /// entries are refetched rather than revalidated in this leg.
+    pub fn cache(&self) -> &HttpCache {
+        &self.cache
+    }
+
+    /// Mutable cache access (tests, host invalidation hooks). Note
+    /// changing [`ClientOptions`] cache caps afterwards does not
+    /// resize the cache — use [`HttpCache::set_limits`] via this.
+    pub fn cache_mut(&mut self) -> &mut HttpCache {
+        &mut self.cache
+    }
+
+    /// Drop every cached response (host invalidation, e.g. private
+    /// window teardown or manual reload). Cookies are untouched.
+    pub fn clear_cache(&mut self) {
+        self.cache.clear();
     }
 
     /// GET `url`, following redirects (≤ cap, loop-detected) and
@@ -438,8 +498,15 @@ impl Loader {
         top_host: Option<&str>,
     ) -> Result<Response, Error> {
         let mut current = parse_http_url(url)?;
-        // The chain's first hop defines the effective top-site when
-        // the caller supplied none (bare `get` stays first-party).
+        // C3: fresh cache hit for the *initial* URL — before any
+        // cookie/redirect work, no network at all. Request directives
+        // (no-cache/no-store, or any Authorization) bypass entirely.
+        if self.cache.enabled() && !cache_request_no_store(extra_headers) {
+            if let Some(cached) = self.cache.get(&strip_fragment(&current), extra_headers) {
+                return Ok(cached);
+            }
+        } // The chain's first hop defines the effective top-site when
+          // the caller supplied none (bare `get` stays first-party).
         let chain_top = top_host
             .map(str::to_owned)
             .or_else(|| current.host_str().map(str::to_owned))
@@ -516,13 +583,22 @@ impl Loader {
                 Err(ureq::Error::BodyExceedsLimit(_)) => return Err(Error::BodyTooLarge(limit)),
                 Err(err) => return Err(map_ureq_error(err)),
             };
-            return Ok(Response {
+            let result = Response {
                 status,
                 final_url: strip_fragment(&current),
                 content_type,
                 headers,
                 body,
-            });
+                from_cache: false,
+            };
+            // C3: store only the final response (never mid-chain hops),
+            // keyed by final URL, only when the leg's rules allow.
+            if self.cache.enabled() && !cache_request_no_store(extra_headers) {
+                if let Some(storable) = cacheable_copy(&result, extra_headers) {
+                    self.cache.store(&storable, extra_headers);
+                }
+            }
+            return Ok(result);
         }
     }
 }
@@ -537,6 +613,330 @@ fn map_ureq_error(err: ureq::Error) -> Error {
         ureq::Error::BodyExceedsLimit(limit) => Error::BodyTooLarge(limit),
         other => Error::Transport(other.to_string()),
     }
+}
+
+// ---------------------------------------------------------------------
+// RFC 9111 in-memory HTTP cache (C3 leg — subset; see module docs).
+// ---------------------------------------------------------------------
+
+/// One stored response plus the secondary request headers it
+/// varies on (`Vary`), captured at store time.
+#[derive(Debug, Clone)]
+struct CacheEntry {
+    response: Response,
+    vary_headers: Vec<String>,
+    vary_values: Vec<(String, String)>,
+    fresh_until: SystemTime,
+    last_used: u64,
+}
+
+/// Bounded in-memory HTTP cache (C3 leg).
+///
+/// Keyed by URL (fragment stripped) with `Vary` secondary keys:
+/// several entries per URL may coexist when their captured request
+/// headers differ. Freshness is an absolute instant computed at
+/// store time (the private `fresh_until_for` helper); stale entries are dropped on
+/// lookup and refetched — this leg never revalidates (`ETag` /
+/// conditional requests are a later leg). Eviction is LRU by a
+/// monotonic use tick, enforcing both the entry-count and total
+/// body-byte caps; a response larger than the byte cap is never
+/// stored. `Set-Cookie` headers are stripped from stored copies so
+/// a cache hit can never re-apply cookies.
+#[derive(Debug, Clone)]
+pub struct HttpCache {
+    entries: Vec<CacheEntry>,
+    max_entries: usize,
+    max_bytes: u64,
+    total_bytes: u64,
+    tick: u64,
+}
+
+impl HttpCache {
+    /// An empty cache with the given caps (`0` in either disables).
+    pub fn new(max_entries: usize, max_bytes: u64) -> Self {
+        Self {
+            entries: Vec::new(),
+            max_entries,
+            max_bytes,
+            total_bytes: 0,
+            tick: 0,
+        }
+    }
+
+    /// Whether storing/serving is enabled (both caps non-zero).
+    pub fn enabled(&self) -> bool {
+        self.max_entries > 0 && self.max_bytes > 0
+    }
+
+    /// Number of entries currently held.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the cache holds no entries.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Total stored body bytes.
+    pub fn total_bytes(&self) -> u64 {
+        self.total_bytes
+    }
+
+    /// Drop all entries.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+
+    /// Resize the caps, evicting LRU-first until within them.
+    pub fn set_limits(&mut self, max_entries: usize, max_bytes: u64) {
+        self.max_entries = max_entries;
+        self.max_bytes = max_bytes;
+        self.evict_to_limits();
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick += 1;
+        self.tick
+    }
+
+    /// Fresh entry for `url` whose captured secondary headers match
+    /// this request, marked `from_cache`. Stale entries for the URL
+    /// are dropped. Returns `None` on miss / any bypass rule.
+    fn get(&mut self, url: &str, request_headers: &[(String, String)]) -> Option<Response> {
+        if !self.enabled() || cache_request_no_store(request_headers) {
+            return None;
+        }
+        let now = SystemTime::now();
+        self.entries
+            .retain(|e| e.response.final_url != url || e.fresh_until > now);
+        self.recompute_bytes();
+        let tick = self.next_tick();
+        let idx = self
+            .entries
+            .iter()
+            .position(|e| e.response.final_url == url && vary_matches(e, request_headers))?;
+        let entry = &mut self.entries[idx];
+        entry.last_used = tick;
+        let mut hit = entry.response.clone();
+        hit.from_cache = true;
+        Some(hit)
+    }
+
+    /// Store `response` (already vetted by [`cacheable_copy`]) unless
+    /// it exceeds the byte cap; replaces any entry with the same
+    /// primary+secondary key, then evicts LRU-first to the caps.
+    fn store(&mut self, response: &Response, request_headers: &[(String, String)]) {
+        if !self.enabled() {
+            return;
+        }
+        let size = response.body.len() as u64;
+        if size > self.max_bytes {
+            return;
+        }
+        let now = SystemTime::now();
+        let fresh_until = fresh_until_for(response, now);
+        let vary_headers = vary_header_names(&response.headers);
+        let vary_values = captured_secondary(&vary_headers, request_headers);
+        // Replace same-key entry so refetches don't duplicate.
+        if let Some(pos) = self.entries.iter().position(|e| {
+            e.response.final_url == response.final_url && e.vary_values == vary_values
+        }) {
+            self.total_bytes = self
+                .total_bytes
+                .saturating_sub(self.entries[pos].response.body.len() as u64);
+            self.entries.remove(pos);
+        }
+        let tick = self.next_tick();
+        let stored = response.clone();
+        self.entries.push(CacheEntry {
+            response: stored,
+            vary_headers,
+            vary_values,
+            fresh_until,
+            last_used: tick,
+        });
+        self.total_bytes = self.total_bytes.saturating_add(size);
+        self.evict_to_limits();
+    }
+
+    fn recompute_bytes(&mut self) {
+        self.total_bytes = self
+            .entries
+            .iter()
+            .map(|e| e.response.body.len() as u64)
+            .sum();
+    }
+
+    fn evict_to_limits(&mut self) {
+        while self.entries.len() > self.max_entries || self.total_bytes > self.max_bytes {
+            let Some(lru) = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(i, _)| i)
+            else {
+                break;
+            };
+            let removed = self.entries.remove(lru);
+            self.total_bytes = self
+                .total_bytes
+                .saturating_sub(removed.response.body.len() as u64);
+        }
+    }
+}
+
+/// Whether a request must bypass the cache (lookup and store):
+/// `Cache-Control: no-cache` / `no-store` in any `Cache-Control`
+/// request header, or an `Authorization` header (RFC 9111 §3/§5 —
+/// authenticated responses are never shared-cache stored/served by
+/// this leg).
+fn cache_request_no_store(headers: &[(String, String)]) -> bool {
+    if headers
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
+    {
+        return true;
+    }
+    header_values(headers, "cache-control").iter().any(|value| {
+        cache_control_directives(value)
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case("no-cache") || d.eq_ignore_ascii_case("no-store"))
+    })
+}
+
+/// Parsed `Cache-Control` directives: bare names (values dropped for
+/// flag checks) plus the `name=value` forms kept in [`cc_directive_value`].
+fn cache_control_directives(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(|part| part.trim().to_owned())
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+fn cc_directive_value<'a>(directives: &'a [String], name: &str) -> Option<&'a str> {
+    directives.iter().find_map(|d| {
+        let (n, v) = d.split_once('=')?;
+        n.eq_ignore_ascii_case(name)
+            .then_some(v.trim().trim_matches('"'))
+    })
+}
+
+fn cc_has(directives: &[String], name: &str) -> bool {
+    directives.iter().any(|d| {
+        d.split('=')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .eq_ignore_ascii_case(name)
+    })
+}
+
+/// Freshness lifetime (RFC 9111 §5.2/§5.5): `s-maxage` wins for this
+/// shared-style cache leg over `max-age`, then `Expires`, then the
+/// heuristic `10%` of (`Date` − `Last-Modified`) when both parse.
+/// Returns the absolute expiry instant; `None` = never store (no
+/// explicit freshness and no heuristic inputs).
+fn fresh_until_for(response: &Response, now: SystemTime) -> SystemTime {
+    let date = response
+        .header("date")
+        .and_then(parse_http_date)
+        .unwrap_or(now);
+    let age_secs = now.duration_since(date).map(|d| d.as_secs()).unwrap_or(0);
+    let cc: Vec<String> = header_values(&response.headers, "cache-control")
+        .iter()
+        .flat_map(|v| cache_control_directives(v))
+        .collect();
+    let lifetime = cc_directive_value(&cc, "s-maxage")
+        .and_then(|v| v.parse::<u64>().ok())
+        .or_else(|| cc_directive_value(&cc, "max-age").and_then(|v| v.parse::<u64>().ok()));
+    if let Some(max_age) = lifetime {
+        let fresh_for = Duration::from_secs(max_age.saturating_sub(age_secs));
+        return now.checked_add(fresh_for).unwrap_or(now);
+    }
+    if let Some(expires) = response.header("expires").and_then(parse_http_date) {
+        return expires.max(now);
+    }
+    // Heuristic (RFC 9111 §5.5.3): 10% of the time since last change.
+    if let Some(last_modified) = response.header("last-modified").and_then(parse_http_date) {
+        if let Ok(since) = date.duration_since(last_modified) {
+            let tenth = since.as_secs() / 10;
+            if tenth > 0 {
+                return now.checked_add(Duration::from_secs(tenth)).unwrap_or(now);
+            }
+        }
+    }
+    now
+}
+
+/// Whether `response` may be stored by this leg (RFC 9111 §3 subset),
+/// returning a copy with `Set-Cookie` stripped. Rejects: non-cacheable
+/// statuses, `no-store`/`no-cache`/`private` response directives,
+/// an `Authorization` request, `Vary: *`, and responses with no
+/// freshness signal (no max-age/Expires/Last-Modified — see
+/// `fresh_until_for`, which yields `now` in that case, and the
+/// entry is then already stale, so it is kept out here explicitly).
+fn cacheable_copy(response: &Response, request_headers: &[(String, String)]) -> Option<Response> {
+    if !CACHEABLE_STATUSES.contains(&response.status) {
+        return None;
+    }
+    if cache_request_no_store(request_headers) {
+        return None;
+    }
+    let cc: Vec<String> = header_values(&response.headers, "cache-control")
+        .iter()
+        .flat_map(|v| cache_control_directives(v))
+        .collect();
+    if cc_has(&cc, "no-store") || cc_has(&cc, "no-cache") || cc_has(&cc, "private") {
+        return None;
+    }
+    let vary = vary_header_names(&response.headers);
+    if vary.iter().any(|n| n == "*") {
+        return None;
+    }
+    let has_freshness_signal = cc_directive_value(&cc, "s-maxage").is_some()
+        || cc_directive_value(&cc, "max-age").is_some()
+        || response.header("expires").is_some()
+        || response.header("last-modified").is_some();
+    if !has_freshness_signal {
+        return None;
+    }
+    let mut copy = response.clone();
+    copy.headers
+        .retain(|(n, _)| !n.eq_ignore_ascii_case("set-cookie"));
+    Some(copy)
+}
+
+fn vary_header_names(headers: &[(String, String)]) -> Vec<String> {
+    header_values(headers, "vary")
+        .iter()
+        .flat_map(|v| v.split(','))
+        .map(|n| n.trim().to_ascii_lowercase())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+fn captured_secondary(
+    vary_headers: &[String],
+    request_headers: &[(String, String)],
+) -> Vec<(String, String)> {
+    vary_headers
+        .iter()
+        .map(|name| {
+            let value = header_values(request_headers, name)
+                .first()
+                .map(|v| v.trim().to_owned())
+                .unwrap_or_default();
+            (name.clone(), value)
+        })
+        .collect()
+}
+
+fn vary_matches(entry: &CacheEntry, request_headers: &[(String, String)]) -> bool {
+    entry.vary_values == captured_secondary(&entry.vary_headers, request_headers)
 }
 
 // ---------------------------------------------------------------------

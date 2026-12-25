@@ -6,6 +6,32 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **D7 Settings shell leg (feat/p3-nextleg15-d7-settings):**
+  shell-owned `<profile>/settings.json` (schema 1, atomic tmp+rename;
+  corrupt → `.bak` + defaults; no profile ⇒ defaults, nothing
+  written) seeds zoom (FR-D5), text scale + min-font floor (G3),
+  theme/`prefers-color-scheme` (A13), JavaScript on/off, HTTPS-only
+  (F4), reduced motion (X5), locale (G5) and custom UA through the
+  `feather-webview` public API only; CLI flags win over stored
+  values and `--save-settings` persists the effective values
+  (usage error without `--profile`). TOML format (DATA-MODEL §5),
+  multi-profile/per-origin UI and shell E2E/manual QA remain
+  follow-ups. D7 stays IN_PROGRESS — no PASS claimed. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt` only).
+- **C3 in-memory HTTP cache engine + shell leg (feat/p3-nextleg10-c3-cache, IN_PROGRESS — pending CI, E-028 renumbered after E-026 G3 + E-027 B7 on origin/main d57ad88):**
+  bounded RFC 9111-subset `HttpCache` in `feather-net` — only final GET
+  responses with explicit freshness (`max-age`/`s-maxage`, future
+  `Expires`, heuristic `Last-Modified`) and a storable status
+  (200/301/404/410) are stored; `no-store`/`no-cache`/`private`
+  responses/requests, `Authorization`, and `Vary: *` are never stored
+  or served; `Vary` secondary headers partition entries; `Set-Cookie`
+  is stripped from stored copies; LRU eviction by count (256) + bytes
+  (16 MiB), `0` disables; stale entries refetch (no revalidation yet);
+  hits mark `Response::from_cache`. `WebViewBuilder::cache_max_entries`/
+  `cache_max_bytes` + `cache_max_entries()`/`set_cache_max_entries()`/
+  `clear_cache()` (host-only); shell `--no-cache` clears before load.
+  C3 → IN_PROGRESS only (E-028) — no PASS claimed; HTTP/2, disk cache,
+  revalidation, and bench numbers remain follow-ups.
 - **G3 text-scaling engine + shell leg (feat/p3-nextleg11-g3-textscale):**
   host `text_scale` (100–200%, clamped 1.0–2.0, ACCESSIBILITY §2) +
   `min_font_size` floor (default 12px, 0 = off) scale/floor every
