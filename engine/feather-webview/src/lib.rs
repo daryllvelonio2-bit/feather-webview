@@ -2122,6 +2122,20 @@ impl WebView {
             let engine = self
                 .js_engine
                 .get_or_insert_with(feather_js::BoaEngine::new);
+            // Bridge the loaded document before evaluating so host
+            // evals (and CDP Runtime.evaluate) see the page even
+            // when it had no inline <script> (the load path only
+            // bridges when page scripts exist). Page mutations from
+            // earlier JS were already adopted into `self.document`,
+            // so re-bridging cannot drop page state.
+            {
+                let bridge_doc = self.document.clone_without_listeners();
+                engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_document(bridge_doc);
+            }
             // B7: seed the bridge partition before host eval so
             // `localStorage` in eval scripts sees the loaded page's
             // origin (not whatever a previous page left behind).
@@ -2134,6 +2148,24 @@ impl WebView {
                 }
             }
             let result = engine.eval(script);
+            // Adopt JS DOM mutations back into the host document
+            // (FR-B2 round-trip, same as page scripts): without
+            // this, `document()`/`find_current()` read stale text.
+            // Run even on script error — partial mutations count.
+            {
+                let mutated = engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .with_document_clone();
+                self.document = mutated;
+                self.styles = feather_css::compute_styles(
+                    &self.document,
+                    &self.stylesheet_snapshot,
+                    self.size.0,
+                );
+                apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+            }
             // B7: adopt mutations (eval is host-driven JS too) and
             // persist local areas when a data_dir is set.
             self.web_storage = engine
@@ -2168,7 +2200,33 @@ impl WebView {
             let engine = self
                 .js_engine
                 .get_or_insert_with(feather_js::BoaEngine::new);
-            engine.run_event_loop_turn()
+            // Bridge before the turn (timers may have been queued by
+            // an eval on a scriptless page) and adopt mutations
+            // after, mirroring `eval` (FR-B2 round-trip).
+            {
+                let bridge_doc = self.document.clone_without_listeners();
+                engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_document(bridge_doc);
+            }
+            let ran = engine.run_event_loop_turn();
+            {
+                let mutated = engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .with_document_clone();
+                self.document = mutated;
+                self.styles = feather_css::compute_styles(
+                    &self.document,
+                    &self.stylesheet_snapshot,
+                    self.size.0,
+                );
+                apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+            }
+            ran
         }
         #[cfg(not(feature = "js"))]
         {
