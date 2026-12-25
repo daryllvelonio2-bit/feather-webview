@@ -224,6 +224,97 @@ impl ThirdPartyCookiePolicy {
     }
 }
 
+/// F5 permissions verdict for one `(origin, permission)` pair
+/// (SECURITY §6, "deny-by-default with prompt").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PermissionDecision {
+    /// No stored verdict: the host must prompt (deny if it never
+    /// answers). This is the initial state for every pair.
+    Prompt,
+    /// The host granted this permission to this origin.
+    Granted,
+    /// The host denied this permission to this origin.
+    Denied,
+}
+
+/// F5 permission policy (SECURITY §6): camera/microphone/
+/// geolocation/notifications are **deny-by-default with prompt**.
+///
+/// The engine never grants a permission on its own. A page request
+/// emits [`WebViewEvent::PermissionRequested`] and stays `Prompt`
+/// until the host answers via [`WebView::respond_permission`]; a
+/// stored `Granted` verdict short-circuits later requests from the
+/// same origin (no re-prompt), while `Denied` (the default) stays
+/// denied. `Always allow`/`Always block` host presets are recorded
+/// as per-origin verdicts — never as a global allow. Grants are
+/// keyed by `(origin, permission)`: a grant for one origin or one
+/// permission never leaks to another. Host-only; pages can never
+/// set this.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PermissionPolicy {
+    /// Stored verdicts keyed by `(origin, permission)`.
+    pub decisions: std::collections::HashMap<(String, Permission), PermissionDecision>,
+}
+
+impl PermissionPolicy {
+    /// Empty policy: every pair starts `Prompt` (deny-by-default).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A policy with one pre-granted `(origin, permission)` verdict
+    /// (host preset, e.g. a localhost dev origin).
+    pub fn with_grant(origin: &str, permission: Permission) -> Self {
+        let mut policy = Self::default();
+        policy.record(origin, permission, PermissionDecision::Granted);
+        policy
+    }
+
+    /// Verdict for `(origin, permission)`; [`PermissionDecision::Prompt`]
+    /// when nothing was stored (deny-by-default until the host answers).
+    /// `origin` is normalized to `scheme://host[:port]` (see
+    /// `permission_origin`), so a page path never pollutes the key.
+    pub fn decision(&self, origin: &str, permission: Permission) -> PermissionDecision {
+        self.decisions
+            .get(&(permission_origin(origin), permission))
+            .copied()
+            .unwrap_or(PermissionDecision::Prompt)
+    }
+
+    /// Whether `(origin, permission)` is granted. Deny-by-default:
+    /// only an explicit stored `Granted` returns `true`.
+    pub fn is_granted(&self, origin: &str, permission: Permission) -> bool {
+        matches!(
+            self.decision(origin, permission),
+            PermissionDecision::Granted
+        )
+    }
+
+    /// Record the host's verdict for `(origin, permission)`.
+    /// `origin` is normalized the same way as in [`Self::decision`].
+    pub fn record(&mut self, origin: &str, permission: Permission, decision: PermissionDecision) {
+        self.decisions
+            .insert((permission_origin(origin), permission), decision);
+    }
+}
+
+/// Origin string for permission keying: `scheme://host[:port]` taken
+/// from `url`, or the raw string when it has no scheme/host.
+fn permission_origin(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some(rest) = trimmed.split_once("://").map(|(s, r)| (s, r)) {
+        let (scheme, rest) = rest;
+        let host_port = rest.split('/').next().unwrap_or(rest);
+        if let Some((userinfo, host)) = host_port.rsplit_once('@') {
+            let _ = userinfo;
+            return format!("{scheme}://{host}");
+        }
+        return format!("{scheme}://{host_port}");
+    }
+    trimmed.to_owned()
+}
+
 /// Reader-mode document (D8): extracted title + blocks.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ReaderDocument {
@@ -979,6 +1070,9 @@ pub struct WebViewBuilder {
     /// F3 third-party cookie policy; `None` = blocked by default
     /// (SECURITY §6). Requires the `net` feature to take effect.
     pub third_party_cookies: Option<ThirdPartyCookiePolicy>,
+    /// F5 permission policy; `None` = deny-default (every request
+    /// prompts, nothing granted until the host answers, SECURITY §6).
+    pub permission_policy: Option<PermissionPolicy>,
 }
 
 impl WebViewBuilder {
@@ -1010,6 +1104,7 @@ impl fmt::Debug for WebViewBuilder {
             .field("user_agent", &self.user_agent)
             .field("data_dir", &self.data_dir)
             .field("on_event", &self.on_event.as_ref().map(|_| "<callback>"))
+            .field("permission_policy", &self.permission_policy.is_some())
             .finish()
     }
 }
@@ -1070,6 +1165,17 @@ pub struct WebView {
     /// Page zoom scale (D6, FR-D5): 1.0 = 100%, clamped 0.25–5.0.
     zoom: f32,
     third_party_cookies: ThirdPartyCookiePolicy,
+    /// F5 permission verdicts (SECURITY §6): deny-default with
+    /// prompt; `Prompt` until the host answers, then keyed by
+    /// `(origin, permission)`. In-memory only until a persistence
+    /// leg lands (DATA-MODEL) — grants never outlive the host.
+    permission_policy: PermissionPolicy,
+    /// F5 pending requests (`id` → `(origin, permission)`): ids are
+    /// handed out by [`WebView::request_permission`] and answered
+    /// via [`WebView::respond_permission`]; unanswered ids stay
+    /// pending (denied) and are freed on answer or `close`.
+    pending_permissions: std::collections::HashMap<u64, (String, Permission)>,
+    next_permission_id: u64,
     stylesheet_snapshot: feather_css::Stylesheet,
 }
 
@@ -1112,6 +1218,9 @@ impl WebView {
             locale: builder.locale.unwrap_or_else(|| "en".to_string()),
             zoom: 1.0,
             third_party_cookies: builder.third_party_cookies.unwrap_or_default(),
+            permission_policy: builder.permission_policy.unwrap_or_default(),
+            pending_permissions: std::collections::HashMap::new(),
+            next_permission_id: 1,
             stylesheet_snapshot: feather_css::Stylesheet::default(),
         }
     }
@@ -1579,8 +1688,64 @@ impl WebView {
         self.current_url.as_deref()
     }
 
-    /// Answer a [`WebViewEvent::PermissionRequested`].
-    pub fn respond_permission(&mut self, _id: u64, _granted: bool) {}
+    /// Answer a [`WebViewEvent::PermissionRequested`] (F5,
+    /// SECURITY §6).
+    ///
+    /// Records the host's verdict for the pending request's
+    /// `(origin, permission)` pair and frees the pending id. Later
+    /// requests from the same origin short-circuit on a stored
+    /// `Granted`/`Denied` (no re-prompt). Unknown or already-answered
+    /// ids are ignored (never a panic, never a grant). A host that
+    /// never answers leaves the pair `Prompt` — denied by default.
+    pub fn respond_permission(&mut self, id: u64, granted: bool) {
+        if let Some((origin, permission)) = self.pending_permissions.remove(&id) {
+            let decision = if granted {
+                PermissionDecision::Granted
+            } else {
+                PermissionDecision::Denied
+            };
+            self.permission_policy.record(&origin, permission, decision);
+        }
+    }
+
+    /// Request `permission` for `origin` (F5, SECURITY §6).
+    ///
+    /// Deny-by-default with prompt: a stored `Granted` verdict
+    /// returns `Granted` immediately (no event, no prompt); a
+    /// stored `Denied` returns `Denied` immediately; otherwise a
+    /// fresh pending id is allocated, [`WebViewEvent::PermissionRequested`]
+    /// is emitted, and `Prompt` is returned — the request stays
+    /// denied until the host answers via
+    /// [`WebView::respond_permission`]. The effective origin is
+    /// derived from `origin` (`scheme://host[:port]`; see
+    /// `permission_origin`), so a page path never pollutes the key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Closed`] after the webview is closed.
+    pub fn request_permission(
+        &mut self,
+        origin: &str,
+        permission: Permission,
+    ) -> Result<PermissionDecision, Error> {
+        self.ensure_open()?;
+        let origin = permission_origin(origin);
+        match self.permission_policy.decision(&origin, permission) {
+            PermissionDecision::Prompt => {
+                let id = self.next_permission_id;
+                self.next_permission_id = self.next_permission_id.saturating_add(1).max(1);
+                self.pending_permissions
+                    .insert(id, (origin.clone(), permission));
+                self.emit(WebViewEvent::PermissionRequested {
+                    id,
+                    origin,
+                    permission,
+                });
+                Ok(PermissionDecision::Prompt)
+            }
+            decision => Ok(decision),
+        }
+    }
 
     /// Answer a [`WebViewEvent::CertError`] (blocked unless allowed once).
     pub fn respond_cert(&mut self, _id: u64, _allow_once: bool) {}
@@ -1694,8 +1859,10 @@ impl WebView {
     }
 
     /// Close the webview; subsequent loads/evals fail with [`Error::Closed`].
+    /// Pending F5 permission requests are dropped (denied, never granted).
     pub fn close(&mut self) {
         self.closed = true;
+        self.pending_permissions.clear();
     }
 
     /// Whether JavaScript is enabled for this webview.
@@ -1755,6 +1922,24 @@ impl WebView {
         if let Some(loader) = self.loader.as_mut() {
             loader.options_mut().third_party_cookies = policy.to_net_policy();
         }
+    }
+
+    /// Current F5 permission policy (deny-default, SECURITY §6).
+    pub fn permission_policy(&self) -> &PermissionPolicy {
+        &self.permission_policy
+    }
+
+    /// F5 verdict for `(origin, permission)`; never grants on its
+    /// own — `Prompt` until the host answers a request.
+    pub fn permission_decision(&self, origin: &str, permission: Permission) -> PermissionDecision {
+        self.permission_policy.decision(origin, permission)
+    }
+
+    /// Replace the F5 permission policy (host-only; pages cannot).
+    /// Pending requests are kept (their ids stay answerable);
+    /// stored verdicts are replaced wholesale.
+    pub fn set_permission_policy(&mut self, policy: PermissionPolicy) {
+        self.permission_policy = policy;
     }
 
     /// UI locale tag (G5).
@@ -2326,6 +2511,127 @@ mod tests {
             Err(Error::Io(_))
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f5_permissions_deny_default_prompt_grant_deny() {
+        use std::sync::{Arc, Mutex};
+        let seen: Arc<Mutex<Vec<(u64, String, Permission)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let mut webview = WebViewBuilder {
+            on_event: Some(Box::new(move |event| {
+                if let WebViewEvent::PermissionRequested {
+                    id,
+                    origin,
+                    permission,
+                } = event
+                {
+                    sink.lock().expect("lock").push((id, origin, permission));
+                }
+            })),
+            ..WebViewBuilder::new()
+        }
+        .build()
+        .expect("build");
+
+        // Deny-by-default: no stored verdict → Prompt, event emitted,
+        // and is_granted stays false until the host answers.
+        let first = webview
+            .request_permission("https://example.com/page?x=1", Permission::Geolocation)
+            .expect("request");
+        assert_eq!(first, PermissionDecision::Prompt);
+        assert!(!webview
+            .permission_policy()
+            .is_granted("https://example.com", Permission::Geolocation));
+        {
+            let seen = seen.lock().expect("lock");
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].1, "https://example.com");
+            assert_eq!(seen[0].2, Permission::Geolocation);
+        }
+        let first_id = seen.lock().expect("lock")[0].0;
+
+        // Host grants → stored for this origin only; re-request is
+        // Granted immediately with no new event (no re-prompt).
+        webview.respond_permission(first_id, true);
+        assert!(webview
+            .permission_policy()
+            .is_granted("https://example.com", Permission::Geolocation));
+        assert_eq!(
+            webview.permission_decision("https://example.com/other", Permission::Geolocation),
+            PermissionDecision::Granted
+        );
+        assert_eq!(
+            webview
+                .request_permission("https://example.com/map", Permission::Geolocation)
+                .expect("re-request"),
+            PermissionDecision::Granted
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+
+        // A grant never leaks across origins or permissions.
+        assert_eq!(
+            webview.permission_decision("https://other.example", Permission::Geolocation),
+            PermissionDecision::Prompt
+        );
+        assert_eq!(
+            webview.permission_decision("https://example.com", Permission::Camera),
+            PermissionDecision::Prompt
+        );
+
+        // Host denies → stored Denied, re-request stays Denied.
+        let cam = webview
+            .request_permission("https://example.com/cam", Permission::Camera)
+            .expect("camera request");
+        assert_eq!(cam, PermissionDecision::Prompt);
+        let cam_id = seen.lock().expect("lock")[1].0;
+        webview.respond_permission(cam_id, false);
+        assert_eq!(
+            webview.permission_decision("https://example.com", Permission::Camera),
+            PermissionDecision::Denied
+        );
+        assert_eq!(
+            webview
+                .request_permission("https://example.com/cam2", Permission::Camera)
+                .expect("re-request"),
+            PermissionDecision::Denied
+        );
+
+        // Unknown / double-answered ids are ignored (no grant, no panic).
+        webview.respond_permission(9_999, true);
+        webview.respond_permission(cam_id, true);
+        assert_eq!(
+            webview.permission_decision("https://example.com", Permission::Camera),
+            PermissionDecision::Denied
+        );
+
+        // Builder preset: host pre-grants one origin; others prompt.
+        let mut preset = WebViewBuilder {
+            permission_policy: Some(PermissionPolicy::with_grant(
+                "http://localhost:8080",
+                Permission::Microphone,
+            )),
+            ..WebViewBuilder::new()
+        }
+        .build()
+        .expect("build preset");
+        assert_eq!(
+            preset
+                .request_permission("http://localhost:8080/dev", Permission::Microphone)
+                .expect("preset request"),
+            PermissionDecision::Granted
+        );
+        assert_eq!(
+            preset.permission_decision("http://localhost:9090", Permission::Microphone),
+            PermissionDecision::Prompt
+        );
+
+        // Closed webview refuses new requests.
+        webview.close();
+        assert!(matches!(
+            webview.request_permission("https://example.com", Permission::Notifications),
+            Err(Error::Closed)
+        ));
     }
 
     #[test]

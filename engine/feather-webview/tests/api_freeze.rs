@@ -10,18 +10,20 @@
 use std::sync::{Arc, Mutex};
 
 use feather_webview::{
-    Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission, SandboxPolicy,
-    ThirdPartyCookiePolicy, WebView, WebViewBuilder, WebViewEvent, Window,
+    Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission,
+    PermissionDecision, PermissionPolicy, SandboxPolicy, ThirdPartyCookiePolicy, WebView,
+    WebViewBuilder, WebViewEvent, Window,
 };
 
 #[test]
 fn freeze_builder_full_construction_and_fields() {
-    // Frozen: all eleven fields settable directly (clippy needless_update
+    // Frozen: all twelve fields settable directly (clippy needless_update
     // forbids a `..new()` spread when every field is named), and
     // `new()` defaults (size 1280x800, javascript_enabled true) below.
-    // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale)
-    // and the F3 field (third_party_cookies) pinned here so adding a
-    // field breaks this freeze lock first.
+    // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale),
+    // the F3 field (third_party_cookies), and the F5 field
+    // (permission_policy) pinned here so adding a field breaks this
+    // freeze lock first.
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
         size: (320, 200),
@@ -34,6 +36,10 @@ fn freeze_builder_full_construction_and_fields() {
         sandbox_policy: Some(SandboxPolicy::new()),
         locale: Some("de".into()),
         third_party_cookies: Some(ThirdPartyCookiePolicy::Allow),
+        permission_policy: Some(PermissionPolicy::with_grant(
+            "https://example.com",
+            Permission::Geolocation,
+        )),
     }
     .build()
     .expect("build frozen builder");
@@ -46,6 +52,9 @@ fn freeze_builder_full_construction_and_fields() {
     assert!(!webview.sandbox_policy().allows("anything"));
     assert_eq!(webview.locale(), "de");
     assert_eq!(webview.third_party_cookies(), ThirdPartyCookiePolicy::Allow);
+    assert!(webview
+        .permission_policy()
+        .is_granted("https://example.com", Permission::Geolocation));
     assert!(matches!(webview.eval("1"), Err(Error::Js(_))));
     let defaults = WebViewBuilder::new().build().expect("build defaults");
     assert_eq!(defaults.size(), (1280, 800));
@@ -53,6 +62,11 @@ fn freeze_builder_full_construction_and_fields() {
     assert_eq!(
         defaults.third_party_cookies(),
         ThirdPartyCookiePolicy::Block
+    );
+    // F5 deny-by-default: a fresh webview prompts, never grants.
+    assert_eq!(
+        defaults.permission_decision("https://example.com", Permission::Camera),
+        PermissionDecision::Prompt
     );
 }
 
@@ -67,13 +81,31 @@ fn freeze_method_signatures_and_stub_semantics() {
     assert!(webview.document().node_count() > 1);
     let _ = webview.computed_style(webview.document().document_node());
     // Frozen-as-is stubs (API-SPEC §6.2): reload-only history, no-op zoom,
-    // stop, and permission/cert responders. Tightening is a major bump.
+    // stop, and cert responder. `respond_permission` was a no-op stub;
+    // the F5 leg tightens it to record host verdicts (see below).
     assert!(!webview.can_go_back());
     assert!(!webview.can_go_forward());
     webview.set_zoom(1.5);
     webview.stop();
     webview.respond_permission(1, false);
     webview.respond_cert(1, false);
+    // F5: an unanswered request stays Prompt (denied by default);
+    // answering via the real pending id records the verdict.
+    assert_eq!(
+        webview
+            .request_permission("https://example.com", Permission::Notifications)
+            .expect("f5 request"),
+        PermissionDecision::Prompt
+    );
+    assert_eq!(
+        webview.permission_decision("https://example.com", Permission::Notifications),
+        PermissionDecision::Prompt
+    );
+    webview.respond_permission(1, false);
+    assert_eq!(
+        webview.permission_decision("https://example.com", Permission::Notifications),
+        PermissionDecision::Denied
+    );
     webview.go_back();
     webview.go_forward();
     webview.reload();
