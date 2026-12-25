@@ -44,12 +44,12 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-25 (docs/evidence-m1-tick rebased onto origin/main 824253e — E-020 M1 emulator install+launch smoke (PR #12 merged c036e9f; runs 51707037132/51709138450) plus merged legs recorded factually: PR #25 F3 cookies (1d0d51e), PR #26 D5 find (210aae2), PR #27 X3 RSS gate (ba3f2ff), PR #28 D6 zoom (824253e, PR CI 10/10; merged-main push 51755930419 still in_progress at audit — not cited green), PR #30 M2 Update button (1f37993; E-019), PR #31 CI parallel/cache (20dad94). NO row flipped to PASS: M1 stays IN_PROGRESS (FR-M1 1x/2x/3x corpus, IME tap, pause/resume, data-dir, emulator budgets unevidenced), X3 stays IN_PROGRESS (no quiet-machine protocol numbers), F3 stays IN_PROGRESS (per-site UI/prompts/private-jar/persistence/manual QA open), D5 NOT_STARTED→IN_PROGRESS only (engine leg; FR-D3 find bar/highlight/next-prev + shell E2E open), D6 NOT_STARTED→IN_PROGRESS only (engine zoom leg; FR-D5 fullscreen/new-window + shell E2E/manual + ≤16 ms frame budget open), A10/A11/M3 stay IN_PROGRESS (ADR-010/011/012 PROPOSED). Dashboard recomputed vs all 74 rows on 824253e + this tick: NOT_STARTED 26 · IN_PROGRESS 20 · PASS 19 · WAIVED 1 · DEFERRED 8. Prior tick: docs/evidence-m1-tick off 82ea6d0 — E-019 (now E-020 after renumber for main's E-019 M2) M1 leg; FR-M1 legs unevidenced, no PASS flip; PRs #25/#26/#27 then still OPEN — superseded by E-021 below. Prior tick: docs/evidence-scroll off c5ce43a — E-018 Huawei legs (touch-scroll/GO verified, IME-Go NOT verified).)
+Last updated: 2026-12-25 (docs/evidence-m1-tick rebased onto origin/main 824253e — E-020 M1 emulator install+launch smoke (PR #12 merged c036e9f; runs 51707037132/51709138450) plus merged legs recorded factually: PR #25 F3 cookies (1d0d51e), PR #26 D5 find (210aae2), PR #27 X3 RSS gate (ba3f2ff), PR #28 D6 zoom (824253e, PR CI 10/10; merged-main push 51755930419 still in_progress at audit — not cited green), PR #30 M2 Update button (1f37993; E-019), PR #31 CI parallel/cache (20dad94). NO row flipped to PASS: M1 stays IN_PROGRESS (FR-M1 1x/2x/3x corpus, IME tap, pause/resume, data-dir, emulator budgets unevidenced), X3 stays IN_PROGRESS (no quiet-machine protocol numbers), F3 stays IN_PROGRESS (per-site UI/prompts/private-jar/persistence/manual QA open), D5 NOT_STARTED→IN_PROGRESS only (engine leg; FR-D3 find bar/highlight/next-prev + shell E2E open), D6 NOT_STARTED→IN_PROGRESS only (engine zoom leg; FR-D5 fullscreen/new-window + shell E2E/manual + ≤16 ms frame budget open), A10/A11/M3 stay IN_PROGRESS (ADR-010/011/012 PROPOSED). Dashboard recomputed vs all 74 rows on 824253e + this tick: NOT_STARTED 25 · IN_PROGRESS 21 · PASS 19 · WAIVED 1 · DEFERRED 8 (A13 NOT_STARTED→IN_PROGRESS by the E-022 leg; this tick supersedes the 26/20 counts in that sentence). Prior tick: docs/evidence-m1-tick off 82ea6d0 — E-019 (now E-020 after renumber for main's E-019 M2) M1 leg; FR-M1 legs unevidenced, no PASS flip; PRs #25/#26/#27 then still OPEN — superseded by E-021 below. Prior tick: docs/evidence-scroll off c5ce43a — E-018 Huawei legs (touch-scroll/GO verified, IME-Go NOT verified).)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 26 |
-| IN_PROGRESS | 20 |
+| NOT_STARTED | 25 |
+| IN_PROGRESS | 21 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 19 |
@@ -82,7 +82,7 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 | A10 | Canvas 2D / WebGL | C/P5 | TBD — write before PASS | unit + corpus | IN_PROGRESS | E-015 | P5 prep: research gate (W-0310) → ADR-010 PROPOSED waive for v1.0 (no criteria/code/corpus today); WAIVED only on ADR merge; unknown-element no-panic locked by api_freeze.rs |
 | A11 | Video/audio (`<video>`, `<audio>`) | C/P5 | TBD — write before PASS | unit + corpus | IN_PROGRESS | E-015 | P5 prep: research gate (W-0338) → ADR-010 PROPOSED waive for v1.0 (no media decoder/control today); WAIVED only on ADR merge; unknown-element no-panic locked by api_freeze.rs |
 | A12 | Print + PDF export | S/P3 | TBD — write before PASS | integration (PDF bytes) | NOT_STARTED | — | `--print-pdf` CLI (API-SPEC §4) |
-| A13 | Dark mode (`prefers-color-scheme`) | S/P3 | TBD — write before PASS | corpus (both schemes) | NOT_STARTED | — | `@media` P0/P3 split (COMPONENTS) |
+| A13 | Dark mode (`prefers-color-scheme`) | S/P3 | FR-A13 | corpus (both schemes) | IN_PROGRESS | E-022 | P3 engine leg: host `ColorScheme` (light default) + `@media (prefers-color-scheme:)` matching + runtime re-parse; system-scheme detection + both-schemes corpus goldens open — IN_PROGRESS only, no PASS (E-022) |
 
 ## B. JavaScript (P1 unless noted)
 
@@ -393,6 +393,14 @@ INT-RECORDS C1/C2 flipped IN_PROGRESS→PASS (count NOT_STARTED 44→42, PASS 17
 - PR #30 M2 MERGED 1f37993 (PR CI 10/10; push 51736348403 SUCCESS) and PR #31 CI MERGED 20dad94 (PR CI 10/10; push 51740742702 SUCCESS) — recorded as fact; M2 stays IN_PROGRESS per E-019 (owner on-device Update tap pending; FR-M2 back-gesture/emulator E2E open).
 - NOT verified / left IN_PROGRESS: M1 (FR-M1 corpus/IME/pause-resume/data-dir/budgets), X3 (quiet-machine numbers), F3 (UI/jar/persistence/QA), D5 (find bar/next-prev/highlight + E2E), D6 (full FR-D5 + E2E/manual/frame budget), A10/A11/M3 (ADR-010/011/012 PROPOSED). No row flipped to PASS — FUNCTIONAL-SPEC criteria not fully met by cited evidence for any candidate.
 - Dashboard recomputed vs all 74 rows on 824253e + this tick: NOT_STARTED 26 · IN_PROGRESS 20 · PASS 19 · WAIVED 1 · DEFERRED 8 (only D5+D6 changed vs main).
+
+### E-022 — 2026-12-25 — A13 — IN_PROGRESS (dark-mode engine leg; CI pending at writing)
+
+- Branch: `feat/p3-nextleg5-a13-darkmode` off `origin/main` 2c4d105 · Runner: CI run PENDING at commit time (watcher started at PR open; run URL recorded in PR body on green) — **NOT verified, no success claimed**
+- Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android); local `cargo fmt --all` only (AGENTS.md §2.2 — no local builds/tests/clippy).
+- Result (code landed, unverified until CI): `feather_css::ColorScheme` (Light default/Dark) + `parse_stylesheet_with_scheme` — `@media (prefers-color-scheme: light|dark)` (conjoined with width conditions) matches the host scheme, unknown values match neither; `parse_stylesheet` preserved as light back-compat. `feather_webview::ColorScheme` re-export + builder `color_scheme` + `color_scheme()`/`set_color_scheme()` (host-only; runtime switch re-parses retained author CSS + recomputes styles, no refetch); shell `--color-scheme=light|dark`. New tests: feather-css `prefers_color_scheme_matches_active_scheme_only`, feather-webview `a13_color_scheme_builder_switch_and_render`, `api_freeze.rs` twelfth builder field + light-default lock, shell `parses_a13_color_scheme_flag`. A13 flipped `NOT_STARTED → IN_PROGRESS` only (dashboard NOT_STARTED 26→25, IN_PROGRESS 20→21, total 74) — **no PASS flipped**.
+- NOT verified (honest): CI run for this branch, clippy/docs/standalone/boundary jobs, all new tests' execution, both-schemes corpus goldens (A13 Test type), system/OS scheme detection (host supplies the scheme), shell settings UI, and manual QA. No device/emulator verification attempted (code-only leg).
+- Follow-up: on green CI, record the run URL in this entry; then both-schemes corpus goldens + host system-scheme detection leg before any PASS consideration.
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a

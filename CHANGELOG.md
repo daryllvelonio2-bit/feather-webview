@@ -6,6 +6,16 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **A13 dark mode engine leg (feat/p3-nextleg5-a13-darkmode, IN_PROGRESS —
+  pending CI):** `prefers-color-scheme` support — `feather_css::ColorScheme`
+  + `parse_stylesheet_with_scheme` (`@media (prefers-color-scheme: light|dark)`
+  matches the host scheme, conjoinable with width conditions, unknown
+  values match neither; `parse_stylesheet` stays light back-compat);
+  `WebViewBuilder::color_scheme` + `color_scheme()`/`set_color_scheme()`
+  (host-only, runtime switch re-parses retained author CSS without
+  refetch); shell `--color-scheme=light|dark`. A13 → IN_PROGRESS only
+  (E-022) — no PASS claimed; both-schemes corpus goldens and system
+  detection remain follow-ups.
 - **Android Update button (feat/update-button, M2 test leg):** visible
   `Update · v<versionName>` button under the address bar in
   `MainActivity`. Tapping it checks the latest GitHub release

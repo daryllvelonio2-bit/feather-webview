@@ -10,17 +10,18 @@
 use std::sync::{Arc, Mutex};
 
 use feather_webview::{
-    Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission, SandboxPolicy,
-    ThirdPartyCookiePolicy, WebView, WebViewBuilder, WebViewEvent, Window,
+    ColorScheme, Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission,
+    SandboxPolicy, ThirdPartyCookiePolicy, WebView, WebViewBuilder, WebViewEvent, Window,
 };
 
 #[test]
 fn freeze_builder_full_construction_and_fields() {
-    // Frozen: all eleven fields settable directly (clippy needless_update
+    // Frozen: all twelve fields settable directly (clippy needless_update
     // forbids a `..new()` spread when every field is named), and
     // `new()` defaults (size 1280x800, javascript_enabled true) below.
     // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale)
-    // and the F3 field (third_party_cookies) pinned here so adding a
+    // the F3 field (third_party_cookies) and the A13 field
+    // (color_scheme) pinned here so adding a
     // field breaks this freeze lock first.
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
@@ -34,6 +35,7 @@ fn freeze_builder_full_construction_and_fields() {
         sandbox_policy: Some(SandboxPolicy::new()),
         locale: Some("de".into()),
         third_party_cookies: Some(ThirdPartyCookiePolicy::Allow),
+        color_scheme: Some(ColorScheme::Dark),
     }
     .build()
     .expect("build frozen builder");
@@ -46,6 +48,7 @@ fn freeze_builder_full_construction_and_fields() {
     assert!(!webview.sandbox_policy().allows("anything"));
     assert_eq!(webview.locale(), "de");
     assert_eq!(webview.third_party_cookies(), ThirdPartyCookiePolicy::Allow);
+    assert_eq!(webview.color_scheme(), ColorScheme::Dark);
     assert!(matches!(webview.eval("1"), Err(Error::Js(_))));
     let defaults = WebViewBuilder::new().build().expect("build defaults");
     assert_eq!(defaults.size(), (1280, 800));
@@ -54,6 +57,8 @@ fn freeze_builder_full_construction_and_fields() {
         defaults.third_party_cookies(),
         ThirdPartyCookiePolicy::Block
     );
+    // A13 freeze lock: light default; setter flips the scheme.
+    assert_eq!(defaults.color_scheme(), ColorScheme::Light);
 }
 
 #[test]
@@ -71,6 +76,9 @@ fn freeze_method_signatures_and_stub_semantics() {
     assert!(!webview.can_go_back());
     assert!(!webview.can_go_forward());
     webview.set_zoom(1.5);
+    webview.set_color_scheme(ColorScheme::Dark);
+    assert_eq!(webview.color_scheme(), ColorScheme::Dark);
+    webview.set_color_scheme(ColorScheme::Light);
     webview.stop();
     webview.respond_permission(1, false);
     webview.respond_cert(1, false);
