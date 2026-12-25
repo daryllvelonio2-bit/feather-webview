@@ -512,20 +512,50 @@ fn c6_http_proxy_connect_tunnels_to_origin() {
                     .unwrap_or(n);
                 let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
                 let first = head.lines().next().unwrap_or("").to_owned();
-                seen_connect.lock().expect("lock").push(first);
+                seen_connect.lock().expect("lock").push(first.clone());
                 let pipelined = buf[head_end..n].to_vec();
+                // ureq sends plain-http proxy requests in absolute-form
+                // (`GET http://host/path HTTP/1.1`) without CONNECT.
+                // Handle both: CONNECT -> tunnel; absolute GET -> rewrite
+                // to origin-form and forward to the origin fixture.
+                let is_connect = first.starts_with("CONNECT ");
+                let rewritten: Vec<u8> = if is_connect {
+                    Vec::new()
+                } else if let Some(rest) = first
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|u| u.strip_prefix("http://"))
+                {
+                    let path = match rest.find('/') {
+                        Some(idx) => &rest[idx..],
+                        None => "/",
+                    };
+                    let version = first.split_whitespace().nth(2).unwrap_or("HTTP/1.1");
+                    format!(
+                        "GET {path} {version}\r\n{}\r\n",
+                        &head[head.find('\n').map(|i| i + 1).unwrap_or(head.len())..]
+                            .trim_end_matches(['\r', '\n'])
+                    )
+                    .into_bytes()
+                } else {
+                    Vec::new()
+                };
                 let mut upstream = match std::net::TcpStream::connect(&origin_addr) {
                     Ok(s) => s,
                     Err(_) => return,
                 };
                 let _ = upstream.set_read_timeout(Some(Duration::from_secs(5)));
+                if !rewritten.is_empty() {
+                    let _ = upstream.write_all(&rewritten);
+                }
                 if !pipelined.is_empty() {
                     let _ = upstream.write_all(&pipelined);
                     let _ = upstream.flush();
                 }
-                if client
-                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                    .is_err()
+                if is_connect
+                    && client
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .is_err()
                 {
                     return;
                 }
@@ -579,10 +609,14 @@ fn c6_http_proxy_connect_tunnels_to_origin() {
     assert_eq!(res.status, 200);
     assert_eq!(res.body, b"via proxy");
     let connects = connect_lines.lock().expect("lock").clone();
-    assert_eq!(connects.len(), 1, "exactly one CONNECT: {connects:?}");
+    assert_eq!(
+        connects.len(),
+        1,
+        "exactly one proxied request: {connects:?}"
+    );
     assert!(
-        connects[0].starts_with("CONNECT "),
-        "CONNECT line: {}",
+        connects[0].starts_with("CONNECT ") || connects[0].starts_with("GET http://"),
+        "proxied request line: {}",
         connects[0]
     );
     assert_eq!(origin.hits("/hello"), 1);
