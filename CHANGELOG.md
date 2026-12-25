@@ -6,6 +6,20 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **G3 high-contrast (`prefers-contrast`) engine + shell follow-up leg (feat/p3-nextleg16-highcontrast; G3 stays IN_PROGRESS — no PASS claimed; off origin/main 524737a):**
+  host `ContrastPreference` (`no-preference` default / `more` /
+  `custom`, ACCESSIBILITY §2, Media Queries 5) in `feather-css` +
+  `feather-webview` (`WebViewBuilder::contrast_preference` /
+  `contrast_preference()` / `set_contrast_preference()`, host-only),
+  driving `@media (prefers-contrast: more|no-preference)` matching
+  on every load; runtime switch re-parses the retained author CSS
+  without refetch, independent of the A13 color scheme and the G3
+  text scale/floor (both preserved). `custom` (UA-adjusted) matches
+  neither the `more` nor `no-preference` rules; unknown/`forced:`/
+  `less:` values match nothing (no panic). Shell `--contrast=`.
+  NOT verified until CI is green (code-only leg; `cargo fmt` only
+  locally). Shell E2E, manual QA, `x5_checks` manual legs, and the
+  FR-X1 both-schemes corpus remain follow-ups — G3 IN_PROGRESS only.
 - **C3 in-memory HTTP cache engine + shell leg (feat/p3-nextleg10-c3-cache, IN_PROGRESS — pending CI, E-028 renumbered after E-026 G3 + E-027 B7 on origin/main d57ad88):**
   bounded RFC 9111-subset `HttpCache` in `feather-net` — only final GET
   responses with explicit freshness (`max-age`/`s-maxage`, future

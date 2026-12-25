@@ -38,6 +38,7 @@ Options:
   --reduced-motion         honor prefers-reduced-motion (X5)
   --locale=TAG             UI locale tag, e.g. de (G5)
   --color-scheme=SCHEME    light (default) or dark (A13)
+  --contrast=PREF          no-preference (default), more, or custom (G3)
   --user-agent=UA          override the user agent
   --proxy=URI              http CONNECT proxy, e.g. http://127.0.0.1:8080 (C6)
   --profile=DIR            profile/data directory (enables persisted localStorage, B7)
@@ -71,6 +72,7 @@ struct Options {
     reduced_motion: bool,
     locale: Option<String>,
     color_scheme: Option<feather_webview::ColorScheme>,
+    contrast_preference: Option<feather_webview::ContrastPreference>,
     user_agent: Option<String>,
     proxy: Option<feather_webview::ProxyConfig>,
     profile: Option<String>,
@@ -129,6 +131,14 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.color_scheme = Some(match v.to_ascii_lowercase().as_str() {
                 "light" => feather_webview::ColorScheme::Light,
                 "dark" => feather_webview::ColorScheme::Dark,
+                _ => return Err(()),
+            });
+        } else if let Some(v) = arg.strip_prefix("--contrast=") {
+            // G3 high-contrast shell leg: --contrast=more|no-preference|custom.
+            opts.contrast_preference = Some(match v.to_ascii_lowercase().as_str() {
+                "no-preference" => feather_webview::ContrastPreference::NoPreference,
+                "more" => feather_webview::ContrastPreference::More,
+                "custom" => feather_webview::ContrastPreference::Custom,
                 _ => return Err(()),
             });
         } else if let Some(v) = arg.strip_prefix("--screenshot=") {
@@ -214,6 +224,7 @@ fn main() -> ExitCode {
         proxy: opts.proxy.clone(),
         locale: opts.locale.clone(),
         color_scheme: opts.color_scheme,
+        contrast_preference: opts.contrast_preference,
         ..feather_webview::WebViewBuilder::new()
     };
     let mut webview = match builder.build() {
@@ -434,6 +445,35 @@ mod tests {
         assert!(
             parse_args(&["--color-scheme=sepia".into(), "https://example.org".into()]).is_err()
         );
+    }
+
+    #[test]
+    fn parses_g3_contrast_flag() {
+        let opts =
+            parse_args(&["--contrast=more".into(), "https://example.org".into()]).expect("parse");
+        assert_eq!(
+            opts.contrast_preference,
+            Some(feather_webview::ContrastPreference::More)
+        );
+        let opts = parse_args(&[
+            "--contrast=NO-PREFERENCE".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert_eq!(
+            opts.contrast_preference,
+            Some(feather_webview::ContrastPreference::NoPreference)
+        );
+        let opts =
+            parse_args(&["--contrast=custom".into(), "https://example.org".into()]).expect("parse");
+        assert_eq!(
+            opts.contrast_preference,
+            Some(feather_webview::ContrastPreference::Custom)
+        );
+        assert!(parse_args(&["--contrast=sepia".into(), "https://example.org".into()]).is_err());
+        // Default: no flag → no preference forced (engine default).
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert_eq!(plain.contrast_preference, None);
     }
 
     #[test]

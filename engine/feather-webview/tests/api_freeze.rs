@@ -10,21 +10,22 @@
 use std::sync::{Arc, Mutex};
 
 use feather_webview::{
-    ColorScheme, Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission,
-    PermissionDecision, PermissionPolicy, ProxyConfig, SandboxPolicy, ThirdPartyCookiePolicy,
-    WebView, WebViewBuilder, WebViewEvent, Window,
+    ColorScheme, ContrastPreference, Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle,
+    LogLevel, Permission, PermissionDecision, PermissionPolicy, ProxyConfig, SandboxPolicy,
+    ThirdPartyCookiePolicy, WebView, WebViewBuilder, WebViewEvent, Window,
 };
 
 #[test]
 fn freeze_builder_full_construction_and_fields() {
-    // Frozen: all twenty-one fields settable directly (clippy
+    // Frozen: all twenty-two fields settable directly (clippy
     // needless_update forbids a `..new()` spread when every field is
     // named), and `new()` defaults (size 1280x800,
     // javascript_enabled true) below.
     // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale),
     // the F3 field (third_party_cookies), the F4 field (https_only),
     // the F5 field (permission_policy), the A13 field
-    // (color_scheme), the C6 field (proxy), the C3 cache caps
+    // (color_scheme), the G3 high-contrast field
+    // (contrast_preference), the C6 field (proxy), the C3 cache caps
     // (cache_max_entries/cache_max_bytes), and G3 text_scale +
     // min_font_size (ACCESSIBILITY §2) pinned here so adding a field
     // breaks this freeze lock first. G1 adds no builder field
@@ -48,6 +49,7 @@ fn freeze_builder_full_construction_and_fields() {
             Permission::Geolocation,
         )),
         color_scheme: Some(ColorScheme::Dark),
+        contrast_preference: Some(ContrastPreference::More),
         https_only: true,
         cache_max_entries: Some(0),
         cache_max_bytes: Some(0),
@@ -70,6 +72,11 @@ fn freeze_builder_full_construction_and_fields() {
         .permission_policy()
         .is_granted("https://example.com", Permission::Geolocation));
     assert_eq!(webview.color_scheme(), ColorScheme::Dark);
+    assert_eq!(
+        webview.contrast_preference(),
+        ContrastPreference::More,
+        "G3 high-contrast builder preference round-trips"
+    );
     assert!(webview.https_only(), "F4 builder flag round-trips");
     assert_eq!(webview.cache_max_entries(), 0, "C3 builder cap round-trips");
     assert_eq!(webview.text_scale(), 1.5, "G3 builder scale round-trips");
@@ -99,6 +106,12 @@ fn freeze_builder_full_construction_and_fields() {
     );
     // A13 freeze lock: light default; setter flips the scheme.
     assert_eq!(defaults.color_scheme(), ColorScheme::Light);
+    // G3 high-contrast freeze lock: no-preference default; the
+    // setter flips it back and forth (independent of A13 scheme).
+    assert_eq!(
+        defaults.contrast_preference(),
+        ContrastPreference::NoPreference
+    );
     assert!(!defaults.https_only(), "F4 HTTPS-only defaults off");
     // G3 freeze lock: 100% text scale + 12px min-font floor default
     // (ACCESSIBILITY §2); page zoom stays at its own 100% default.
@@ -145,6 +158,16 @@ fn freeze_method_signatures_and_stub_semantics() {
     webview.set_color_scheme(ColorScheme::Dark);
     assert_eq!(webview.color_scheme(), ColorScheme::Dark);
     webview.set_color_scheme(ColorScheme::Light);
+    // G3 high-contrast freeze lock: setter round-trips; the A13
+    // scheme is untouched (independent host preferences).
+    webview.set_contrast_preference(ContrastPreference::More);
+    assert_eq!(webview.contrast_preference(), ContrastPreference::More);
+    assert_eq!(webview.color_scheme(), ColorScheme::Light);
+    webview.set_contrast_preference(ContrastPreference::NoPreference);
+    assert_eq!(
+        webview.contrast_preference(),
+        ContrastPreference::NoPreference
+    );
     webview.stop();
     webview.respond_permission(1, false);
     webview.respond_cert(1, false);

@@ -42,6 +42,55 @@ impl ColorScheme {
     }
 }
 
+/// Preferred contrast reported by `prefers-contrast` media queries
+/// (G3 follow-up, ACCESSIBILITY §2, Media Queries 5). Host-owned: a
+/// page can observe the preference through `@media` matching but can
+/// never set it. Mirrors [`ColorScheme`] (A13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContrastPreference {
+    /// No preference (`prefers-contrast: no-preference`). Default.
+    #[default]
+    NoPreference,
+    /// High contrast (`prefers-contrast: more`): the user asked the
+    /// host/browser for stronger contrast.
+    More,
+    /// The UA is applying its own contrast adjustments
+    /// (`prefers-contrast: custom`).
+    Custom,
+}
+
+impl ContrastPreference {
+    /// The preference for an explicit host value (`"no-preference"` /
+    /// `"more"` / `"custom"`, ASCII case-insensitive, surrounding
+    /// whitespace ignored). Unknown/empty values resolve to
+    /// [`ContrastPreference::NoPreference`].
+    pub fn from_host_value(value: &str) -> Self {
+        if value.trim().eq_ignore_ascii_case("more") {
+            Self::More
+        } else if value.trim().eq_ignore_ascii_case("custom") {
+            Self::Custom
+        } else {
+            Self::NoPreference
+        }
+    }
+
+    /// The media-query keyword for this preference.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoPreference => "no-preference",
+            Self::More => "more",
+            Self::Custom => "custom",
+        }
+    }
+
+    /// Whether the host reports a contrast increase
+    /// (`prefers-contrast: more` matches; `no-preference`/`custom` do
+    /// not — `custom` means the UA adjusts contrast itself).
+    pub fn is_more(self) -> bool {
+        matches!(self, Self::More)
+    }
+}
+
 /// Errors returned by the CSS parser (parsing never fails hard; this is
 /// kept for API symmetry and future strict modes).
 #[derive(Debug, thiserror::Error)]
@@ -1802,6 +1851,29 @@ pub fn parse_stylesheet_with_scheme(
     viewport_width: u32,
     scheme: ColorScheme,
 ) -> Stylesheet {
+    parse_stylesheet_with_scheme_and_contrast(
+        css,
+        viewport_width,
+        scheme,
+        ContrastPreference::NoPreference,
+    )
+}
+
+/// Parse a stylesheet into rules, evaluating `@media` against
+/// `viewport_width`, the host [`ColorScheme`] (A13 leg) and the host
+/// [`ContrastPreference`] (G3 high-contrast follow-up):
+/// `(prefers-color-scheme: light|dark)` matches the active scheme;
+/// `(prefers-contrast: more)` matches only [`ContrastPreference::More`]
+/// and `(prefers-contrast: no-preference)` matches only
+/// [`ContrastPreference::NoPreference`]; unknown values match
+/// neither. Media Queries 5 `forced:`/`less:` values are a follow-up
+/// leg and match nothing here.
+pub fn parse_stylesheet_with_scheme_and_contrast(
+    css: &str,
+    viewport_width: u32,
+    scheme: ColorScheme,
+    contrast: ContrastPreference,
+) -> Stylesheet {
     let css = strip_comments(css);
     let chars: Vec<char> = css.chars().collect();
     let mut rules = Vec::new();
@@ -1844,9 +1916,14 @@ pub fn parse_stylesheet_with_scheme(
             let block: String = chars[block_start..i.saturating_sub(1)].iter().collect();
             let prelude_lower = prelude.to_ascii_lowercase();
             if prelude_lower.starts_with("@media")
-                && media_matches(&prelude_lower, viewport_width, scheme)
+                && media_matches(&prelude_lower, viewport_width, scheme, contrast)
             {
-                let inner = parse_stylesheet_with_scheme(&block, viewport_width, scheme);
+                let inner = parse_stylesheet_with_scheme_and_contrast(
+                    &block,
+                    viewport_width,
+                    scheme,
+                    contrast,
+                );
                 rules.extend(inner.rules);
                 keyframes.extend(inner.keyframes);
             } else if let Some(stripped) = prelude_lower.strip_prefix("@keyframes") {
@@ -1904,9 +1981,17 @@ pub fn parse_stylesheet_with_scheme(
     Stylesheet { rules, keyframes }
 }
 
-fn media_matches(prelude: &str, viewport_width: u32, scheme: ColorScheme) -> bool {
-    // Supports `(min-width: Npx)` / `(max-width: Npx)` conjunctions and
-    // `(prefers-color-scheme: light|dark)` against the host scheme (A13).
+fn media_matches(
+    prelude: &str,
+    viewport_width: u32,
+    scheme: ColorScheme,
+    contrast: ContrastPreference,
+) -> bool {
+    // Supports `(min-width: Npx)` / `(max-width: Npx)` conjunctions,
+    // `(prefers-color-scheme: light|dark)` against the host scheme
+    // (A13) and `(prefers-contrast: more|no-preference)` against the
+    // host contrast preference (G3 high-contrast follow-up). Unknown
+    // features/values never match (returns false).
     let mut ok = true;
     let mut rest = prelude;
     loop {
@@ -1920,6 +2005,17 @@ fn media_matches(prelude: &str, viewport_width: u32, scheme: ColorScheme) -> boo
             let value = value.trim();
             if feature == "prefers-color-scheme" {
                 ok = ok && scheme.as_str() == value;
+            } else if feature == "prefers-contrast" {
+                // `more` matches only the host More preference;
+                // `no-preference` matches only NoPreference;
+                // `custom` (UA-adjusted) matches neither host
+                // setting, and `forced:`/`less:` (Media Queries 5)
+                // match nothing in this leg. Unknown values match
+                // neither (no panic).
+                ok = ok
+                    && ((value == "more" && contrast == ContrastPreference::More)
+                        || (value == "no-preference"
+                            && contrast == ContrastPreference::NoPreference));
             } else {
                 let px: f32 = value
                     .trim_end_matches("px")
@@ -3242,6 +3338,138 @@ mod tests {
         assert_eq!(ColorScheme::from_host_value("sepia"), ColorScheme::Light);
         assert_eq!(ColorScheme::from_host_value(""), ColorScheme::Light);
         assert_eq!(ColorScheme::Dark.as_str(), "dark");
+    }
+
+    #[test]
+    fn prefers_contrast_matches_active_preference_only() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let sheet = "@media (prefers-contrast: more) { div { color: red; } } \
+                     @media (prefers-contrast: no-preference) { div { color: blue; } }";
+        // more matches only the More host preference.
+        let more = parse_stylesheet_with_scheme_and_contrast(
+            sheet,
+            1280,
+            ColorScheme::Light,
+            ContrastPreference::More,
+        );
+        assert_eq!(
+            compute_styles(&doc, &more, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            parse_color("red").expect("red")
+        );
+        // no-preference matches only the NoPreference host preference;
+        // the legacy light entry point is NoPreference (back-compat).
+        let legacy = parse_stylesheet(sheet, 1280);
+        assert_eq!(
+            compute_styles(&doc, &legacy, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            parse_color("blue").expect("blue")
+        );
+        let none = parse_stylesheet_with_scheme_and_contrast(
+            sheet,
+            1280,
+            ColorScheme::Light,
+            ContrastPreference::NoPreference,
+        );
+        assert_eq!(
+            compute_styles(&doc, &none, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            parse_color("blue").expect("blue")
+        );
+        // Custom matches neither `more` nor `no-preference` rules.
+        let custom = parse_stylesheet_with_scheme_and_contrast(
+            sheet,
+            1280,
+            ColorScheme::Light,
+            ContrastPreference::Custom,
+        );
+        assert_eq!(
+            compute_styles(&doc, &custom, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            Color::rgb(0, 0, 0)
+        );
+        // Contrast and scheme/width conditions conjoin.
+        let conj = "@media (prefers-contrast: more) and (prefers-color-scheme: dark) \
+                    and (min-width: 100px) { div { color: red; } }";
+        assert_eq!(
+            compute_styles(
+                &doc,
+                &parse_stylesheet_with_scheme_and_contrast(
+                    conj,
+                    1280,
+                    ColorScheme::Dark,
+                    ContrastPreference::More
+                ),
+                1280
+            )
+            .get(&div)
+            .expect("div")
+            .color,
+            parse_color("red").expect("red")
+        );
+        assert_eq!(
+            compute_styles(
+                &doc,
+                &parse_stylesheet_with_scheme_and_contrast(
+                    conj,
+                    50,
+                    ColorScheme::Dark,
+                    ContrastPreference::More
+                ),
+                50
+            )
+            .get(&div)
+            .expect("div")
+            .color,
+            Color::rgb(0, 0, 0)
+        );
+        // Unknown / MQ5 forced/less values match neither (no panic).
+        let unknown = "@media (prefers-contrast: forced) { div { color: red; } }";
+        for contrast in [
+            ContrastPreference::NoPreference,
+            ContrastPreference::More,
+            ContrastPreference::Custom,
+        ] {
+            assert_eq!(
+                compute_styles(
+                    &doc,
+                    &parse_stylesheet_with_scheme_and_contrast(
+                        unknown,
+                        1280,
+                        ColorScheme::Light,
+                        contrast
+                    ),
+                    1280
+                )
+                .get(&div)
+                .expect("div")
+                .color,
+                Color::rgb(0, 0, 0)
+            );
+        }
+        assert_eq!(
+            ContrastPreference::from_host_value(" MORE "),
+            ContrastPreference::More
+        );
+        assert_eq!(
+            ContrastPreference::from_host_value("no-preference"),
+            ContrastPreference::NoPreference
+        );
+        assert_eq!(
+            ContrastPreference::from_host_value("sepia"),
+            ContrastPreference::NoPreference
+        );
+        assert_eq!(ContrastPreference::More.as_str(), "more");
+        assert!(ContrastPreference::More.is_more());
+        assert!(!ContrastPreference::NoPreference.is_more());
     }
 
     #[test]
