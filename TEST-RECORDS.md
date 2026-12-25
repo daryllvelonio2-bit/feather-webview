@@ -44,11 +44,11 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-25 (P5 prep on feat/p5-release from origin/main e2930b7: A10/A11/M3 → IN_PROGRESS, E-015, ADR-010/011/012 PROPOSED — no PASS/WAIVED flips until CI+review; P1 JS #15 + P2 net #17 on main; M2/D1/D2/D3 IN_PROGRESS via E-014; M1/X3 IN_PROGRESS pending emulator proof)
+Last updated: 2026-12-25 (merged PR #20 records audit onto P5 prep: dashboard NOT_STARTED corrected 38→40 to match the 74 rows, no PASS flipped — PRs #14/#15 merged code has no §E PASS entry on main, so X3 and B1–B4/B6 stay as recorded below with reasons; then P5 prep on feat/p5-release: A10/A11/M3 → IN_PROGRESS, E-015, ADR-010/011/012 PROPOSED — no PASS/WAIVED flips until CI+review; P1 JS #15 + P2 net #17 on main; M2/D1/D2/D3 IN_PROGRESS via E-014; M1/X3 IN_PROGRESS pending emulator proof)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 35 |
+| NOT_STARTED | 37 |
 | IN_PROGRESS | 9 |
 | FAIL | 0 |
 | BLOCKED | 0 |
@@ -321,7 +321,7 @@ INT-RECORDS C1/C2 flipped IN_PROGRESS→PASS (count NOT_STARTED 44→42, PASS 17
 
 - Branch: `feat/p5-release` from `origin/main` e2930b7 (PRs #18/#19 not depended on) · Runner: CI pending at commit time (run URL to be appended on green; **NOT verified**)
 - Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android); local `cargo fmt` only (AGENTS §2.2 — no local builds/tests).
-- Result: prep-only. ADR-010 PROPOSED (waive A10 canvas/WebGL + A11 media for v1.0), ADR-011 PROPOSED (waive M3 iOS for v1.0), ADR-012 PROPOSED (API 1.0.0 freeze table + SemVer rules); API-SPEC §6 rewritten to the shipped surface (§7 `Send` corrected to `!Send`); RELEASE §7 1.0 checklist added (no bump/tag/publish/signing); `api_freeze.rs` locks the frozen surface + stub semantics + `<canvas>`/`<video>`/`<audio>` no-panic degradation. Rows A10/A11/M3 set `NOT_STARTED → IN_PROGRESS` only — **no PASS, no WAIVED** (waive flips require ADR acceptance + merge; dashboard NOT_STARTED 38→35, IN_PROGRESS 6→9, total 74).
+- Result: prep-only. ADR-010 PROPOSED (waive A10 canvas/WebGL + A11 media for v1.0), ADR-011 PROPOSED (waive M3 iOS for v1.0), ADR-012 PROPOSED (API 1.0.0 freeze table + SemVer rules); API-SPEC §6 rewritten to the shipped surface (§7 `Send` corrected to `!Send`); RELEASE §7 1.0 checklist added (no bump/tag/publish/signing); `api_freeze.rs` locks the frozen surface + stub semantics + `<canvas>`/`<video>`/`<audio>` no-panic degradation. Rows A10/A11/M3 set `NOT_STARTED → IN_PROGRESS` only — **no PASS, no WAIVED** (waive flips require ADR acceptance + merge; dashboard NOT_STARTED 40→37, IN_PROGRESS 6→9, total 74).
 - NOT verified: CI run for this branch, `api_freeze.rs` execution, canvas/media rendering (none exists — waive path), any iOS build/run (none exists), emulator/device proof for M1/M2, §F P0–P5 gates (all still `NOT_STARTED`), E2/E3 ledger reconciliation (rows still `NOT_STARTED` on main despite P1 code).
 - Follow-up: review + merge ADR-010/011/012 as Accepted (then flip A10/A11/M3 → WAIVED in that merge/update commit), poll CI to green, then W-1784 P5 gate pack; Cargo 1.0 bump + tags only at W-1790.
 
@@ -329,6 +329,24 @@ INT-RECORDS C1/C2 flipped IN_PROGRESS→PASS (count NOT_STARTED 44→42, PASS 17
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
 leg (e.g. "F1 SOP leg", "E1 load_url") only that leg must be PASS at that
 phase — the row flips fully PASS when its latest leg passes.
+
+**Records audit 2026-12-25 (docs/records-tick) — dashboard correction only,
+no PASS flipped, no E-016 invented:** recount of the 74 rows on origin/main
+gives NOT_STARTED 40 · IN_PROGRESS 6 · PASS 19 · WAIVED 1 · DEFERRED 8;
+the dashboard previously said NOT_STARTED 38 (total still 74 by arithmetic
+error), so NOT_STARTED is corrected to 40. No §E entry on main justifies
+flipping B1–B4/B6 (PR #15 merged Boa code + green CI run 51674539752, but
+its squash commit ac68caf touched no TEST-RECORDS.md and no E-entry was
+added — rows stay NOT_STARTED here until a follow-up records E-evidence
+with commit + observed results per criteria), X3 (PR #14 merged the
+honest idle-RSS harness + green run 51643740147, but no new RSS number is
+recorded in §E or benches/results/ — X3 stays IN_PROGRESS per E-010/E-011),
+M1/M2/D1–D3 (E-012/E-014 APK-assemble legs only; emulator proof still
+pending), or the P4 rows on open PR #19 (E-015 exists only on
+feat/p4-hardening, CI red at audit time — not on main). PR #18 (open,
+nav fix) and PR #12 (open, emulator smoke) likewise add no main evidence.
+Phase gates P0–P5 therefore stay NOT_STARTED (see §F below); WORKFLOW-TODO
+packs W-1749..W-1784 stay unticked for the same reasons.
 
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
