@@ -40,7 +40,6 @@ jobs:
   clippy:
     name: clippy
     runs-on: ubuntu-latest
-    needs: [fmt]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -64,7 +63,6 @@ jobs:
   engine-standalone:
     name: engine-standalone
     runs-on: ubuntu-latest
-    needs: [clippy]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -157,7 +155,6 @@ jobs:
   boundary:
     name: boundary
     runs-on: ubuntu-latest
-    needs: [clippy]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -198,7 +195,6 @@ jobs:
   tests:
     name: tests
     runs-on: ubuntu-latest
-    needs: [engine-standalone, boundary]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -223,21 +219,18 @@ jobs:
   heavy-fidelity:
     name: heavy-fidelity
     runs-on: ubuntu-latest
-    needs: [tests]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.88.0"
-      - name: Cache (heavy/fidelity, isolated)
-        uses: actions/cache@v4
+      - name: Cache (shared host release, size + heavy-fidelity)
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: fidelity-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: fidelity-${{ runner.os }}-
+          prefix-key: ci-release
+          shared-key: release-host
+          cache-targets: true
+          cache-all-crates: true
       - name: Heavy-page + fidelity/foundation smoke (CI-CD §1.5b)
         run: |
           set -e
@@ -263,21 +256,18 @@ jobs:
   size:
     name: size
     runs-on: ubuntu-latest
-    needs: [tests]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.88.0"
-      - name: Cache (size, isolated)
-        uses: actions/cache@v4
+      - name: Cache (shared host release, size + heavy-fidelity)
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: size-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: size-${{ runner.os }}-
+          prefix-key: ci-release
+          shared-key: release-host
+          cache-targets: true
+          cache-all-crates: true
       - name: Build release (engine static + full + shell)
         run: |
           cargo build --release -p feather-webview --no-default-features
@@ -322,7 +312,6 @@ jobs:
   audit:
     name: audit
     runs-on: ubuntu-latest
-    needs: [fmt]
     steps:
       - uses: actions/checkout@v4
       # Latest stable for the audit TOOL only: rustsec/audit-check compiles
@@ -348,7 +337,6 @@ jobs:
   docs:
     name: docs
     runs-on: ubuntu-latest
-    needs: [fmt]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -371,13 +359,19 @@ jobs:
   android:
     name: android
     runs-on: ubuntu-latest
-    needs: [tests]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.88.0"
           targets: aarch64-linux-android, x86_64-linux-android
+      - name: Cache (android, shared)
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ci-android
+          shared-key: android
+          cache-targets: true
+          cache-all-crates: true
       - name: Setup JDK 17 (Kotlin 2.1.20 cannot parse newer runtimes)
         uses: actions/setup-java@v4
         with:
@@ -409,32 +403,13 @@ jobs:
           cargo build -p feather-webview --target aarch64-linux-android --lib --no-default-features
           cargo build -p feather-webview --target aarch64-linux-android --lib
           echo "android target build clean"
-      - name: Install cargo-ndk
+      - name: Install cargo-ndk (prebuilt)
         run: |
           set -e
-          # NDK was installed by the seam-presence step above
-          # (aws-lc-sys needs clang before the first target build).
-          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          ls "$sdk_root/ndk/27.2.12479018" >/dev/null
-          echo "NDK already installed at $sdk_root/ndk/27.2.12479018"
-          cargo install cargo-ndk --locked
-      - name: Android host seam presence (M1/P0 — foundation)
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
-        run: |
-          set -e
-          echo "Mobile-first (ADR-006): Android is the first platform (M1 engine host, P0)."
-          echo "Foundation stage: the Android target must compile for CI;"
-          echo "emulator screenshot/touch/IME fixtures land with M1 (W-1834+)."
-          # Link with the NDK clang (host ld cannot link AArch64 objects).
-          # Each step is a fresh shell: re-export PATH + bare-name symlink
-          # (aws-lc-sys looks up `aarch64-linux-android-clang`).
-          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-          ln -sf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-clang" || true
-          export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-          cargo build -p feather-webview --target aarch64-linux-android --lib
-          echo "android target build clean"
+          curl -fsSL -o /tmp/cargo-ndk.tgz https://github.com/bbqsrc/cargo-ndk/releases/download/v4.1.2/cargo-ndk-x86_64-unknown-linux-gnu-v4.1.2.tgz
+          tar -xzf /tmp/cargo-ndk.tgz -C /tmp
+          install -m 755 /tmp/cargo-ndk-x86_64-unknown-linux-gnu-v4.1.2/cargo-ndk* ~/.cargo/bin/
+          cargo ndk --version
       - name: Build native engine library (arm64-v8a + x86_64 cdylib, M1 emulator leg)
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
@@ -451,10 +426,13 @@ jobs:
           ln -sf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-clang" || true
           export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-          cargo ndk -t arm64-v8a -t x86_64 -o mobile/android/app/src/main/jniLibs build -p feather-android --release
+          cargo ndk -t arm64-v8a -o mobile/android/app/src/main/jniLibs build -p feather-android --release
+          cargo ndk -t x86_64 -o mobile/android/app/src/main/jniLibs build -p feather-android
           ls -lh mobile/android/app/src/main/jniLibs/
           file mobile/android/app/src/main/jniLibs/arm64-v8a/libfeather_android.so
           file mobile/android/app/src/main/jniLibs/x86_64/libfeather_android.so
+      - name: Setup Gradle (cached distribution)
+        uses: gradle/actions/setup-gradle@v4
       - name: Gradle wrapper (8.11.1)
         working-directory: mobile/android
         run: |
