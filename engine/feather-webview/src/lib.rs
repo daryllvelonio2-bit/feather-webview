@@ -5078,8 +5078,9 @@ mod tests {
         webview
             .load_html(
                 "<TITLE>Story  Title</TITLE><NAV>Menu junk here</NAV><H1>Big   Head</H1><P>This is a reasonably long paragraph for reader extraction testing.</P><BLOCKQUOTE>A quoted passage that is long enough to keep.</BLOCKQUOTE><BUTTON>Go</BUTTON><a HREF=\"#x\">link</a><input TYPE=\"hidden\"><input>",
+                None,
             )
-                .expect("load");
+            .expect("load");
         // Reader: skip tags + heading/quote detection are
         // case-insensitive in place; whitespace collapses identically.
         let reader = webview.reader_text();
