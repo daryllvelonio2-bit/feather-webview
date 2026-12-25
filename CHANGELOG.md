@@ -40,6 +40,13 @@ RELEASE.md.
   (window/touch/IME/lifecycle), Gradle assembly. CI builds the arm64
   cdylib via cargo-ndk and assembles a debug APK (`org.feather.host`,
   native lib inside) — emulator proof remains.
+- **X3 RSS budget gate (feat/x3-rss-budget-leg, IN_PROGRESS):**
+  `scripts/check-rss.sh` enforces PERFORMANCE §1 (≤3 MB engine over empty)
+  + §1.1 (≤20 MB settled) against the `idle-measure` `IDLE_MEASURE` line;
+  per-PR `heavy-fidelity` hard-gates settled (warn-only engine delta on
+  shared runners), nightly `idle-cpu-60s` hard-gates both. Fail-closed on
+  missing harness output. X3 stays IN_PROGRESS — formal claim still needs
+  a quiet-machine §3 protocol run.
 - **X3 idle measurement (feat/p0-x3-idle):** `idle-measure` harness +
   CI step per PERFORMANCE §3/§4. First numbers (run 51615054273):
   settled RSS 12.0 MB (budget NOT met — see benches/results/), idle
