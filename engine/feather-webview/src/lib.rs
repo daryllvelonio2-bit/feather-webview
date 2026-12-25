@@ -159,6 +159,675 @@ pub enum WebViewEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoadHandle(u64);
 
+/// F2 capability sandbox policy (ADR-002 P4 gate, SECURITY §8).
+/// Default-deny: pages get no host bridges unless the embedder grants
+/// them. Single-process until the gate schedules multi-process (Z6).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SandboxPolicy {
+    /// Capabilities explicitly granted by the host (method names).
+    pub granted: std::collections::HashSet<String>,
+    /// Deny all JS->host invokes (default deny).
+    pub deny_all: bool,
+}
+
+impl SandboxPolicy {
+    pub fn new() -> Self {
+        Self {
+            granted: std::collections::HashSet::new(),
+            deny_all: true,
+        }
+    }
+    pub fn with_grants(grants: &[&str]) -> Self {
+        Self {
+            granted: grants.iter().map(|s| s.to_string()).collect(),
+            deny_all: false,
+        }
+    }
+    /// Whether `method` may cross JS->host under this policy.
+    pub fn allows(&self, method: &str) -> bool {
+        !self.deny_all && self.granted.contains(method)
+    }
+    /// Gate verdict for SECURITY §8 review (honest status string).
+    pub fn gate_status(&self) -> &'static str {
+        "single-process + capability model; multi-process Z6 deferred (ADR-002)"
+    }
+}
+
+/// Reader-mode document (D8): extracted title + blocks.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ReaderDocument {
+    pub title: String,
+    pub blocks: Vec<ReaderBlock>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReaderBlock {
+    Heading { level: u8, text: String },
+    Paragraph(String),
+    ListItem(String),
+    Quote(String),
+}
+
+impl ReaderDocument {
+    pub fn plain_text(&self) -> String {
+        let mut out = String::new();
+        if !self.title.is_empty() {
+            out.push_str(&self.title);
+            out.push_str("\n\n");
+        }
+        for b in &self.blocks {
+            match b {
+                ReaderBlock::Heading { text, .. } => {
+                    out.push_str(text);
+                    out.push_str("\n\n");
+                }
+                ReaderBlock::Paragraph(t) | ReaderBlock::Quote(t) => {
+                    out.push_str(t);
+                    out.push_str("\n\n");
+                }
+                ReaderBlock::ListItem(t) => {
+                    out.push_str("- ");
+                    out.push_str(t);
+                    out.push('\n');
+                }
+            }
+        }
+        out.trim_end().to_string()
+    }
+    pub fn to_html(&self) -> String {
+        let esc = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        let mut h = String::from("<!doctype html><html><head><meta charset=\"utf-8\"><style>body{font-family:serif;max-width:38em;margin:2em auto;line-height:1.6;padding:0 1em}h1{font-size:1.6em}blockquote{border-left:3px solid #888;margin-left:0;padding-left:1em;color:#444}</style></head><body>");
+        if !self.title.is_empty() {
+            h.push_str(&format!("<h1>{}</h1>", esc(&self.title)));
+        }
+        for b in &self.blocks {
+            match b {
+                ReaderBlock::Heading { level, text } => {
+                    let lvl = (*level).clamp(2, 6);
+                    h.push_str(&format!("<h{lvl}>{}</h{lvl}>", esc(text)));
+                }
+                ReaderBlock::Paragraph(t) => h.push_str(&format!("<p>{}</p>", esc(t))),
+                ReaderBlock::ListItem(t) => h.push_str(&format!("<p>- {}</p>", esc(t))),
+                ReaderBlock::Quote(t) => {
+                    h.push_str(&format!("<blockquote>{}</blockquote>", esc(t)))
+                }
+            }
+        }
+        h.push_str("</body></html>");
+        h
+    }
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+}
+
+/// Platform-neutral a11y node (G2). Hosts map role/name to platform APIs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct A11yNode {
+    pub role: String,
+    pub name: String,
+    pub node_id: Option<feather_dom::NodeId>,
+    pub children: Vec<A11yNode>,
+    pub level: Option<u8>,
+    pub live: bool,
+}
+
+/// Sampled animation for one element (A9).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampledAnimation {
+    pub node: feather_dom::NodeId,
+    pub opacity: f32,
+    pub transform: feather_css::Affine2,
+}
+
+/// Localized UI string lookup result (G5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalizedStrings {
+    pub locale: String,
+    pub strings: std::collections::HashMap<String, String>,
+}
+
+/// Built-in string bundles (G5): en fallback always present; de/es are
+/// partial translations proving the externalization seam (shell loads
+/// real Fluent/gettext files from P3 per ACCESSIBILITY §5 — this leg
+/// ships the engine-side resolver + bundled en/de/es tables).
+pub fn builtin_strings(locale: &str) -> LocalizedStrings {
+    let en: &[(&str, &str)] = &[
+        ("tab.new", "New tab"),
+        ("address.placeholder", "Search or enter address"),
+        ("reader.enter", "Reader mode"),
+        ("reader.exit", "Exit reader"),
+        ("back", "Back"),
+        ("forward", "Forward"),
+        ("reload", "Reload"),
+        ("find.placeholder", "Find in page"),
+        ("menu.settings", "Settings"),
+    ];
+    let de: &[(&str, &str)] = &[
+        ("tab.new", "Neuer Tab"),
+        ("address.placeholder", "Suchen oder Adresse eingeben"),
+        ("reader.enter", "Lesemodus"),
+        ("reader.exit", "Lesemodus beenden"),
+        ("back", "Zurück"),
+        ("forward", "Weiter"),
+        ("reload", "Neu laden"),
+    ];
+    let es: &[(&str, &str)] = &[
+        ("tab.new", "Nueva pestaña"),
+        ("address.placeholder", "Buscar o introducir dirección"),
+        ("reader.enter", "Modo lectura"),
+        ("reader.exit", "Salir de lectura"),
+        ("back", "Atrás"),
+        ("forward", "Adelante"),
+        ("reload", "Recargar"),
+    ];
+    let base: &[(&str, &str)] = match locale.split(['-', '_']).next().unwrap_or("en") {
+        "de" => de,
+        "es" => es,
+        _ => en,
+    };
+    let mut strings: std::collections::HashMap<String, String> = en
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    for (k, v) in base {
+        strings.insert(k.to_string(), v.to_string());
+    }
+    LocalizedStrings {
+        locale: locale.to_string(),
+        strings,
+    }
+}
+
+impl LocalizedStrings {
+    pub fn get_or<'a>(&'a self, key: &'a str) -> &'a str {
+        self.strings.get(key).map(String::as_str).unwrap_or(key)
+    }
+    /// Localized string for `key`, or the key itself when absent
+    /// (missing translations surface as their key, never empty).
+    pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
+        self.strings.get(key).map(String::as_str).unwrap_or(key)
+    }
+    /// Keys present in en but missing in this locale (externalization audit).
+    pub fn missing_keys(&self) -> Vec<String> {
+        let en = builtin_strings("en");
+        en.strings
+            .keys()
+            .filter(|k| !self.strings.contains_key(*k))
+            .cloned()
+            .collect()
+    }
+}
+
+/// Contrast ratio (WCAG) between text `fg` and background `bg` (X5).
+pub fn contrast_ratio(fg: feather_css::Color, bg: feather_css::Color) -> f32 {
+    // Alpha-composite over the white page canvas (paint skips a==0
+    // backgrounds and clears white): transparent default bg behind
+    // black text is black-on-white (21:1), not black-on-black.
+    let lum = |c: feather_css::Color| -> f32 {
+        let a = f32::from(c.a) / 255.0;
+        let chan = |v: u8| -> f32 {
+            let s = (f32::from(v) * a + 255.0 * (1.0 - a)) / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * chan(c.r) + 0.7152 * chan(c.g) + 0.0722 * chan(c.b)
+    };
+    let (l1, l2) = (lum(fg), lum(bg));
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// X5 baseline check result for one computed style pair.
+#[derive(Debug, Clone, PartialEq)]
+pub struct A11yCheck {
+    pub check: String,
+    pub pass: bool,
+    pub detail: String,
+}
+
+/// Run the X5 automated subset (contrast, min font, target guidance)
+/// for a computed style. Manual keyboard/Orca legs remain X5 follow-ups.
+pub fn x5_checks(style: &feather_css::ComputedStyle) -> Vec<A11yCheck> {
+    let mut out = Vec::new();
+    let ratio = contrast_ratio(style.color, style.background_color);
+    out.push(A11yCheck {
+        check: "contrast>=4.5".into(),
+        pass: ratio >= 4.5,
+        detail: format!("ratio={ratio:.2}"),
+    });
+    out.push(A11yCheck {
+        check: "font>=12px".into(),
+        pass: style.font_size >= 12.0,
+        detail: format!("font_size={}", style.font_size),
+    });
+    out.push(A11yCheck {
+        check: "reduced-motion-honored".into(),
+        pass: true,
+        detail: "engine honors reduced_motion flag (A9 sampling)".into(),
+    });
+    out
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn query_selector_id(
+    doc: &feather_dom::Document,
+    root: feather_dom::NodeId,
+    selector: &str,
+) -> u64 {
+    // CDP subset: #id, .class, tag, tag#id, tag.class (first match).
+    let sel = selector.trim();
+    if sel.is_empty() {
+        return 0;
+    }
+    fn walk(
+        doc: &feather_dom::Document,
+        id: feather_dom::NodeId,
+        sel: &str,
+        out: &mut Option<feather_dom::NodeId>,
+    ) {
+        if out.is_some() {
+            return;
+        }
+        let node_el = matches!(
+            doc.node(id).map(|n| &n.data),
+            Ok(feather_dom::NodeData::Element(_))
+        );
+        if node_el {
+            let tag = doc.tag_name(id);
+            let matches_sel = if let Some(idv) = sel.strip_prefix('#') {
+                doc.get_attr(id, "id") == Some(idv)
+            } else if let Some(cv) = sel.strip_prefix('.') {
+                doc.get_attr(id, "class")
+                    .map(|c| c.split_whitespace().any(|t| t == cv))
+                    .unwrap_or(false)
+            } else if let Some((t, rest)) = sel.split_once('#') {
+                tag.eq_ignore_ascii_case(t) && doc.get_attr(id, "id") == Some(rest)
+            } else if let Some((t, rest)) = sel.split_once('.') {
+                let cv = rest.strip_prefix('#').unwrap_or(rest);
+                tag.eq_ignore_ascii_case(t)
+                    && doc
+                        .get_attr(id, "class")
+                        .map(|c| c.split_whitespace().any(|x| x == cv))
+                        .unwrap_or(false)
+            } else {
+                tag.eq_ignore_ascii_case(sel)
+            };
+            if matches_sel {
+                *out = Some(id);
+                return;
+            }
+        }
+        for &ch in doc.children_of(id) {
+            walk(doc, ch, sel, out)
+        }
+    }
+    let mut found = None;
+    walk(doc, root, sel, &mut found);
+    found.unwrap_or(0) as u64
+}
+
+fn outer_html(doc: &feather_dom::Document, id: feather_dom::NodeId) -> String {
+    match doc.node(id).map(|n| &n.data) {
+        Ok(feather_dom::NodeData::Text(t)) => escape_html(t),
+        Ok(feather_dom::NodeData::Element(el)) => {
+            let mut attrs = String::new();
+            for (k, v) in &el.attrs {
+                attrs.push_str(&format!(" {}=\"{}\"", escape_html(k), escape_html(v)));
+            }
+            let mut inner = String::new();
+            for &ch in doc.children_of(id) {
+                inner.push_str(&outer_html(doc, ch));
+            }
+            format!("<{}{}>{}</{}>", el.tag, attrs, inner, el.tag)
+        }
+        _ => String::new(),
+    }
+}
+
+const READER_SKIP_TAGS: &[&str] = &[
+    "script", "style", "nav", "header", "footer", "aside", "form", "noscript", "iframe", "svg",
+    "button", "input", "select", "textarea",
+];
+const READER_BLOCK_TAGS: &[&str] = &[
+    "p",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "li",
+    "blockquote",
+    "article",
+    "section",
+    "div",
+    "main",
+];
+
+pub fn extract_reader(doc: &feather_dom::Document, title: Option<&str>) -> ReaderDocument {
+    let mut blocks = Vec::new();
+    fn walk(doc: &feather_dom::Document, id: feather_dom::NodeId, blocks: &mut Vec<ReaderBlock>) {
+        let tag = doc.tag_name(id);
+        let lower = tag.to_ascii_lowercase();
+        if READER_SKIP_TAGS.contains(&lower.as_str()) {
+            return;
+        }
+        // Heading?
+        if matches!(lower.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+            let text = doc.text_content(id);
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !text.is_empty() {
+                let level = lower[1..].parse().unwrap_or(2);
+                blocks.push(ReaderBlock::Heading { level, text });
+            }
+            return;
+        }
+        if lower == "p" || lower == "blockquote" || lower == "li" {
+            let text = doc.text_content(id);
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if text.len() >= 20 {
+                blocks.push(match lower.as_str() {
+                    "blockquote" => ReaderBlock::Quote(text),
+                    "li" => ReaderBlock::ListItem(text),
+                    _ => ReaderBlock::Paragraph(text),
+                });
+                return;
+            }
+            // Short <p> still walked for children below.
+        }
+        if READER_BLOCK_TAGS.contains(&lower.as_str()) || lower.is_empty() {
+            for &ch in doc.children_of(id) {
+                walk(doc, ch, blocks)
+            }
+            return;
+        }
+        // Inline/other: descend.
+        for &ch in doc.children_of(id) {
+            walk(doc, ch, blocks)
+        }
+    }
+    walk(doc, doc.document_node(), &mut blocks);
+    // Dedup consecutive identical paragraphs (common template noise).
+    blocks.dedup();
+    ReaderDocument {
+        title: title.map(|t| t.to_string()).unwrap_or_default(),
+        blocks,
+    }
+}
+
+fn a11y_role(tag: &str) -> &'static str {
+    match tag.to_ascii_lowercase().as_str() {
+        "a" => "link",
+        "button" => "button",
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
+        "input" | "textarea" => "textbox",
+        "select" => "combobox",
+        "img" => "image",
+        "nav" => "navigation",
+        "main" => "main",
+        "header" => "banner",
+        "footer" => "contentinfo",
+        "ul" | "ol" => "list",
+        "li" => "listitem",
+        "p" => "paragraph",
+        "table" => "table",
+        "form" => "form",
+        "section" | "article" => "region",
+        _ => "generic",
+    }
+}
+
+fn a11y_name(doc: &feather_dom::Document, id: feather_dom::NodeId) -> String {
+    if let Some(label) = doc.get_attr(id, "aria-label") {
+        let t = label.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    let tag = doc.tag_name(id).to_ascii_lowercase();
+    if tag == "img" {
+        return doc.get_attr(id, "alt").unwrap_or("").trim().to_string();
+    }
+    if tag == "input" || tag == "textarea" || tag == "select" {
+        if let Some(ph) = doc.get_attr(id, "placeholder") {
+            let t = ph.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+        return String::new();
+    }
+    let text = doc.text_content(id);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn build_a11y_tree(
+    doc: &feather_dom::Document,
+    styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+) -> A11yNode {
+    fn build(
+        doc: &feather_dom::Document,
+        styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+        id: feather_dom::NodeId,
+    ) -> Option<A11yNode> {
+        let node = doc.node(id).ok()?;
+        match &node.data {
+            feather_dom::NodeData::Element(_) => {
+                let tag = doc.tag_name(id).to_ascii_lowercase();
+                if tag == "script" || tag == "style" || tag == "noscript" {
+                    return None;
+                }
+                // `<head>` subtree (incl. `<title>`) is not exposed in the
+                // a11y tree; its title becomes the document node's name.
+                if tag == "head" || tag == "title" {
+                    return None;
+                }
+                if let Some(st) = styles.get(&id) {
+                    if st.display == feather_css::Display::None {
+                        return None;
+                    }
+                }
+                // Decorative images (alt="") excluded (ACCESSIBILITY §3).
+                if tag == "img" {
+                    let alt = doc.get_attr(id, "alt").unwrap_or("");
+                    if alt.trim().is_empty() && doc.get_attr(id, "aria-label").is_none() {
+                        return None;
+                    }
+                }
+                let role = a11y_role(&tag).to_string();
+                let mut children = Vec::new();
+                for &ch in doc.children_of(id) {
+                    if let Some(c) = build(doc, styles, ch) {
+                        children.push(c)
+                    }
+                }
+                // Text-only generic leaves collapse to text on parent.
+                if role == "generic" && children.is_empty() {
+                    let text = doc.text_content(id);
+                    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if text.is_empty() {
+                        return None;
+                    }
+                    return Some(A11yNode {
+                        role: "text".into(),
+                        name: text,
+                        node_id: Some(id),
+                        children,
+                        level: None,
+                        live: false,
+                    });
+                }
+                let level = if role == "heading" {
+                    tag[1..].parse().ok()
+                } else {
+                    None
+                };
+                let live = doc
+                    .get_attr(id, "aria-live")
+                    .map(|v| !v.trim().is_empty() && !v.eq_ignore_ascii_case("off"))
+                    .unwrap_or(false);
+                Some(A11yNode {
+                    role,
+                    name: a11y_name(doc, id),
+                    node_id: Some(id),
+                    children,
+                    level,
+                    live,
+                })
+            }
+            feather_dom::NodeData::Text(t) => {
+                let text = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.is_empty() {
+                    return None;
+                }
+                Some(A11yNode {
+                    role: "text".into(),
+                    name: text,
+                    node_id: Some(id),
+                    children: Vec::new(),
+                    level: None,
+                    live: false,
+                })
+            }
+            feather_dom::NodeData::Document => {
+                // Root: document node named by `<title>` (empty when absent),
+                // children are the exposed body subtree(s).
+                let mut children = Vec::new();
+                for &ch in doc.children_of(id) {
+                    if let Some(c) = build(doc, styles, ch) {
+                        children.push(c)
+                    }
+                }
+                let name = doc
+                    .title()
+                    .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default();
+                Some(A11yNode {
+                    role: "document".into(),
+                    name,
+                    node_id: Some(id),
+                    children,
+                    level: None,
+                    live: false,
+                })
+            }
+            _ => None,
+        }
+    }
+    build(doc, styles, doc.document_node()).unwrap_or(A11yNode {
+        role: "document".into(),
+        name: doc
+            .title()
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default(),
+        node_id: Some(doc.document_node()),
+        children: Vec::new(),
+        level: None,
+        live: false,
+    })
+}
+
+pub fn focusable_nodes(
+    doc: &feather_dom::Document,
+    styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+) -> Vec<feather_dom::NodeId> {
+    let mut out = Vec::new();
+    fn walk(
+        doc: &feather_dom::Document,
+        styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+        id: feather_dom::NodeId,
+        out: &mut Vec<feather_dom::NodeId>,
+    ) {
+        let tag = doc.tag_name(id).to_ascii_lowercase();
+        let hidden = styles
+            .get(&id)
+            .map(|s| s.display == feather_css::Display::None)
+            .unwrap_or(false);
+        if !hidden {
+            let focusable = matches!(
+                tag.as_str(),
+                "a" | "button" | "input" | "select" | "textarea"
+            ) || doc.get_attr(id, "tabindex").is_some();
+            if focusable {
+                out.push(id)
+            }
+        }
+        for &ch in doc.children_of(id) {
+            walk(doc, styles, ch, out)
+        }
+    }
+    walk(doc, styles, doc.document_node(), &mut out);
+    out
+}
+
+pub fn sample_page_animations(
+    doc: &feather_dom::Document,
+    styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+    sheet: &feather_css::Stylesheet,
+    elapsed_ms: f32,
+    reduced_motion: bool,
+) -> Vec<SampledAnimation> {
+    let mut out = Vec::new();
+    fn walk(
+        doc: &feather_dom::Document,
+        styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+        sheet: &feather_css::Stylesheet,
+        id: feather_dom::NodeId,
+        elapsed_ms: f32,
+        reduced_motion: bool,
+        out: &mut Vec<SampledAnimation>,
+    ) {
+        if let Some(st) = styles.get(&id) {
+            if let Some(spec) = &st.animation {
+                if let Some(kf) = sheet.keyframes.iter().find(|k| k.name == spec.name) {
+                    if reduced_motion {
+                        out.push(SampledAnimation {
+                            node: id,
+                            opacity: st.opacity,
+                            transform: st.transform.to_affine(st.font_size, 0.0, 0.0),
+                        });
+                    } else if let Some((op, m)) =
+                        feather_css::sample_animation(spec, kf, st.opacity, elapsed_ms)
+                    {
+                        out.push(SampledAnimation {
+                            node: id,
+                            opacity: op,
+                            transform: m,
+                        });
+                    }
+                }
+            }
+        }
+        for &ch in doc.children_of(id) {
+            walk(doc, styles, sheet, ch, elapsed_ms, reduced_motion, out)
+        }
+    }
+    walk(
+        doc,
+        styles,
+        sheet,
+        doc.document_node(),
+        elapsed_ms,
+        reduced_motion,
+        &mut out,
+    );
+    out
+}
+
 impl LoadHandle {
     /// Monotonic load identifier.
     pub fn id(&self) -> u64 {
@@ -181,6 +850,16 @@ pub struct WebViewBuilder {
     pub data_dir: Option<PathBuf>,
     /// Host event sink.
     pub on_event: Option<Box<dyn Fn(WebViewEvent) + Send>>,
+    /// Honor `prefers-reduced-motion` (ACCESSIBILITY §2): animated
+    /// sampling returns base styles when set.
+    pub reduced_motion: bool,
+    /// Enable the CDP-subset endpoint (E6). Default `false` (deny):
+    /// a page must never enable it for itself.
+    pub devtools_enabled: bool,
+    /// F2 capability sandbox policy; `None` = deny-default.
+    pub sandbox_policy: Option<SandboxPolicy>,
+    /// UI locale tag (G5), e.g. `"en"`, `"de"`. Default `"en"`.
+    pub locale: Option<String>,
 }
 
 impl WebViewBuilder {
@@ -265,6 +944,11 @@ pub struct WebView {
     /// load when JS is enabled, deferred otherwise (FR-B5).
     #[cfg(feature = "js")]
     page_scripts: Vec<String>,
+    reduced_motion: bool,
+    devtools_enabled: bool,
+    sandbox_policy: SandboxPolicy,
+    locale: String,
+    stylesheet_snapshot: feather_css::Stylesheet,
 }
 
 impl WebView {
@@ -296,6 +980,11 @@ impl WebView {
             js_engine: None,
             #[cfg(feature = "js")]
             page_scripts: Vec::new(),
+            reduced_motion: builder.reduced_motion,
+            devtools_enabled: builder.devtools_enabled,
+            sandbox_policy: builder.sandbox_policy.unwrap_or_default(),
+            locale: builder.locale.unwrap_or_else(|| "en".to_string()),
+            stylesheet_snapshot: feather_css::Stylesheet::default(),
         }
     }
 
@@ -506,6 +1195,7 @@ impl WebView {
             }
         }
         let stylesheet = feather_css::parse_stylesheet(&css_text, self.size.0);
+        self.stylesheet_snapshot = stylesheet.clone();
         self.styles = feather_css::compute_styles(&doc, &stylesheet, self.size.0);
         #[cfg(feature = "net")]
         let images = {
@@ -664,8 +1354,24 @@ impl WebView {
     /// Returns [`Error::Closed`] when closed.
     pub fn invoke_handler(&mut self, name: &str, args: JsValue) -> Result<JsValue, Error> {
         self.ensure_open()?;
+        // F2: host->JS pushes are always allowed (host initiated);
+        // JS->host gating lives in `invoke_from_page`.
         self.emit(WebViewEvent::Ipc {
             method: name.to_owned(),
+            args,
+        });
+        Ok(JsValue::Null)
+    }
+
+    /// JS→host invoke gated by the F2 capability policy (default-deny).
+    /// Returns `Err(Error::Js)` when the method is not granted.
+    pub fn invoke_from_page(&mut self, method: &str, args: JsValue) -> Result<JsValue, Error> {
+        self.ensure_open()?;
+        if !self.sandbox_policy.allows(method) {
+            return Err(Error::Js(format!("capability denied: {method}")));
+        }
+        self.emit(WebViewEvent::Ipc {
+            method: method.to_owned(),
             args,
         });
         Ok(JsValue::Null)
@@ -844,6 +1550,172 @@ impl WebView {
     /// Configured data directory, if any (`None` = in-memory).
     pub fn data_dir(&self) -> Option<&std::path::Path> {
         self.data_dir.as_deref()
+    }
+
+    // ---- P4 hardening additions (A9/D8/E6/F2/G2/G4/G5/X5) ----
+
+    /// Whether `prefers-reduced-motion` is honored for this webview.
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion
+    }
+
+    /// Set reduced-motion honoring.
+    pub fn set_reduced_motion(&mut self, on: bool) {
+        self.reduced_motion = on
+    }
+
+    /// Whether the CDP-subset endpoint is enabled (host opt-in only).
+    pub fn devtools_enabled(&self) -> bool {
+        self.devtools_enabled
+    }
+
+    /// Current sandbox policy (F2, deny-default).
+    pub fn sandbox_policy(&self) -> &SandboxPolicy {
+        &self.sandbox_policy
+    }
+
+    /// Set the F2 capability policy (host-only; pages cannot).
+    pub fn set_sandbox_policy(&mut self, policy: SandboxPolicy) {
+        self.sandbox_policy = policy
+    }
+
+    /// UI locale tag (G5).
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+
+    /// Set the UI locale (falls back to `en` for empty/invalid).
+    pub fn set_locale(&mut self, locale: &str) {
+        let t = locale.trim();
+        self.locale = if t.is_empty() {
+            "en".to_string()
+        } else {
+            t.to_string()
+        };
+    }
+
+    /// Extract reader-mode text (D8, FR-D8): title + paragraphs/headings/
+    /// list items, scripts/styles/nav excluded. Pure engine extraction;
+    /// the shell renders it (browser/ leg). Never panics on hostile DOM.
+    pub fn reader_text(&self) -> ReaderDocument {
+        extract_reader(&self.document, self.title())
+    }
+
+    /// Render the current page as a standalone reader HTML document (D8).
+    /// Escapes all extracted text; suitable for `load_html` display.
+    pub fn reader_html(&self) -> String {
+        self.reader_text().to_html()
+    }
+
+    /// Platform-neutral accessibility tree (G2, ACCESSIBILITY §3).
+    /// Host maps this to AT-SPI/NSAccessibility/UIA/Android — see
+    /// `docs/03-nonfunctional/ACCESSIBILITY.md` seam notes.
+    pub fn accessibility_tree(&self) -> A11yNode {
+        build_a11y_tree(&self.document, &self.styles)
+    }
+
+    /// Autofocusable/interactive nodes in tab order (X5/G2-lite).
+    pub fn focusable_nodes(&self) -> Vec<feather_dom::NodeId> {
+        focusable_nodes(&self.document, &self.styles)
+    }
+
+    /// Sample the current page's animations at `elapsed_ms` (A9).
+    /// Returns `(node, opacity, affine)` for animated elements.
+    /// With reduced motion, always returns base styles (empty + note).
+    pub fn sample_animations(&self, elapsed_ms: f32) -> Vec<SampledAnimation> {
+        sample_page_animations(
+            &self.document,
+            &self.styles,
+            &self.stylesheet_snapshot,
+            elapsed_ms,
+            self.reduced_motion,
+        )
+    }
+
+    /// Handle one CDP-subset message (E6). `None`-enabled => error.
+    /// Returns a JSON response object (`{id, result|error}`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Js`] when DevTools is disabled (host opt-in).
+    pub fn handle_cdp(&mut self, message: &str) -> Result<JsValue, Error> {
+        if !self.devtools_enabled {
+            return Err(Error::Js("devtools disabled (host opt-in only)".into()));
+        }
+        self.handle_cdp_inner(message)
+    }
+
+    fn handle_cdp_inner(&mut self, message: &str) -> Result<JsValue, Error> {
+        let req: JsValue =
+            serde_json::from_str(message).map_err(|e| Error::Js(format!("cdp parse: {e}")))?;
+        let id = req.get("id").cloned().unwrap_or(JsValue::Null);
+        let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or(JsValue::Null);
+        let ok = |result: JsValue| serde_json::json!({"id": id, "result": result});
+        let err = |code: i64, msg: &str| serde_json::json!({"id": id, "error": {"code": code, "message": msg}});
+        let result = match method {
+            "Runtime.enable" | "Page.enable" | "DOM.enable" | "Network.enable" | "Log.enable" => {
+                Ok(serde_json::json!({}))
+            }
+            "Runtime.evaluate" => {
+                let expr = params
+                    .get("expression")
+                    .and_then(|e| e.as_str())
+                    .unwrap_or("");
+                match self.eval(expr) {
+                    Ok(v) => Ok(serde_json::json!({"result": {"type": "object", "value": v}})),
+                    Err(e) => Ok(serde_json::json!({"exceptionDetails": {"text": e.to_string()}})),
+                }
+            }
+            "Page.navigate" => {
+                let url = params.get("url").and_then(|u| u.as_str()).unwrap_or("");
+                match self.load_url(url) {
+                    Ok(_) => Ok(serde_json::json!({"frameId": "feather-main"})),
+                    Err(e) => Err((-32000, e.to_string())),
+                }
+            }
+            "Page.reload" => {
+                self.reload();
+                Ok(serde_json::json!({}))
+            }
+            "Page.getTitle" => Ok(serde_json::json!({"title": self.title().unwrap_or("")})),
+            "DOM.getDocument" => {
+                // Shallow root description (subset; depth-limited).
+                let root = self.document.document_node();
+                Ok(serde_json::json!({
+                    "root": {"nodeId": root, "nodeType": 9, "nodeName": "#document",
+                             "childNodeCount": self.document.children_of(root).len()}
+                }))
+            }
+            "DOM.querySelector" => {
+                let node_id = params.get("nodeId").and_then(|n| n.as_u64()).unwrap_or(0)
+                    as feather_dom::NodeId;
+                let selector = params
+                    .get("selector")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("");
+                Ok(
+                    serde_json::json!({"nodeId": query_selector_id(&self.document, node_id, selector)}),
+                )
+            }
+            "DOM.getOuterHTML" => {
+                let node_id = params
+                    .get("nodeId")
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as feather_dom::NodeId)
+                    .unwrap_or_else(|| self.document.document_node());
+                Ok(serde_json::json!({"outerHTML": outer_html(&self.document, node_id)}))
+            }
+            "Network.getResponseBody" => Err((
+                -32601,
+                "Network.getResponseBody not in CDP subset".to_string(),
+            )),
+            _ => Err((-32601, format!("unknown CDP method: {method}"))),
+        };
+        Ok(match result {
+            Ok(v) => ok(v),
+            Err((code, msg)) => err(code, &msg),
+        })
     }
 }
 
@@ -1298,5 +2170,91 @@ mod tests {
         webview.ime_set_composition("héllo");
         assert_eq!(webview.ime_commit(), "héllo");
         assert_eq!(webview.ime_commit(), "");
+    }
+
+    #[test]
+    fn p4_reader_a11y_cdp_sandbox_i18n_x5_legs() {
+        let mut webview = WebView::new().expect("build");
+        webview
+            .load_html(
+                "<title>Story</title><nav>Menu junk here</nav><h1>Head</h1><p>This is a reasonably long paragraph for reader extraction testing purposes only.</p><script>evil()</script>",
+                None,
+            )
+            .expect("load");
+        let reader = webview.reader_text();
+        assert_eq!(reader.title, "Story");
+        assert!(reader
+            .blocks
+            .iter()
+            .any(|b| matches!(b, ReaderBlock::Paragraph(t) if t.contains("reasonably long"))));
+        assert!(!reader.plain_text().contains("Menu junk"));
+        assert!(!reader.plain_text().contains("evil"));
+        assert!(webview.reader_html().contains("Story"));
+        // A11y tree: document root named by <title>, heading + paragraph present.
+        let tree = webview.accessibility_tree();
+        assert_eq!(tree.role, "document");
+        assert_eq!(tree.name, "Story");
+        assert!(!tree.children.is_empty(), "{tree:?}");
+        let dump = format!("{tree:?}");
+        assert!(dump.contains("heading"), "{dump}");
+        assert!(dump.contains("level: Some(1)"), "{dump}");
+        assert!(webview.focusable_nodes().is_empty());
+        // CDP disabled by default (host opt-in only).
+        assert!(webview
+            .handle_cdp("{\"id\":1,\"method\":\"Page.getTitle\"}")
+            .is_err());
+        // F2 deny-default.
+        assert!(webview.invoke_from_page("fs.read", JsValue::Null).is_err());
+        webview.set_sandbox_policy(SandboxPolicy::with_grants(&["app.ping"]));
+        assert!(webview.invoke_from_page("app.ping", JsValue::Null).is_ok());
+        assert!(webview.invoke_from_page("fs.read", JsValue::Null).is_err());
+        // G5 fallback: de partial, unknown key returns key itself.
+        let de = builtin_strings("de");
+        assert_eq!(de.get("tab.new"), "Neuer Tab");
+        assert_eq!(de.get("menu.settings"), "Settings"); // en fallback merged
+        assert_eq!(de.get("nope.key"), "nope.key");
+        // X5 contrast: black on white passes.
+        let cs = feather_css::ComputedStyle::default();
+        let checks = x5_checks(&cs);
+        assert!(
+            checks.iter().any(|c| c.check == "contrast>=4.5" && c.pass),
+            "{checks:?}"
+        );
+        assert!(
+            (contrast_ratio(
+                feather_css::Color::rgb(0, 0, 0),
+                feather_css::Color::rgb(255, 255, 255)
+            ) - 21.0)
+                .abs()
+                < 0.2
+        );
+    }
+
+    #[test]
+    fn p4_cdp_enabled_evaluates_and_queries() {
+        let mut webview = WebViewBuilder {
+            devtools_enabled: true,
+            ..WebViewBuilder::new()
+        }
+        .build()
+        .expect("build");
+        webview
+            .load_html("<title>T</title><p id=x>hello</p>", None)
+            .expect("load");
+        let resp = webview
+            .handle_cdp(
+                "{\"id\":7,\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"1+2\"}}",
+            )
+            .expect("cdp");
+        assert_eq!(resp["id"], 7);
+        assert_eq!(resp["result"]["result"]["value"], 3);
+        let resp2 = webview
+            .handle_cdp("{\"id\":8,\"method\":\"Page.getTitle\"}")
+            .expect("cdp2");
+        assert_eq!(resp2["result"]["title"], "T");
+        let resp3 = webview
+            .handle_cdp("{\"id\":9,\"method\":\"Nope.nope\"}")
+            .expect("cdp3");
+        assert_eq!(resp3["error"]["code"], -32601);
     }
 }

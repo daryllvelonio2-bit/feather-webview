@@ -76,3 +76,12 @@ fn corpus_border_shadow_and_opacity() {
     assert!((125..=129).contains(&faded[0]), "faded pixel: {faded:?}");
     assert_eq!(&faded[1..], &[faded[1], faded[1], 255]);
 }
+
+#[test]
+fn corpus_transform_translates_paint_bounds() {
+    // A9: translate(40px,10px) moves the 20x20 red box off the origin.
+    let html = include_str!("../../tests/corpus/ordinary/transform.html");
+    let (w, rgba) = render(html, 120, 60);
+    assert_eq!(pixel_at(&rgba, w, 50, 20), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(&rgba, w, 5, 5), [255, 255, 255, 255]);
+}

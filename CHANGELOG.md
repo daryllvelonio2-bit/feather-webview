@@ -15,6 +15,16 @@ RELEASE.md.
   surface, stub semantics, and `<canvas>`/`<video>`/`<audio>` no-panic
   degradation. TEST-RECORDS A10/A11/M3 → IN_PROGRESS (E-015) — no PASS or
   WAIVED flips until the ADRs merge; not verified until CI is green.
+- **P4 hardening leg (feat/p4-hardening, A9/D8/E6/F2/G2/G4/G5+X5):**
+  transforms/transitions/animations (A9: paint-time affine via bounds
+  translation, `@keyframes` sampling, reduced-motion base styles);
+  reader mode (D8: engine extraction + shell `--reader`); CDP subset
+  (E6: host-opt-in, default off; shell `--cdp` stdio loop); F2 gate
+  review ADR-009 (stay single-process, Z6 deferred) + deny-default
+  `SandboxPolicy`/`invoke_from_page`; G2 neutral a11y tree + focus
+  order; G4 `direction` + bidi-lite/grapheme-lite; G5 en/de/es string
+  resolver with en fallback; X5 automated subset (WCAG contrast,
+  font floor, reduced-motion). Rows IN_PROGRESS pending CI (E-015).
 - **P2 networking leg (feat/p2-net):** `feather-net` implements HTTPS
   GET via ureq + rustls (ADR-008: verify-always, webpki-roots, gzip),
   manual redirect following (≤20, loop-detected, FR-C2), an RFC 6265

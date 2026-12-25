@@ -20,10 +20,14 @@ Usage: feather-browser [OPTIONS] [URL]
 Options:
   --headless               render without a window (foundation stub)
   --dump-dom               print the DOM of the loaded page (P0)
+  --reader                 print reader-mode text and exit (D8)
+  --cdp                    enable the DevTools CDP-subset endpoint (E6, host opt-in)
   --screenshot=PATH        write a screenshot to PATH (P0)
   --print-pdf=PATH         print to PDF at PATH (P3)
   --width=N --height=N     viewport size in pixels
   --no-js                  run with JavaScript disabled (static viewer)
+  --reduced-motion         honor prefers-reduced-motion (X5)
+  --locale=TAG             UI locale tag, e.g. de (G5)
   --user-agent=UA          override the user agent
   --profile=DIR            profile/data directory
   --version                print version and exit
@@ -38,11 +42,15 @@ struct Options {
     url: Option<String>,
     headless: bool,
     dump_dom: bool,
+    reader: bool,
+    cdp: bool,
     screenshot: Option<String>,
     print_pdf: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
     no_js: bool,
+    reduced_motion: bool,
+    locale: Option<String>,
     user_agent: Option<String>,
     profile: Option<String>,
     version: bool,
@@ -61,8 +69,16 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.headless = true;
         } else if arg == "--dump-dom" {
             opts.dump_dom = true;
+        } else if arg == "--reader" {
+            opts.reader = true;
+        } else if arg == "--cdp" {
+            opts.cdp = true;
         } else if arg == "--no-js" {
             opts.no_js = true;
+        } else if arg == "--reduced-motion" {
+            opts.reduced_motion = true;
+        } else if let Some(v) = arg.strip_prefix("--locale=") {
+            opts.locale = Some(v.to_owned());
         } else if let Some(v) = arg.strip_prefix("--screenshot=") {
             opts.screenshot = Some(v.to_owned());
         } else if let Some(v) = arg.strip_prefix("--print-pdf=") {
@@ -111,6 +127,9 @@ fn main() -> ExitCode {
         javascript_enabled: !opts.no_js,
         user_agent: opts.user_agent.clone(),
         size: (opts.width.unwrap_or(1280), opts.height.unwrap_or(800)),
+        reduced_motion: opts.reduced_motion,
+        devtools_enabled: opts.cdp,
+        locale: opts.locale.clone(),
         ..feather_webview::WebViewBuilder::new()
     };
     let mut webview = match builder.build() {
@@ -128,6 +147,40 @@ fn main() -> ExitCode {
     if let Err(err) = load_result {
         eprintln!("feather-browser: load failed: {err}");
         return ExitCode::from(1);
+    }
+
+    // D8 reader leg (shell): extraction is engine public API only.
+    if opts.reader {
+        let reader = webview.reader_text();
+        println!("{}", reader.plain_text());
+        return ExitCode::SUCCESS;
+    }
+    // E6 CDP leg (shell): stdio JSON-lines loop when --cdp is set.
+    if opts.cdp {
+        use std::io::{BufRead, Write};
+        let stdin = std::io::stdin();
+        let mut stdout = std::io::stdout();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match webview.handle_cdp(trimmed) {
+                Ok(resp) => {
+                    let _ = writeln!(stdout, "{resp}");
+                    let _ = stdout.flush();
+                }
+                Err(err) => {
+                    let _ = writeln!(
+                        stdout,
+                        "{{\"id\":null,\"error\":{{\"code\":-32000,\"message\":\"{err}\"}}}}"
+                    );
+                    let _ = stdout.flush();
+                }
+            }
+        }
+        return ExitCode::SUCCESS;
     }
 
     let (width, height, _rgba) = webview.render_offscreen();
@@ -169,5 +222,21 @@ mod tests {
     fn version_and_help_are_recognized() {
         assert!(parse_args(&["--version".into()]).expect("parse").version);
         assert!(parse_args(&["--help".into()]).expect("parse").help);
+    }
+
+    #[test]
+    fn parses_p4_flags() {
+        let opts = parse_args(&[
+            "--reader".into(),
+            "--cdp".into(),
+            "--reduced-motion".into(),
+            "--locale=de".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert!(opts.reader);
+        assert!(opts.cdp);
+        assert!(opts.reduced_motion);
+        assert_eq!(opts.locale.as_deref(), Some("de"));
     }
 }
