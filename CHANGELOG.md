@@ -6,6 +6,18 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **E2 JS↔host IPC engine + shell leg (feat/p3-nextleg17-e2-ipc, IN_PROGRESS — pending CI, E-030):**
+  `window.feather.invoke(method, args)` queues a page→host invoke
+  (JSON args, 16 MB cap) drained after load/`eval`/event-loop turn;
+  forwarded as `WebViewEvent::Ipc` only when the method is both
+  host-registered (`register_ipc_handler`) and F2-granted, else the
+  page Promise rejects -32601 without forwarding (oversize rejects
+  -32600). `respond_ipc(id, Ok/Err)` resolves/rejects the page
+  Promise on the next turn. Host→JS `invoke_handler` pushes now
+  reach a page `window.feather.onInvoke` handler (queued until
+  registered) instead of the emit+`Null` stub. Shell `--ipc`
+  grants + registers `host.echo` (public API only). E2 stays
+  IN_PROGRESS — no PASS claimed.
 - **D7 Settings shell leg (feat/p3-nextleg15-d7-settings):**
   shell-owned `<profile>/settings.json` (schema 1, atomic tmp+rename;
   corrupt → `.bak` + defaults; no profile ⇒ defaults, nothing

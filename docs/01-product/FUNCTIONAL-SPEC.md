@@ -136,6 +136,16 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-E0 Engine independence: engine builds/tests/publishes with `browser/`
   removed; no engine source references shell types (CI boundary check, ADR-005).
 - FR-E1 `load_html`/`load_url`/`eval` return Results; panics across FFI boundary forbidden.
+- FR-E1 (IPC leg, E2): `window.feather.invoke(method, args)` queues one
+  page→host invoke (JSON args, 16 MB cap) drained after load/eval/turn;
+  forwarded as `WebViewEvent::Ipc` only when the method is both
+  registered by the host (`register_ipc_handler`) and granted by the F2
+  `SandboxPolicy`, else the page Promise rejects -32601 without
+  forwarding. Host answers via `respond_ipc(id, Ok/Err)` resolve/reject
+  (next turn; oversize results reject -32600). Host→JS
+  `invoke_handler` pushes reach a page `window.feather.onInvoke`
+  handler (queued until registered). F2 deny-by-default and the
+  prior stub (emit + `Null` return) are preserved where specified.
 - FR-E2 Navigation/title/console events delivered to host callbacks.
 - FR-E3 Headless render returns RGBA buffer of viewport.
 
