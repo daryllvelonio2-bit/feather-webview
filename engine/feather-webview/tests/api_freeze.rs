@@ -138,6 +138,19 @@ fn freeze_builder_full_construction_and_fields() {
     assert_eq!(defaults.cache_max_entries(), 0);
     defaults.set_cache_max_entries(256);
     defaults.clear_cache();
+    // E2 freeze lock: IPC handler registry defaults empty (page
+    // invokes reject -32601 until `register_ipc_handler`); a fresh
+    // webview has nothing pending and oversize direct invokes are
+    // refused by the 16 MB cap (exercised in tests/ipc_events.rs).
+    assert_eq!(defaults.ipc_handler_count(), 0);
+    defaults.register_ipc_handler("host.ping");
+    assert_eq!(defaults.ipc_handler_count(), 1);
+    defaults.register_ipc_handler("host.ping");
+    assert_eq!(
+        defaults.ipc_handler_count(),
+        1,
+        "registration is idempotent"
+    );
 }
 
 #[test]

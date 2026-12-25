@@ -33,6 +33,7 @@ Options:
   --find-next              with --find: advance selection one match (wraps) before printing (D5)
   --find-prev              with --find: move selection back one match (wraps) before printing (D5)
   --focus-order            print Tab-order node ids and exit (G1)
+  --ipc                      grant+register the host.echo IPC handler (E2)
   --history                print shell history (newest first) and exit (D4)
   --bookmarks              print shell bookmarks and exit (D4)
   --bookmark               bookmark the loaded page (D4)
@@ -74,6 +75,9 @@ struct Options {
     find_next: bool,
     find_prev: bool,
     focus_order: bool,
+    /// E2 shell leg: `--ipc` grants `host.echo` and registers an
+    /// echo IPC handler (public API only) before loading.
+    ipc: bool,
     history: bool,
     bookmarks: bool,
     bookmark: bool,
@@ -125,6 +129,8 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.find_prev = true;
         } else if arg == "--focus-order" {
             opts.focus_order = true;
+        } else if arg == "--ipc" {
+            opts.ipc = true;
         } else if arg == "--history" {
             opts.history = true;
         } else if arg == "--bookmarks" {
@@ -319,6 +325,37 @@ fn main() -> ExitCode {
         }
     };
 
+    // E2 shell leg: `--ipc` grants the `host.echo` capability and
+    // registers an echo handler through the public API only
+    // (FR-E0 boundary). Page `window.feather.invoke('host.echo', …)`
+    // then forwards as `WebViewEvent::Ipc` and, once the host
+    // answers via `respond_ipc`, resolves the page Promise with the
+    // echoed args. Registration is explicit — an unregistered
+    // method rejects -32601 without forwarding (API-SPEC §4).
+    if opts.ipc {
+        webview.set_sandbox_policy(feather_webview::SandboxPolicy::with_grants(&["host.echo"]));
+        webview.register_ipc_handler("host.echo");
+    }
+
+    // E2 shell echo wiring: record `host.echo` args from the event
+    // sink (public API only) so pending invokes can be settled after
+    // load. `WebViewEvent::Ipc` carries no invoke id by design
+    // (frozen API); settlement is by method via `respond_ipc_result`.
+    use std::sync::{Arc, Mutex};
+    let ipc_echo: Arc<Mutex<Option<feather_webview::JsValue>>> = Arc::new(Mutex::new(None));
+    if opts.ipc {
+        let sink = Arc::clone(&ipc_echo);
+        webview.set_on_event(Some(Box::new(move |event| {
+            if let feather_webview::WebViewEvent::Ipc { method, args } = event {
+                if method == "host.echo" {
+                    if let Ok(mut guard) = sink.lock() {
+                        *guard = Some(args);
+                    }
+                }
+            }
+        })));
+    }
+
     // D6 zoom leg (shell): CLI --zoom (or stored zoom) maps to the
     // engine zoom scale; the engine clamps to 25-500%.
     if let Some(scale) = eff_zoom {
@@ -389,6 +426,15 @@ fn main() -> ExitCode {
     if let Err(err) = load_result {
         eprintln!("feather-browser: load failed: {err}");
         return ExitCode::from(1);
+    }
+
+    // E2 echo settlement: resolve pending `host.echo` invokes with
+    // their recorded args, then run one turn so page promises land.
+    if opts.ipc {
+        if let Some(args) = ipc_echo.lock().ok().and_then(|g| g.clone()) {
+            webview.respond_ipc_result("host.echo", args);
+        }
+        webview.run_event_loop_turn();
     }
 
     // D4 leg (shell, FR-D2): history/bookmarks are shell-owned
@@ -733,6 +779,16 @@ mod tests {
         assert!(opts.focus_order);
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(!plain.focus_order);
+    }
+
+    #[test]
+    fn parses_e2_ipc_flag() {
+        // E2 shell leg: `--ipc` grants+registers host.echo (deny
+        // by default otherwise — unregistered methods reject).
+        let opts = parse_args(&["--ipc".into(), "https://example.org".into()]).expect("parse");
+        assert!(opts.ipc);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.ipc);
     }
 
     #[test]
