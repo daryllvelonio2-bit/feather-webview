@@ -6,6 +6,18 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **D7 Settings shell leg (feat/p3-nextleg15-d7-settings):**
+  shell-owned `<profile>/settings.json` (schema 1, atomic tmp+rename;
+  corrupt → `.bak` + defaults; no profile ⇒ defaults, nothing
+  written) seeds zoom (FR-D5), text scale + min-font floor (G3),
+  theme/`prefers-color-scheme` (A13), JavaScript on/off, HTTPS-only
+  (F4), reduced motion (X5), locale (G5) and custom UA through the
+  `feather-webview` public API only; CLI flags win over stored
+  values and `--save-settings` persists the effective values
+  (usage error without `--profile`). TOML format (DATA-MODEL §5),
+  multi-profile/per-origin UI and shell E2E/manual QA remain
+  follow-ups. D7 stays IN_PROGRESS — no PASS claimed. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt` only).
 - **C3 in-memory HTTP cache engine + shell leg (feat/p3-nextleg10-c3-cache, IN_PROGRESS — pending CI, E-028 renumbered after E-026 G3 + E-027 B7 on origin/main d57ad88):**
   bounded RFC 9111-subset `HttpCache` in `feather-net` — only final GET
   responses with explicit freshness (`max-age`/`s-maxage`, future
