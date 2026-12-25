@@ -1450,7 +1450,7 @@ fn classlist_mutate(
             let present = current.split_whitespace().any(|c| c == token);
             let mut next = String::with_capacity(current.len() + token.len() + 1);
             let mut first = true;
-            let mut push_token = |next: &mut String, first: &mut bool, tok: &str| {
+            let push_token = |next: &mut String, first: &mut bool, tok: &str| {
                 if !*first {
                     next.push(' ');
                 }
