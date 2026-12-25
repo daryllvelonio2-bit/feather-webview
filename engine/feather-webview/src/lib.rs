@@ -94,7 +94,7 @@ pub enum ErrorKind {
 }
 
 /// A permission the page may request (API-SPEC §2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Permission {
     Notifications,
