@@ -16,13 +16,13 @@ use feather_webview::{
 
 #[test]
 fn freeze_builder_full_construction_and_fields() {
-    // Frozen: all twelve fields settable directly (clippy needless_update
+    // Frozen: all thirteen fields settable directly (clippy needless_update
     // forbids a `..new()` spread when every field is named), and
     // `new()` defaults (size 1280x800, javascript_enabled true) below.
-    // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale)
-    // the F3 field (third_party_cookies) and the A13 field
-    // (color_scheme) pinned here so adding a
-    // field breaks this freeze lock first.
+    // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale),
+    // the F3 field (third_party_cookies), the F4 field (https_only),
+    // and the A13 field (color_scheme) pinned here so adding a field
+    // breaks this freeze lock first.
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
         size: (320, 200),
@@ -36,6 +36,7 @@ fn freeze_builder_full_construction_and_fields() {
         locale: Some("de".into()),
         third_party_cookies: Some(ThirdPartyCookiePolicy::Allow),
         color_scheme: Some(ColorScheme::Dark),
+        https_only: true,
     }
     .build()
     .expect("build frozen builder");
@@ -49,6 +50,7 @@ fn freeze_builder_full_construction_and_fields() {
     assert_eq!(webview.locale(), "de");
     assert_eq!(webview.third_party_cookies(), ThirdPartyCookiePolicy::Allow);
     assert_eq!(webview.color_scheme(), ColorScheme::Dark);
+    assert!(webview.https_only(), "F4 builder flag round-trips");
     assert!(matches!(webview.eval("1"), Err(Error::Js(_))));
     let defaults = WebViewBuilder::new().build().expect("build defaults");
     assert_eq!(defaults.size(), (1280, 800));
@@ -59,6 +61,7 @@ fn freeze_builder_full_construction_and_fields() {
     );
     // A13 freeze lock: light default; setter flips the scheme.
     assert_eq!(defaults.color_scheme(), ColorScheme::Light);
+    assert!(!defaults.https_only(), "F4 HTTPS-only defaults off");
 }
 
 #[test]

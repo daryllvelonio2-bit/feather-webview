@@ -14,8 +14,17 @@ RELEASE.md.
   `WebViewBuilder::color_scheme` + `color_scheme()`/`set_color_scheme()`
   (host-only, runtime switch re-parses retained author CSS without
   refetch); shell `--color-scheme=light|dark`. A13 → IN_PROGRESS only
-  (E-022) — no PASS claimed; both-schemes corpus goldens and system
+  (E-023) — no PASS claimed; both-schemes corpus goldens and system
   detection remain follow-ups.
+- **F4 HTTPS-only engine leg (feat/p3-nextleg3-f4-httpsonly):**
+  `WebViewBuilder::https_only` (default off) + `WebView::https_only()`/
+  `set_https_only()`; when on, top-level `http://` loads upgrade to
+  `https://`, plain-`http://` subresources (stylesheets/images) are
+  refused without fetching, and https→http downgrade redirects are
+  refused with a block page. Mixed content on https pages stays
+  blocked regardless. Shell `--https-only` flag. F4 → IN_PROGRESS
+  (E-022) — no PASS claimed; TLS-host upgrade success remains a
+  follow-up.
 - **Android Update button (feat/update-button, M2 test leg):** visible
   `Update · v<versionName>` button under the address bar in
   `MainActivity`. Tapping it checks the latest GitHub release

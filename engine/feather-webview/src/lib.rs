@@ -988,6 +988,12 @@ pub struct WebViewBuilder {
     /// A13 preferred color scheme; `None` = light (default). Drives
     /// `@media (prefers-color-scheme: …)` matching on every load.
     pub color_scheme: Option<ColorScheme>,
+    /// F4 HTTPS-only mode (FR-C1, SECURITY §6): when `true`,
+    /// top-level `http://` loads are upgraded to `https://` and
+    /// plain-`http://` subresources are never fetched. Default
+    /// `false` (mixed content on https pages is still blocked
+    /// regardless). Host-only; pages can never set this.
+    pub https_only: bool,
 }
 
 impl WebViewBuilder {
@@ -1019,6 +1025,8 @@ impl fmt::Debug for WebViewBuilder {
             .field("user_agent", &self.user_agent)
             .field("data_dir", &self.data_dir)
             .field("on_event", &self.on_event.as_ref().map(|_| "<callback>"))
+            .field("https_only", &self.https_only)
+            .field("color_scheme", &self.color_scheme)
             .finish()
     }
 }
@@ -1087,6 +1095,9 @@ pub struct WebView {
     /// [`WebView::set_color_scheme`] can re-parse it under the new
     /// scheme without refetching (A13 runtime switch).
     stylesheet_text: String,
+    /// F4 HTTPS-only mode (FR-C1): upgrade top-level http→https and
+    /// refuse http subresources. Host-only, default off.
+    https_only: bool,
     stylesheet_snapshot: feather_css::Stylesheet,
 }
 
@@ -1131,6 +1142,7 @@ impl WebView {
             third_party_cookies: builder.third_party_cookies.unwrap_or_default(),
             color_scheme: builder.color_scheme.unwrap_or_default(),
             stylesheet_text: String::new(),
+            https_only: builder.https_only,
             stylesheet_snapshot: feather_css::Stylesheet::default(),
         }
     }
@@ -1166,6 +1178,14 @@ impl WebView {
     /// resolved against the final URL. HTTPS pages never fetch
     /// `http://` subresources (mixed content blocked, SECURITY §6).
     /// Without the `net` feature, http(s) URLs are refused.
+    ///
+    /// F4 HTTPS-only mode ([`WebView::https_only`]): when on, a
+    /// top-level `http://` URL is upgraded to `https://` before
+    /// fetching (host/port/path/query preserved) and any plain
+    /// `http://` subresource (stylesheet, image) is refused — never
+    /// fetched over plaintext. Redirect downgrades https→http are
+    /// also refused in this mode. `file:`/`data:`/`about:` loads are
+    /// unaffected.
     ///
     /// # Errors
     ///
@@ -1208,7 +1228,17 @@ impl WebView {
         {
             let is_http = lower.starts_with("http://") || lower.starts_with("https://");
             if is_http {
-                self.load_url_http(url)?;
+                // F4 HTTPS-only: rewrite the scheme before handing
+                // anything to the loader; the upgrade is visible in
+                // `current_url`/events (never a silent plaintext fetch).
+                let upgraded;
+                let effective = if self.https_only && lower.starts_with("http://") {
+                    upgraded = format!("https://{}", &url[7..]);
+                    upgraded.as_str()
+                } else {
+                    url
+                };
+                self.load_url_http(effective)?;
                 return Ok(handle);
             }
         }
@@ -1264,6 +1294,19 @@ impl WebView {
         });
         let html = String::from_utf8_lossy(&response.body).into_owned();
         let final_url = response.final_url.clone();
+        // F4 HTTPS-only: an https page that redirects down to
+        // plaintext must not render as http. Refuse visibly (block
+        // page naming the downgrade) instead of following silently.
+        if self.https_only
+            && requested.to_ascii_lowercase().starts_with("https://")
+            && final_url.to_ascii_lowercase().starts_with("http://")
+        {
+            let detail = format!(
+                "HTTPS-only mode refused an https→http redirect downgrade: {requested} → {final_url}"
+            );
+            let _ = self.load_html_blocked(&detail, &requested);
+            return Err(Error::Net(detail));
+        }
         self.load_html(&html, Some(&final_url))
     }
 
@@ -1333,7 +1376,9 @@ impl WebView {
                         if page_is_https && href.to_ascii_lowercase().starts_with("http://") {
                             continue; // mixed content blocked (SECURITY §6)
                         }
-                        if let Some(bytes) = fetch_subresource(Some(loader), href, &url) {
+                        if let Some(bytes) =
+                            fetch_subresource(Some(loader), href, &url, self.https_only)
+                        {
                             css_text.push_str(&String::from_utf8_lossy(&bytes));
                             css_text.push('\n');
                         }
@@ -1350,11 +1395,11 @@ impl WebView {
             #[cfg(feature = "net")]
             {
                 let loader_slot = self.loader.as_mut();
-                collect_images(&doc, &mut self.styles, &url, loader_slot)
+                collect_images(&doc, &mut self.styles, &url, loader_slot, self.https_only)
             }
             #[cfg(not(feature = "net"))]
             {
-                collect_images(&doc, &mut self.styles, &url, None)
+                collect_images(&doc, &mut self.styles, &url, None, self.https_only)
             }
         };
         // A new document starts scrolled to the top.
@@ -1425,12 +1470,19 @@ impl WebView {
                 {
                     let loader_slot = self.loader.as_mut();
                     let adopted = self.document.clone_without_listeners();
-                    self.images = collect_images(&adopted, &mut self.styles, &url, loader_slot);
+                    self.images = collect_images(
+                        &adopted,
+                        &mut self.styles,
+                        &url,
+                        loader_slot,
+                        self.https_only,
+                    );
                 }
                 #[cfg(not(feature = "net"))]
                 {
                     let adopted = self.document.clone_without_listeners();
-                    self.images = collect_images(&adopted, &mut self.styles, &url, None);
+                    self.images =
+                        collect_images(&adopted, &mut self.styles, &url, None, self.https_only);
                 }
             }
         }
@@ -1779,6 +1831,23 @@ impl WebView {
         }
     }
 
+    /// F4 HTTPS-only mode (FR-C1, SECURITY §6).
+    ///
+    /// When enabled, top-level `http://` loads are upgraded to
+    /// `https://` and no plain-`http://` subresource is ever
+    /// fetched. Redirects that downgrade https→http are refused.
+    /// Default off: ordinary `http://` top-level loads still work
+    /// (mixed content on https pages remains blocked regardless).
+    pub fn https_only(&self) -> bool {
+        self.https_only
+    }
+
+    /// Enable/disable F4 HTTPS-only mode (host-only; pages cannot).
+    /// Applies to subsequent loads/subresource fetches.
+    pub fn set_https_only(&mut self, on: bool) {
+        self.https_only = on;
+    }
+
     /// UI locale tag (G5).
     pub fn locale(&self) -> &str {
         &self.locale
@@ -2033,11 +2102,18 @@ fn resolve_resource(base_url: &str, reference: &str) -> Option<String> {
 /// file bases) local files resolve then. Network responses are capped
 /// at 16 MB here (documents get the loader cap; images/stylesheets
 /// share a tighter one to bound hostile-page memory).
+///
+/// F4 HTTPS-only (`https_only`): any plain-`http://` subresource —
+/// absolute or resolved-relative — is refused outright (no wire
+/// fetch at all). The https-page mixed-content block below applies
+/// regardless of the flag (SECURITY §6, "mixed content blocked
+/// always").
 #[cfg(feature = "net")]
 fn fetch_subresource(
     loader: Option<&mut feather_net::Loader>,
     src: &str,
     base_url: &str,
+    https_only: bool,
 ) -> Option<Vec<u8>> {
     const MAX: u64 = 16 * 1024 * 1024;
     let src = src.trim();
@@ -2054,6 +2130,11 @@ fn fetch_subresource(
     if base_url.to_ascii_lowercase().starts_with("https://") && lower_src.starts_with("http://") {
         return None;
     }
+    // F4 HTTPS-only: plaintext subresources are refused even on
+    // http pages (no wire fetch — the host opted out of http).
+    if https_only && lower_src.starts_with("http://") {
+        return None;
+    }
     if is_absolute_http {
         let loader = loader?;
         let response = loader.get_for_top_site(src, base_url, &[]).ok()?;
@@ -2064,6 +2145,11 @@ fn fetch_subresource(
     }
     if let Some(loader_ref) = loader {
         let absolute = resolve_resource(base_url, src)?;
+        // F4: a protocol-relative or relative ref that resolves to
+        // plaintext is refused too (no downgrade via `//host/...`).
+        if https_only && absolute.to_ascii_lowercase().starts_with("http://") {
+            return None;
+        }
         let response = loader_ref.get_for_top_site(&absolute, base_url, &[]).ok()?;
         if response.body.len() as u64 > MAX {
             return None;
@@ -2125,6 +2211,7 @@ fn collect_images(
     styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
     base_url: &str,
     loader: ImageLoader<'_>,
+    https_only: bool,
 ) -> HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> {
     fn walk(
         doc: &feather_dom::Document,
@@ -2132,12 +2219,13 @@ fn collect_images(
         styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
         base_url: &str,
         loader: &mut ImageLoader<'_>,
+        https_only: bool,
         out: &mut HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
     ) {
         if doc.tag_name(id) == "img" {
             let src = doc.get_attr(id, "src").unwrap_or("");
             #[cfg(feature = "net")]
-            let bytes = fetch_subresource(loader.as_deref_mut(), src, base_url);
+            let bytes = fetch_subresource(loader.as_deref_mut(), src, base_url, https_only);
             #[cfg(not(feature = "net"))]
             let bytes = decode_data_uri(src).or_else(|| resolve_file_resource(src, base_url));
             if let Some(bytes) = bytes {
@@ -2178,7 +2266,7 @@ fn collect_images(
             }
         }
         for &child in doc.children_of(id) {
-            walk(doc, child, styles, base_url, loader, out);
+            walk(doc, child, styles, base_url, loader, https_only, out);
         }
     }
     let mut out = HashMap::new();
@@ -2189,6 +2277,7 @@ fn collect_images(
         styles,
         base_url,
         &mut loader_slot,
+        https_only,
         &mut out,
     );
     out
