@@ -371,12 +371,31 @@ const EXECUTABLE_EXTENSIONS: &[&str] = &[
     "bash", "dmg", "pkg", "deb", "rpm", "app", "apk", "jar", "dll", "so", "dylib",
 ];
 
+/// Case-insensitive prefix test without allocating a lowercased
+/// copy of `value` (lane 21). `str::eq_ignore_ascii_case` on the
+/// prefix slice is byte-identical to the old
+/// `value.to_ascii_lowercase().starts_with(prefix)` for ASCII
+/// prefixes, which every call site here uses.
+fn starts_with_ignore_case(value: &str, prefix: &str) -> bool {
+    value.len() >= prefix.len() && value[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+/// Case-insensitive suffix test without a lowercased copy (lane 21).
+fn ends_with_ignore_case(value: &str, suffix: &str) -> bool {
+    value.len() >= suffix.len() && value[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
 /// Whether `name` ends in an executable extension (C5/SECURITY).
 pub fn download_is_executable(name: &str) -> bool {
-    let lower = name.trim_end().to_ascii_lowercase();
-    lower
-        .rsplit_once('.')
-        .is_some_and(|(_, ext)| EXECUTABLE_EXTENSIONS.contains(&ext))
+    // Extension only: scan the tail after the last '.' in place
+    // (lane 21) instead of lowercasing the whole file name.
+    let ext = match name.trim_end().rsplit_once('.') {
+        Some((_, ext)) => ext,
+        None => return false,
+    };
+    EXECUTABLE_EXTENSIONS
+        .iter()
+        .any(|known| ext.eq_ignore_ascii_case(known))
 }
 
 /// Sanitize a server-suggested file name for the save dialog (C5):
@@ -900,16 +919,16 @@ pub const BUILTIN_LOCALES: &[&str] = &["en", "de", "es"];
 /// `fr` → `fr` (unknown primaries keep their tag so callers can audit
 /// them; table lookup falls back to `en`).
 pub fn canonical_locale(locale: &str) -> String {
-    let primary = locale
-        .trim()
-        .split(['-', '_'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    // Borrow the primary subtag slice when it is already lowercase
+    // (lane 21); allocate only on the paths that change the value.
+    let primary = locale.trim().split(['-', '_']).next().unwrap_or_default();
     if primary.is_empty() {
-        "en".to_string()
+        return "en".to_string();
+    }
+    if primary.bytes().all(|b| !b.is_ascii_uppercase()) {
+        primary.to_string()
     } else {
-        primary
+        primary.to_ascii_lowercase()
     }
 }
 
@@ -2123,7 +2142,15 @@ impl WebView {
         }
         let handle = LoadHandle(self.next_load_id);
         self.next_load_id += 1;
-        let lower = url.to_ascii_lowercase();
+        // Scheme/prefix dispatch below is case-insensitive on the
+        // 5–11-byte scheme only (lane 21): no lowercased copy of the
+        // whole URL. `contains("://")` was the one whole-string query
+        // on the lowercased copy and is ASCII-case-invariant anyway.
+        let is_about_blank = url.eq_ignore_ascii_case("about:blank");
+        let is_file = starts_with_ignore_case(url, "file://");
+        let is_about = starts_with_ignore_case(url, "about:");
+        let is_http = starts_with_ignore_case(url, "http://");
+        let is_https = starts_with_ignore_case(url, "https://");
         // E5 custom protocols: a host-registered scheme serves the
         // top-level document before any built-in handling. Built-in
         // schemes can never be registered (see
@@ -2137,7 +2164,7 @@ impl WebView {
             self.load_html(&html, Some(&owned))?;
             return Ok(handle);
         }
-        if lower == "about:blank" {
+        if is_about_blank {
             self.load_html("", Some("about:blank"))?;
             return Ok(handle);
         }
@@ -2148,25 +2175,24 @@ impl WebView {
             self.load_html(&html, Some(&owned))?;
             return Ok(handle);
         }
-        if lower.starts_with("file://") || !lower.contains("://") && !lower.starts_with("about:") {
+        if is_file || !url.contains("://") && !is_about {
             let path = file_url_to_path(url)?;
             let html = std::fs::read_to_string(&path).map_err(Error::Io)?;
             let base = format!("file://{}", path.display());
             self.load_html(&html, Some(&base))?;
             return Ok(handle);
         }
-        if lower.starts_with("about:") {
+        if is_about {
             return Err(Error::InvalidUrl(url.to_owned()));
         }
         #[cfg(feature = "net")]
         {
-            let is_http = lower.starts_with("http://") || lower.starts_with("https://");
-            if is_http {
+            if is_http || is_https {
                 // F4 HTTPS-only: rewrite the scheme before handing
                 // anything to the loader; the upgrade is visible in
                 // `current_url`/events (never a silent plaintext fetch).
                 let upgraded;
-                let effective = if self.https_only && lower.starts_with("http://") {
+                let effective = if self.https_only && is_http {
                     upgraded = format!("https://{}", &url[7..]);
                     upgraded.as_str()
                 } else {
@@ -2178,7 +2204,7 @@ impl WebView {
         }
         #[cfg(not(feature = "net"))]
         {
-            if lower.starts_with("http://") || lower.starts_with("https://") {
+            if is_http || is_https {
                 return Err(Error::Net(
                     "networking disabled (build without the `net` feature)".into(),
                 ));
@@ -2263,8 +2289,8 @@ impl WebView {
         // plaintext must not render as http. Refuse visibly (block
         // page naming the downgrade) instead of following silently.
         if self.https_only
-            && requested.to_ascii_lowercase().starts_with("https://")
-            && final_url.to_ascii_lowercase().starts_with("http://")
+            && starts_with_ignore_case(&requested, "https://")
+            && starts_with_ignore_case(&final_url, "http://")
         {
             let detail = format!(
                 "HTTPS-only mode refused an https→http redirect downgrade: {requested} → {final_url}"
@@ -2331,14 +2357,14 @@ impl WebView {
         {
             let hrefs = stylesheet_hrefs(&doc);
             if !hrefs.is_empty() {
-                let page_is_https = url.to_ascii_lowercase().starts_with("https://");
+                let page_is_https = starts_with_ignore_case(&url, "https://");
                 if let Some(loader) = self.loader.as_mut() {
                     for href in hrefs {
                         let href = href.trim();
                         if href.is_empty() {
                             continue;
                         }
-                        if page_is_https && href.to_ascii_lowercase().starts_with("http://") {
+                        if page_is_https && starts_with_ignore_case(href, "http://") {
                             continue; // mixed content blocked (SECURITY §6)
                         }
                         if let Some(bytes) = fetch_subresource(
@@ -2409,12 +2435,11 @@ impl WebView {
                 // Skip non-executable types (module/json/etc.);
                 // empty/absent/text/javascript types run (B6 leg).
                 if doc.tag_name(id) == "script" {
-                    let ty = doc
-                        .get_attr(id, "type")
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase();
-                    if ty.is_empty() || ty == "text/javascript" || ty == "application/javascript" {
+                    let ty = doc.get_attr(id, "type").unwrap_or("").trim();
+                    if ty.is_empty()
+                        || ty.eq_ignore_ascii_case("text/javascript")
+                        || ty.eq_ignore_ascii_case("application/javascript")
+                    {
                         let body = doc.text_content(id);
                         if !body.trim().is_empty() {
                             out.push(body);
@@ -4157,16 +4182,17 @@ fn fetch_subresource(
     if let Some(bytes) = dispatch_protocol(protocol_handlers, src) {
         return Some(bytes);
     }
-    let lower_src = src.to_ascii_lowercase();
-    let is_absolute_http = lower_src.starts_with("http://") || lower_src.starts_with("https://");
+    let is_http = starts_with_ignore_case(src, "http://");
+    let is_https = starts_with_ignore_case(src, "https://");
+    let is_absolute_http = is_http || is_https;
     // Mixed content: an https page must never pull http subresources
     // (SECURITY.md §6, "mixed content blocked always").
-    if base_url.to_ascii_lowercase().starts_with("https://") && lower_src.starts_with("http://") {
+    if starts_with_ignore_case(base_url, "https://") && is_http {
         return None;
     }
     // F4 HTTPS-only: plaintext subresources are refused even on
     // http pages (no wire fetch — the host opted out of http).
-    if https_only && lower_src.starts_with("http://") {
+    if https_only && is_http {
         return None;
     }
     if is_absolute_http {
@@ -4181,7 +4207,7 @@ fn fetch_subresource(
         let absolute = resolve_resource(base_url, src)?;
         // F4: a protocol-relative or relative ref that resolves to
         // plaintext is refused too (no downgrade via `//host/...`).
-        if https_only && absolute.to_ascii_lowercase().starts_with("http://") {
+        if https_only && starts_with_ignore_case(&absolute, "http://") {
             return None;
         }
         let response = loader_ref.get_for_top_site(&absolute, base_url, &[]).ok()?;
@@ -4221,12 +4247,14 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
 
 fn decode_data_uri(src: &str) -> Option<Vec<u8>> {
     let trimmed = src.trim();
+    // Lane 21: case-insensitive checks on the header in place
+    // (`starts_with("data:")` itself stays case-sensitive, as before).
     let rest = trimmed.strip_prefix("data:")?;
     let (header, payload) = rest.split_once(',')?;
-    if !header.to_ascii_lowercase().ends_with(";base64") {
+    if !ends_with_ignore_case(header, ";base64") {
         return None;
     }
-    if !header.to_ascii_lowercase().starts_with("image/") {
+    if !starts_with_ignore_case(header, "image/") {
         return None;
     }
     decode_base64(payload)
@@ -4343,12 +4371,14 @@ fn collect_images(
 /// `text/html;base64,…` and `text/html,…` (percent-encoded).
 fn decode_data_text(rest: &str) -> Option<String> {
     let (header, payload) = rest.split_once(',')?;
-    let h = header.to_ascii_lowercase();
-    if h.starts_with("text/html") && h.ends_with(";base64") {
+    // Lane 21: `h` was only ever prefix/suffix/empty-tested; test
+    // the header slice in place instead of lowercasing it.
+    let h = header.trim();
+    if starts_with_ignore_case(h, "text/html") && ends_with_ignore_case(h, ";base64") {
         let bytes = decode_base64(payload)?;
         return String::from_utf8(bytes).ok();
     }
-    if h.starts_with("text/html") || h.is_empty() {
+    if starts_with_ignore_case(h, "text/html") || h.is_empty() {
         return Some(percent_decode(payload));
     }
     None
@@ -4395,7 +4425,7 @@ fn resolve_file_resource(src: &str, base_url: &str) -> Option<Vec<u8>> {
         return None;
     }
     const MAX: u64 = 64 * 1024 * 1024;
-    if src.to_ascii_lowercase().starts_with("file://") {
+    if starts_with_ignore_case(src, "file://") {
         let p = file_url_to_path(src).ok()?;
         return std::fs::read(p).ok().filter(|b| (b.len() as u64) <= MAX);
     }
@@ -4912,5 +4942,54 @@ mod tests {
             .handle_cdp("{\"id\":9,\"method\":\"Nope.nope\"}")
             .expect("cdp3");
         assert_eq!(resp3["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn lane21_scheme_dispatch_stays_case_insensitive() {
+        // Helpers: prefix/suffix tests are ASCII-case-insensitive
+        // and length-guarded (no panic on short/empty input).
+        assert!(starts_with_ignore_case("HTTPS://example.test/", "https://"));
+        assert!(starts_with_ignore_case("http://x", "http://"));
+        assert!(!starts_with_ignore_case("https://x", "http://"));
+        assert!(!starts_with_ignore_case("ht", "http://"));
+        assert!(!starts_with_ignore_case("", "http://"));
+        assert!(ends_with_ignore_case("image/png;BASE64", ";base64"));
+        assert!(!ends_with_ignore_case("x;base6", ";base64"));
+        assert!(starts_with_ignore_case("IMAGE/PNG", "image/"));
+
+        // Download extension check: case-insensitive, no whole-name copy.
+        assert!(download_is_executable("Setup.EXE"));
+        assert!(download_is_executable("  tool.Ps1  "));
+        assert!(!download_is_executable("notes.txt"));
+        assert!(!download_is_executable("no-extension"));
+
+        // Locale canonicalization unchanged.
+        assert_eq!(canonical_locale("DE-AT"), "de");
+        assert_eq!(canonical_locale("de_AT"), "de");
+        assert_eq!(canonical_locale("es-419"), "es");
+        assert_eq!(canonical_locale(""), "en");
+        assert_eq!(canonical_locale("fr"), "fr");
+
+        // data: text decode: mixed-case header still decodes.
+        let decoded = decode_data_text("TEXT/HTML;base64,PHA+").expect("decode");
+        assert_eq!(decoded, "<p>");
+        let plain = decode_data_text("Text/Html,<p>x</p>").expect("plain");
+        assert_eq!(plain, "<p>x</p>");
+
+        // data: image header checks: mixed-case mediatype/base64 flag.
+        let img = decode_data_uri("data:IMAGE/PNG;BASE64,iVBORw0KGgo=").expect("img");
+        assert!(!img.is_empty());
+        assert!(decode_data_uri("data:text/plain;base64,aGk=").is_none());
+    }
+
+    #[test]
+    fn lane21_load_url_case_insensitive_schemes() {
+        let mut webview = WebView::new().expect("build");
+        webview.load_url("ABOUT:BLANK").expect("about blank ci");
+        assert_eq!(webview.current_url(), Some("about:blank"));
+        webview
+            .load_url("DATA:text/html,<title>Hi</title>")
+            .expect("data ci");
+        assert_eq!(webview.title(), Some("Hi"));
     }
 }
