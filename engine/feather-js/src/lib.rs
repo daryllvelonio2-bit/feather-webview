@@ -1438,26 +1438,45 @@ fn classlist_mutate(
     let token = arg_string(args, 0).unwrap_or_default();
     let _ = with_bridge(|bridge| {
         bridge.with_document(|d| {
-            let current = d.get_attr(owner, "class").unwrap_or("").to_owned();
-            let mut classes: Vec<String> =
-                current.split_whitespace().map(ToOwned::to_owned).collect();
+            // Single-pass borrowed rewrite (B2 perf): scan the current
+            // class attribute in place, emitting kept tokens into one
+            // fresh String. No Vec<String> (one heap alloc per token),
+            // no owned copy of the current value, no join allocation.
+            // Token order, duplicate handling, and the final
+            // single-space join match the previous collect+join path
+            // byte-for-byte, including the empty-token edge cases
+            // (add pushes "" as its own token; toggle of "" etc.).
+            let current = d.get_attr(owner, "class").unwrap_or("");
+            let present = current.split_whitespace().any(|c| c == token);
+            let mut next = String::with_capacity(current.len() + token.len() + 1);
+            let mut first = true;
+            let push_token = |next: &mut String, first: &mut bool, tok: &str| {
+                if !*first {
+                    next.push(' ');
+                }
+                *first = false;
+                next.push_str(tok);
+            };
+            for tok in current.split_whitespace() {
+                let drop_tok = tok == token && matches!(op, "remove" | "toggle") && present;
+                if !drop_tok {
+                    push_token(&mut next, &mut first, tok);
+                }
+            }
             match op {
                 "add" => {
-                    if !classes.contains(&token) {
-                        classes.push(token.clone());
+                    if !present {
+                        push_token(&mut next, &mut first, &token);
                     }
                 }
-                "remove" => classes.retain(|c| *c != token),
                 "toggle" => {
-                    if classes.contains(&token) {
-                        classes.retain(|c| *c != token);
-                    } else {
-                        classes.push(token.clone());
+                    if !present {
+                        push_token(&mut next, &mut first, &token);
                     }
                 }
                 _ => {}
             }
-            d.set_attr(owner, "class", &classes.join(" "));
+            d.set_attr(owner, "class", &next);
         })
     });
     Ok(JsValue::undefined())
@@ -1559,33 +1578,64 @@ pub fn dispatch_dom_event(bridge: &Arc<Mutex<DomBridge>>, target: NodeId, kind: 
 /// Minimal selector engine for the B2 subset: `tag`, `#id`, `.class`,
 /// `tag.class`, `tag#id` (descendant combinators arrive with the
 /// full selector engine in feather-css; B2 needs the common cases).
-fn matches_selector(doc: &Document, id: NodeId, selector: &str) -> bool {
+///
+/// Parsed B2-subset selector, split once per query (lane 15 perf):
+/// `tag`, `#id`, `.class`, `tag.class`, `tag#id`, `tag.class#id`.
+/// Parsing per node (trim + find + strip) was repeated for every
+/// arena slot on every `querySelector(All)` call; the parsed parts
+/// are borrowed slices of the caller's selector string.
+struct ParsedSelector<'a> {
+    tag: &'a str,
+    class: Option<&'a str>,
+    id: Option<&'a str>,
+}
+
+fn parse_selector(selector: &str) -> Option<ParsedSelector<'_>> {
     let selector = selector.trim();
     if selector.is_empty() {
-        return false;
+        return None;
     }
     if let Some(id_sel) = selector.strip_prefix('#') {
-        return doc.get_attr(id, "id") == Some(id_sel);
+        return Some(ParsedSelector {
+            tag: "",
+            class: None,
+            id: Some(id_sel),
+        });
     }
     if let Some(class_sel) = selector.strip_prefix('.') {
-        return has_class(doc, id, class_sel);
+        return Some(ParsedSelector {
+            tag: "",
+            class: Some(class_sel),
+            id: None,
+        });
     }
     // tag[.class][#id]
     let (tag_part, rest) = match selector.find(['.', '#']) {
         Some(pos) => (&selector[..pos], &selector[pos..]),
         None => (selector, ""),
     };
-    if !tag_part.is_empty() && !doc.tag_name(id).eq_ignore_ascii_case(tag_part) {
+    let class = rest.strip_prefix('.').map(|c| {
+        let end = c.find('#').unwrap_or(c.len());
+        &c[..end]
+    });
+    let id = rest.find('#').map(|pos| &rest[pos + 1..]);
+    Some(ParsedSelector {
+        tag: tag_part,
+        class,
+        id,
+    })
+}
+
+fn matches_parsed(doc: &Document, id: NodeId, sel: &ParsedSelector<'_>) -> bool {
+    if !sel.tag.is_empty() && !doc.tag_name(id).eq_ignore_ascii_case(sel.tag) {
         return false;
     }
-    if let Some(class_sel) = rest.strip_prefix('.') {
-        let class_sel = class_sel.split('#').next().unwrap_or(class_sel);
+    if let Some(class_sel) = sel.class {
         if !has_class(doc, id, class_sel) {
             return false;
         }
     }
-    if let Some(pos) = rest.find('#') {
-        let id_sel = &rest[pos + 1..];
+    if let Some(id_sel) = sel.id {
         if doc.get_attr(id, "id") != Some(id_sel) {
             return false;
         }
@@ -1600,28 +1650,32 @@ fn has_class(doc: &Document, id: NodeId, token: &str) -> bool {
 }
 
 fn query_selector(doc: &Document, selector: &str) -> Option<NodeId> {
-    fn walk(doc: &Document, id: NodeId, selector: &str) -> Option<NodeId> {
-        if matches_selector(doc, id, selector) {
+    let sel = parse_selector(selector)?;
+    fn walk(doc: &Document, id: NodeId, sel: &ParsedSelector<'_>) -> Option<NodeId> {
+        if matches_parsed(doc, id, sel) {
             return Some(id);
         }
         doc.children_of(id)
             .iter()
-            .find_map(|&child| walk(doc, child, selector))
+            .find_map(|&child| walk(doc, child, sel))
     }
-    walk(doc, doc.document_node(), selector)
+    walk(doc, doc.document_node(), &sel)
 }
 
 fn query_selector_all(doc: &Document, selector: &str) -> Vec<NodeId> {
-    fn walk(doc: &Document, id: NodeId, selector: &str, out: &mut Vec<NodeId>) {
-        if matches_selector(doc, id, selector) {
+    let Some(sel) = parse_selector(selector) else {
+        return Vec::new();
+    };
+    fn walk(doc: &Document, id: NodeId, sel: &ParsedSelector<'_>, out: &mut Vec<NodeId>) {
+        if matches_parsed(doc, id, sel) {
             out.push(id);
         }
         for &child in doc.children_of(id) {
-            walk(doc, child, selector, out);
+            walk(doc, child, sel, out);
         }
     }
     let mut out = Vec::new();
-    walk(doc, doc.document_node(), selector, &mut out);
+    walk(doc, doc.document_node(), &sel, &mut out);
     out
 }
 
@@ -1798,6 +1852,115 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .document_version();
         assert!(v_after > v_before, "classList mutation bumps version");
+    }
+
+    #[test]
+    fn classlist_single_pass_preserves_tokens() {
+        // Lane 15 perf pin: the borrowed single-pass classList
+        // rewrite must match the old collect+join byte-for-byte
+        // (order, dedup-on-add, whitespace normalization to single
+        // spaces, toggle/remove of duplicates via retain semantics).
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let body = doc.append_element(0, "body", vec![]).expect("body");
+        let div = doc
+            .append_element(
+                body,
+                "div",
+                vec![("class".to_owned(), "a  b   a".to_owned())],
+            )
+            .expect("div");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let class_of = |engine: &mut BoaEngine| {
+            engine
+                .bridge()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .with_document(|d| d.get_attr(div, "class").unwrap_or("").to_owned())
+        };
+        // add existing token: no dup; whitespace normalized.
+        engine
+            .eval("document.querySelector('div').classList.add('a')")
+            .expect("eval add dup");
+        assert_eq!(class_of(&mut engine), "a b a");
+        // add new token: appended once at the end.
+        engine
+            .eval("document.querySelector('div').classList.add('c')")
+            .expect("eval add new");
+        assert_eq!(class_of(&mut engine), "a b a c");
+        // contains reflects the rewrite.
+        assert_eq!(
+            engine
+                .eval("document.querySelector('div').classList.contains('b')")
+                .expect("eval contains"),
+            "true"
+        );
+        // remove drops every occurrence (old retain semantics).
+        engine
+            .eval("document.querySelector('div').classList.remove('a')")
+            .expect("eval remove");
+        assert_eq!(class_of(&mut engine), "b c");
+        // toggle off then on.
+        engine
+            .eval("document.querySelector('div').classList.toggle('b')")
+            .expect("eval toggle off");
+        assert_eq!(class_of(&mut engine), "c");
+        engine
+            .eval("document.querySelector('div').classList.toggle('b')")
+            .expect("eval toggle on");
+        assert_eq!(class_of(&mut engine), "c b");
+    }
+
+    #[test]
+    fn parsed_selector_forms_match_legacy() {
+        // Lane 15 perf pin: parse-once selector splits must keep the
+        // legacy matches_selector truth table for every B2 form.
+        let mut doc = Document::new();
+        let body = doc.append_element(0, "body", vec![]).expect("body");
+        let div = doc
+            .append_element(
+                body,
+                "div",
+                vec![
+                    ("id".to_owned(), "main".to_owned()),
+                    ("class".to_owned(), "x y".to_owned()),
+                ],
+            )
+            .expect("div");
+        for sel in [
+            "div",
+            "DIV",
+            "#main",
+            ".x",
+            ".y",
+            "div.x",
+            "div#main",
+            "div.x#main",
+            " div ",
+        ] {
+            assert_eq!(
+                query_selector(&doc, sel),
+                Some(div),
+                "selector {sel:?} should match div"
+            );
+            assert_eq!(query_selector_all(&doc, sel), vec![div]);
+        }
+        for sel in [
+            "",
+            "span",
+            "#other",
+            ".z",
+            "div.z",
+            "div#other",
+            "span.x#main",
+        ] {
+            assert_eq!(query_selector(&doc, sel), None, "selector {sel:?} no match");
+            assert!(query_selector_all(&doc, sel).is_empty());
+        }
     }
 
     #[test]
