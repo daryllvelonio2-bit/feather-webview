@@ -303,8 +303,7 @@ impl PermissionPolicy {
 /// from `url`, or the raw string when it has no scheme/host.
 fn permission_origin(url: &str) -> String {
     let trimmed = url.trim();
-    if let Some(rest) = trimmed.split_once("://").map(|(s, r)| (s, r)) {
-        let (scheme, rest) = rest;
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
         let host_port = rest.split('/').next().unwrap_or(rest);
         if let Some((userinfo, host)) = host_port.rsplit_once('@') {
             let _ = userinfo;
