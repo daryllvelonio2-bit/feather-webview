@@ -365,14 +365,14 @@ fn f3_default_blocks_third_party_subresource_cookies_via_webview() {
     // Host flips policy at runtime; accessor reflects it.
     webview.set_third_party_cookies(ThirdPartyCookiePolicy::Allow);
     assert_eq!(webview.third_party_cookies(), ThirdPartyCookiePolicy::Allow);
-    let mut opted = WebViewBuilder {
+    let opted = WebViewBuilder {
         third_party_cookies: Some(ThirdPartyCookiePolicy::Allow),
         ..WebViewBuilder::new()
     }
     .build()
     .expect("build opted");
     assert_eq!(opted.third_party_cookies(), ThirdPartyCookiePolicy::Allow);
-    let mut defaulted = WebViewBuilder::new().build().expect("build default");
+    let defaulted = WebViewBuilder::new().build().expect("build default");
     assert_eq!(
         defaulted.third_party_cookies(),
         ThirdPartyCookiePolicy::Block
