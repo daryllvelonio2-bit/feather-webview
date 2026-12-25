@@ -6,6 +6,19 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **Android Update button (feat/update-button, M2 test leg):** visible
+  `Update · v<versionName>` button under the address bar in
+  `MainActivity`. Tapping it checks the latest GitHub release
+  (`api.github.com/repos/daryllvelonio2-bit/feather-webview/releases/latest`)
+  for a `.apk` asset newer than the installed version and opens it in
+  the system browser for install; when no release APK exists (current
+  state) it opens the GitHub Actions page where CI uploads the latest
+  test APK (`feather-android-lib-<sha>`), and toasts "up to date" when
+  the latest tag is not newer. App version bumped 0.2.0 (code 3) ->
+  0.2.1 (code 4) so the owner can see the new build landed. M2 stays
+  IN_PROGRESS — no PASS claimed; on-device tap of the button is the
+  owner's test step.
+### Added
 - **P5 release prep (feat/p5-release, PROPOSED — pending CI + review):**
   ADR-010 (waive A10 Canvas 2D/WebGL + A11 video/audio for v1.0), ADR-011
   (waive M3 iOS host+consumer for v1.0), ADR-012 (API 1.0.0 freeze table +

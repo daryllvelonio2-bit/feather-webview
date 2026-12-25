@@ -2,8 +2,10 @@ package org.feather.host
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
@@ -20,6 +22,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * P3 Android consumer shell (M2/D-rows, ADR-006) on the plain
@@ -38,6 +43,9 @@ import android.window.OnBackInvokedCallback
  *   previous address-bar load while engine history is reload-only.
  * - Touch scroll (M1): delta motions on the page view feed the
  *   engine's `touch_scroll`.
+ * - Update button (M2 test leg): checks the latest GitHub release
+ *   for a newer APK and opens it; falls back to the Actions page
+ *   (CI test-APK artifacts) when no release APK exists yet.
  *
  * Engine crates keep `#![forbid(unsafe_code)]`; this host is the only
  * Kotlin consumer and uses no engine internals.
@@ -57,6 +65,7 @@ class MainActivity : Activity() {
     private var tabStrip: LinearLayout? = null
     private var addressField: EditText? = null
     private var backButton: Button? = null
+    private var updateButton: Button? = null
     private var imageView: ImageView? = null
     private var noticeView: TextView? = null
     private var lastTouchRawY: Float? = null
@@ -129,6 +138,17 @@ class MainActivity : Activity() {
             addView(goButton)
         }
         root.addView(addressRow)
+
+        // Update button (M2 test leg): always visible so the owner can
+        // pull the latest CI/release build themselves. Shows the
+        // installed version; tapping checks GitHub for a newer release
+        // APK, falling back to the Actions builds page (CI artifacts)
+        // when no release APK is published yet.
+        updateButton = Button(this).apply {
+            text = "Update \u00b7 v" + currentVersionName()
+            setOnClickListener { checkForUpdate() }
+        }
+        root.addView(updateButton)
 
         // Notice banner (FR-F3 + load errors): persistent until the next
         // successful load or an explicit dismiss tap — never Toast-only,
@@ -355,6 +375,111 @@ class MainActivity : Activity() {
         }
     }
 
+    // --- Update check (M2 test leg) --------------------------------------
+    // Owner-driven: tap Update -> check the latest GitHub release for an
+    // APK newer than the installed versionName -> open its download in
+    // the system browser (Android installs it). No release/APK yet
+    // (current state) -> open the Actions page, where CI uploads the
+    // latest test APK artifact (feather-android-lib-<sha>).
+
+    private fun currentVersionName(): String = try {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown"
+    } catch (e: Exception) {
+        "unknown"
+    }
+
+    private fun checkForUpdate() {
+        val button = updateButton ?: return
+        button.isEnabled = false
+        button.text = "Checking for updates\u2026"
+        Thread {
+            var latestTag: String? = null
+            var downloadUrl: String? = null
+            try {
+                val conn = (URL(
+                    "https://api.github.com/repos/daryllvelonio2-bit/" +
+                        "feather-webview/releases/latest",
+                ).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                }
+                if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                    val json = JSONObject(
+                        conn.inputStream.bufferedReader().use { it.readText() },
+                    )
+                    latestTag = json.optString("tag_name").takeIf { it.isNotBlank() }
+                    val assets = json.optJSONArray("assets")
+                    if (assets != null) {
+                        for (i in 0 until assets.length()) {
+                            val asset = assets.optJSONObject(i) ?: continue
+                            if (asset.optString("name").endsWith(".apk")) {
+                                downloadUrl = asset.optString("browser_download_url")
+                                    .takeIf { it.isNotBlank() }
+                                break
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                // Fall through: the UI thread shows the CI-builds fallback.
+            }
+            val tag = latestTag
+            val apk = downloadUrl
+            runOnUiThread {
+                button.isEnabled = true
+                button.text = "Update \u00b7 v" + currentVersionName()
+                when {
+                    apk != null && tag != null && isNewer(tag, currentVersionName()) -> {
+                        Toast.makeText(
+                            this, "Update $tag found \u2014 opening download", Toast.LENGTH_LONG,
+                        ).show()
+                        openExternal(apk)
+                    }
+                    tag != null && !isNewer(tag, currentVersionName()) -> {
+                        Toast.makeText(
+                            this, "You are up to date (v${currentVersionName()})", Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                    else -> {
+                        Toast.makeText(
+                            this,
+                            "No release APK yet \u2014 opening latest CI build",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        openExternal(
+                            "https://github.com/daryllvelonio2-bit/" +
+                                "feather-webview/actions",
+                        )
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun isNewer(latestTag: String, installed: String): Boolean {
+        fun parts(v: String) = v.trimStart('v').split('.')
+            .mapNotNull { it.takeWhile { c -> c.isDigit() }.toIntOrNull() }
+        val a = parts(latestTag)
+        val b = parts(installed)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
+    }
+
+    private fun openExternal(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not open $url", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     // --- Back (D1): engine go_back + shell URL stack --------------------
 
     private fun goBack() {
@@ -520,7 +645,8 @@ class MainActivity : Activity() {
             "<!doctype html><title>Feather Android</title>" +
                 "<h1 style='color:#000'>Feather on Android</h1>" +
                 "<p style='color:#333'>P3 consumer shell: type a URL above, " +
-                "open a tab with +, or scroll the page.</p>"
+                "open a tab with +, scroll the page, or tap Update " +
+                "to get the latest build.</p>"
 
         init {
             System.loadLibrary("feather_android")

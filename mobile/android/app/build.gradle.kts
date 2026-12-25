@@ -11,8 +11,8 @@ android {
         applicationId = "org.feather.host"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.0"
+        versionCode = 4
+        versionName = "0.2.1"
         // arm64-v8a for devices; x86_64 so the CI emulator (M1 proof leg,
         // PR #12) can install/launch the same APK.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
