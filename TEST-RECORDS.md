@@ -44,7 +44,7 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-25 (merge origin/main P5 prep into P4 hardening: both legs kept — P5 A10/A11/M3 → IN_PROGRESS (E-015, ADR-010/011/012 PROPOSED, no PASS/WAIVED flips until CI+review) and P4 A9/D8/E6/F2/G2/G4/G5/X5 → IN_PROGRESS (E-015, no PASS flipped) ⇒ NOT_STARTED 40→29, IN_PROGRESS 6→17; P1 JS #15 + P2 net #17 on main; M2/D1/D2/D3 IN_PROGRESS via E-014; M1/X3 IN_PROGRESS pending emulator proof)
+Last updated: 2026-12-25 (rebase of docs/evidence-tick 358991e onto origin/main d4adccc: merged P4 hardening (PR #19, c00ad33) and P3 IME/touch-scroll fix (PR #23, d4adccc); both E-015 entries kept — P4 A9/D8/E6/F2/G2/G4/G5/X5 (E-015) and P5 A10/A11/M3 (E-015, ADR-010/011/012 still PROPOSED) — plus Huawei legs E-016/E-017 (GO, `javascript:`-blocked notice, system Back, tabs verified off merged-main CI 51701467840 @ aae3eb3; IME-Go + touch-scroll NOT verified on-device). No row flipped to PASS: D1/D2/D3/M2 FUNCTIONAL-SPEC criteria not fully met (forward/reload/stop + popup-gesture, suggestions, reorder/pin/restore/duplicate, touch navigation remain open), A10/A11/M3 stay IN_PROGRESS, M1/X3 stay IN_PROGRESS (PR #12 OPEN). Dashboard recomputed against all 74 rows: NOT_STARTED 29 · IN_PROGRESS 17 · PASS 19 · WAIVED 1 · DEFERRED 8)
 
 | Status | Count |
 |---|---|
@@ -115,9 +115,9 @@ on shell E2E/manual QA — never by reaching into engine internals.
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
-| D1 | Window, back/forward/reload/stop | M/P2/P3 | FR-C4 (engine nav); `target=_blank`/popup gesture rule (SECURITY §6) | shell E2E (incl. popup-gesture fixture) | IN_PROGRESS | E-014 | P3 Android minimal leg (feat/p3-android-shell): Back button + system back via `go_back`/`can_go_back` JNI + per-tab shell URL stack (engine history reload-only FR-C4); forward/reload/stop stay later legs; emulator E2E pending |
-| D2 | Address bar (URL/search), suggestions | M/P3 | FR-F3 (dangerous-URL rule) | shell E2E + manual (dangerous-URL fixture) | IN_PROGRESS | E-014 | P3 Android minimal leg (feat/p3-android-shell): address bar → `load_url` JNI, host→`https://` and query→search normalization, `javascript:`/`vbscript:` blocked by default with notice (FR-F3, also screened at JNI seam); suggestions stay a later leg; emulator E2E pending |
-| D3 | Tabs (open/close/reorder/pin/restore) | M/P3 | FR-D1 | shell E2E | IN_PROGRESS | E-014 | P3 Android minimal leg (feat/p3-android-shell): tab strip open/close/select, one engine handle per tab; reorder/pin/restore are later legs; emulator E2E pending |
+| D1 | Window, back/forward/reload/stop | M/P2/P3 | FR-C4 (engine nav); `target=_blank`/popup gesture rule (SECURITY §6) | shell E2E (incl. popup-gesture fixture) | IN_PROGRESS | E-014, E-016, E-017 | P3 Android minimal leg (feat/p3-android-shell): Back button + system back via `go_back`/`can_go_back` JNI + per-tab shell URL stack (engine history reload-only FR-C4); forward/reload/stop stay later legs; emulator E2E pending. E-016/E-017 (Huawei virtual display, APK from merged-main CI 51701467840 @ aae3eb3): system Back verified (`23-after-sysback-wiki.png`); forward/reload/stop + popup-gesture fixture still open — row stays IN_PROGRESS, not PASS |
+| D2 | Address bar (URL/search), suggestions | M/P3 | FR-F3 (dangerous-URL rule) | shell E2E + manual (dangerous-URL fixture) | IN_PROGRESS | E-014, E-016, E-017 | P3 Android minimal leg (feat/p3-android-shell): address bar → `load_url` JNI, host→`https://` and query→search normalization, `javascript:`/`vbscript:` blocked by default with notice (FR-F3, also screened at JNI seam); suggestions stay a later leg; emulator E2E pending. E-016/E-017 (Huawei virtual display, APK from merged-main CI 51701467840 @ aae3eb3): GO navigation verified (`05-after-go-example.png`) and `javascript:` blocked notice verified (`09-after-js-go.png`); IME-Go + suggestions still open — row stays IN_PROGRESS, not PASS |
+| D3 | Tabs (open/close/reorder/pin/restore) | M/P3 | FR-D1 | shell E2E | IN_PROGRESS | E-014, E-016, E-017 | P3 Android minimal leg (feat/p3-android-shell): tab strip open/close/select, one engine handle per tab; reorder/pin/restore are later legs; emulator E2E pending. E-016/E-017 (Huawei virtual display, APK from merged-main CI 51701467840 @ aae3eb3): tabs open/close/select verified (`11`/`15` captures); reorder/pin/restore/duplicate still open — row stays IN_PROGRESS, not PASS |
 | D4 | History, bookmarks/favorites | S/P3 | FR-D2 | shell E2E (persist across restart) | NOT_STARTED | — | shell-owned stores (DATA-MODEL §5) |
 | D5 | Find-in-page | S/P3 | FR-D3 | shell E2E | NOT_STARTED | — | engine text search + shell find bar (BOUNDARY §4) |
 | D6 | Zoom, fullscreen, new window | S/P3 | FR-D5 | shell E2E + manual | NOT_STARTED | — | zoom 25–500% |
@@ -202,7 +202,7 @@ same topics, doc-level scope.
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
 | M1 | Android engine host: surface, touch input, IME, lifecycle (pause/resume), density/viewport, app data dir | M/P0 | FR-M1 | CI emulator install + screenshot/integration (QA-PLAN §4) | IN_PROGRESS | — | Host-seam leg landed on feat/p0-m1-x3: form-factor viewport cap + density scale, touch scroll, IME composition/commit, pause/resume, data-dir (builder, unset=in-memory), Android-target CI build green; emulator install proof remains |
-| M2 | Android consumer shell: tabs/address bar/touch navigation/back gesture on public API only | M/P3 | FR-M2 | shell E2E on emulator + boundary check | IN_PROGRESS | E-014 | P3 minimal leg (feat/p3-android-shell): Kotlin `MainActivity` (plain `android.app.Activity`, no AppCompat) tabs/address bar/back/touch-scroll wired only through `feather-webview` public API via `mobile/feather-android` JNI (`nativeLoadUrl`/`nativeGoBack`/`nativeCanGoBack`/`nativeCurrentUrl`/`nativeTitle` added); CI APK-assemble leg green run 51644687934 (E-014), emulator E2E remains for PASS; desktop shell follows on same public API |
+| M2 | Android consumer shell: tabs/address bar/touch navigation/back gesture on public API only | M/P3 | FR-M2 | shell E2E on emulator + boundary check | IN_PROGRESS | E-014, E-016, E-017 | P3 minimal leg (feat/p3-android-shell): Kotlin `MainActivity` (plain `android.app.Activity`, no AppCompat) tabs/address bar/back/touch-scroll wired only through `feather-webview` public API via `mobile/feather-android` JNI (`nativeLoadUrl`/`nativeGoBack`/`nativeCanGoBack`/`nativeCurrentUrl`/`nativeTitle` added); CI APK-assemble leg green run 51644687934 (E-014), emulator E2E remains for PASS; desktop shell follows on same public API. E-016/E-017 (Huawei virtual display, APK from merged-main CI 51701467840 @ aae3eb3): tabs + address-bar GO + `javascript:`-blocked notice + system Back verified on-device; touch navigation (touch-scroll) NOT verified and FR-M2 completion (touch nav + back gesture) not fully met — row stays IN_PROGRESS, not PASS |
 | M3 | iOS engine host + consumer: surface, touch/IME/lifecycle, sandbox data dir | S/P5 | FR-M3 | CI macOS runner + simulator install proof | IN_PROGRESS | E-015 | P5 prep: no iOS code/CI job exists on e2930b7 (W-1879…W-1900 open) → ADR-011 PROPOSED waive for v1.0 per ADR-006 PASS-or-WAIVED rule; PASS/WAIVED only with macOS CI evidence or ADR merge |
 
 ## §E. Evidence Log
@@ -332,13 +332,28 @@ INT-RECORDS C1/C2 flipped IN_PROGRESS→PASS (count NOT_STARTED 44→42, PASS 17
 - NOT verified: CI run for this branch, `api_freeze.rs` execution, canvas/media rendering (none exists — waive path), any iOS build/run (none exists), emulator/device proof for M1/M2, §F P0–P5 gates (all still `NOT_STARTED`), E2/E3 ledger reconciliation (rows still `NOT_STARTED` on main despite P1 code).
 - Follow-up: review + merge ADR-010/011/012 as Accepted (then flip A10/A11/M3 → WAIVED in that merge/update commit), poll CI to green, then W-1784 P5 gate pack; Cargo 1.0 bump + tags only at W-1790.
 
+### E-016 — 2026-12-25 — D1/D2/D3/M2 — IN_PROGRESS (Huawei virtual-display re-verification; APK CI 51701467840 @ aae3eb3)
+
+- Commit: aae3eb3 (origin/main, merged PR #21) · Runner: CI run 51701467840 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51701467840 (success, push event on aae3eb3) — APK artifact installed on Huawei nova 7i (192.168.43.1:5555) virtual display (`scrcpy --new-display --no-audio`, built-in screen OFF).
+- Command: address-bar GO (`load_url`), tab open/close/select, system Back, and `javascript:` blocked-notice exercise on the virtual display; screenshots `05-after-go-example.png`, `09-after-js-go.png`, `23-after-sysback-wiki.png`, `11`/`15` tab captures.
+- Result: GO navigation verified (`05-after-go-example.png`); `javascript:` blocked with visible notice verified (`09-after-js-go.png`, FR-F3 leg); system Back verified (`23-after-sysback-wiki.png`, FR-C4 leg); tabs open/close/select verified (`11`/`15` captures).
+- NOT verified: IME-Go (address-bar GO via IME action) and touch-scroll were NOT exercised/verified in this pass — those legs stay open. Rows D1/D2/D3/M2 stay `IN_PROGRESS` (no PASS): D1 forward/reload/stop + popup-gesture fixture, D2 suggestions, D3 reorder/pin/restore/duplicate, and M2 touch navigation/back-gesture completion per FUNCTIONAL-SPEC FR-C4/FR-D1/FR-F3/FR-M2 are not fully met by this evidence.
+- Follow-up: exercise IME-Go + touch-scroll on the virtual display; complete or explicitly scope the remaining D1/D2/D3/M2 legs before any PASS flip.
+
+### E-017 — 2026-12-25 — PR #18 / PR #21 merges — IN_PROGRESS (merged-main CI legs; no row flip)
+
+- PR #18 `fix(p3): Android shell nav - INTERNET perm, visible notices, system Back` merged e1ba874 — Runner: CI run 51699824705 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51699824705 (success).
+- PR #21 `feat(p5): release prep — WAIVE proposals A10/A11/M3, API freeze notes, 1.0 checklist (PROPOSED)` merged aae3eb3 — Runner: CI run 51699784200 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51699784200 (success); merged-main push CI run 51701467840 (success) supplied the E-016 APK.
+- Result: both PRs are on main with green CI at their head SHAs. E-015 is superseded only as to its "CI pending / NOT verified" line for the #21 branch now merged and green.
+- NOT verified / no flip: A10/A11/M3 stay `IN_PROGRESS` (ADR-010/011/012 remain `PROPOSED` on aae3eb3 — WAIVED requires ADR acceptance/merge); M1 stays `IN_PROGRESS` (PR #12 emulator install + launch smoke still `OPEN`, no mergedAt — CI emulator proof leg not on main, and FR-M1 density/IME/touch/lifecycle criteria are not fully met by E-016); X3 stays `IN_PROGRESS` (no new idle-RSS/cold-start/heavy-page numbers recorded; E-010/E-011 read stands). No dashboard count changes from this entry.
+
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
 leg (e.g. "F1 SOP leg", "E1 load_url") only that leg must be PASS at that
 phase — the row flips fully PASS when its latest leg passes.
 
 **Records audit 2026-12-25 (docs/records-tick) — dashboard correction only,
-no PASS flipped, no E-016 invented:** recount of the 74 rows on origin/main
+no PASS flipped (superseded in part by E-016/E-017 below; counts still stand):** recount of the 74 rows on origin/main
 gives NOT_STARTED 40 · IN_PROGRESS 6 · PASS 19 · WAIVED 1 · DEFERRED 8;
 the dashboard previously said NOT_STARTED 38 (total still 74 by arithmetic
 error), so NOT_STARTED is corrected to 40. No §E entry on main justifies
