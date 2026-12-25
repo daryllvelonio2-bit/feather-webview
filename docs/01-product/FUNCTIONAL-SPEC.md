@@ -63,6 +63,18 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-D3 Find-in-page: highlight all, count, next/prev, case-insensitive.
 - FR-D4 Downloads: progress, pause/cancel, open-when-done, save-dialog.
 - FR-D5 Zoom 25–500%, per-origin memory optional.
+- FR-D7 Settings/profiles/themes (D7 leg): shell-owned settings
+  (`<profile>/settings.json`, schema 1, atomic tmp+rename; corrupt →
+  `.bak` + defaults; no profile ⇒ defaults, nothing written) seed the
+  engine options through the public API only: zoom (FR-D5), text
+  scale + min-font floor (G3), theme/`prefers-color-scheme` (A13),
+  JavaScript on/off, HTTPS-only (F4), reduced motion (X5), locale
+  (G5), custom UA. CLI flags win over stored values;
+  `--save-settings` persists the effective values (usage error
+  without `--profile`). The TOML format named in DATA-MODEL §5,
+  multiple-named-profiles UI, per-origin overrides, settings UI and
+  shell E2E/manual QA remain follow-ups — D7 stays IN_PROGRESS, no
+  PASS claim.
 - FR-G3 Text scaling (G3 leg): host `text_scale` (builder +
   `set_text_scale`, clamped 100–200% per ACCESSIBILITY §2) scales
   every computed `font-size` on load and at runtime (recompute from
