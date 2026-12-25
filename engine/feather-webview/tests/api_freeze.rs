@@ -31,6 +31,7 @@ fn freeze_builder_full_construction_and_fields() {
     // breaks this freeze lock first. G1 adds no builder field
     // (focus order is derived from the document, cursor starts
     // unfocused). B7 adds no builder field (host storage views).
+    // C5 adds `downloads_enabled` (host opt-in, default off).
 
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
@@ -55,6 +56,7 @@ fn freeze_builder_full_construction_and_fields() {
         cache_max_bytes: Some(0),
         text_scale: 1.5,
         min_font_size: 14.0,
+        downloads_enabled: true,
         proxy: Some(ProxyConfig::new("http://user:secret@127.0.0.1:8080").expect("valid proxy")),
     }
     .build()
@@ -85,6 +87,7 @@ fn freeze_builder_full_construction_and_fields() {
         14.0,
         "G3 builder floor round-trips"
     );
+    assert!(webview.downloads_enabled(), "C5 builder flag round-trips");
     // C6 freeze lock: builder proxy round-trips; redacted form drops creds.
     assert_eq!(
         webview.proxy().map(|p| p.redacted()).as_deref(),
@@ -119,6 +122,11 @@ fn freeze_builder_full_construction_and_fields() {
     assert_eq!(defaults.min_font_size(), 12.0);
     assert_eq!(defaults.zoom(), 1.0);
     assert_eq!(defaults.proxy(), None, "C6 proxy defaults to direct");
+    // C5 freeze lock: downloads off by default (P2 render-everything
+    // behavior); no downloads recorded until an attachment loads
+    // with the host opt-in.
+    assert!(!defaults.downloads_enabled(), "C5 defaults off");
+    assert!(defaults.downloads().is_empty());
     // C6 validation: non-http/invalid URIs refused, never echoed.
     assert!(ProxyConfig::new("socks5://127.0.0.1:1080").is_err());
     assert!(ProxyConfig::new("").is_err());

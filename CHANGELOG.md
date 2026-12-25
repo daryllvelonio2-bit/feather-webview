@@ -44,6 +44,19 @@ RELEASE.md.
   corpus/manual QA remain follow-ups. G4 stays IN_PROGRESS — no PASS
   claimed. CI-only verification (no local builds per AGENTS.md §2.2;
   `cargo fmt` only).
+- **C5 downloads engine+shell leg (feat/c5-downloads-nextleg18):**
+  engine detects `Content-Disposition: attachment` on http(s)
+  loads when the host enables `downloads_enabled` (builder +
+  `set_downloads_enabled`, default off = unchanged P2 rendering):
+  emits `DownloadStarted {url, suggested_name}`, records a
+  `Download` (sanitized basename-only name, status,
+  `Content-Length` size, executable-extension drive-by warning)
+  and never renders the body as a page. Shell `--downloads`
+  lists detected downloads (with the executable WARNING) and
+  exits. Save-dialog streaming, progress/pause/cancel,
+  open-when-done and shell E2E remain follow-ups. C5 → IN_PROGRESS
+  only — no PASS claimed. CI-only verification (no local
+  builds/tests/clippy per AGENTS.md §2.2; `cargo fmt` only).
 - **D7 Settings shell leg (feat/p3-nextleg15-d7-settings):**
   shell-owned `<profile>/settings.json` (schema 1, atomic tmp+rename;
   corrupt → `.bak` + defaults; no profile ⇒ defaults, nothing

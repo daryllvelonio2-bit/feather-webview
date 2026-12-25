@@ -315,6 +315,185 @@ impl PermissionPolicy {
     }
 }
 
+/// C5 downloads manager record (FR-D4): one completed or in-flight
+/// download observed by the engine. The engine only *detects* a
+/// download (`Content-Disposition: attachment`, WORKFLOW W-0727);
+/// the shell owns the save dialog, streaming, progress UI,
+/// pause/cancel and open-when-done (ENGINE-BOUNDARY §4). This
+/// record therefore carries no bytes: `size_bytes` is the final-hop
+/// `Content-Length` when the server sent one, and the engine-added
+/// `executable_warning` flags names a drive-by could abuse
+/// (SECURITY drive-by leg) so the host must warn before opening.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    /// Final URL the attachment was served from (after redirects).
+    pub url: String,
+    /// Sanitized suggested file name (basename only, no path
+    /// separators, no control chars; never empty — see
+    /// `suggested_download_name`).
+    pub suggested_name: String,
+    /// Final-hop response status code.
+    pub status: u16,
+    /// Declared body size (`Content-Length`), when present.
+    pub size_bytes: Option<u64>,
+    /// `true` when `suggested_name` ends in an executable extension
+    /// (`.exe`, `.msi`, …): the host MUST warn before saving/opening.
+    pub executable_warning: bool,
+}
+
+/// Extensions whose download must carry an executable warning
+/// (SECURITY drive-by leg): saving/opening one can run code.
+const EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "exe", "msi", "bat", "cmd", "com", "scr", "pif", "ps1", "vbs", "js", "jse", "wsf", "wsh", "sh",
+    "bash", "dmg", "pkg", "deb", "rpm", "app", "apk", "jar", "dll", "so", "dylib",
+];
+
+/// Whether `name` ends in an executable extension (C5/SECURITY).
+pub fn download_is_executable(name: &str) -> bool {
+    let lower = name.trim_end().to_ascii_lowercase();
+    lower
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| EXECUTABLE_EXTENSIONS.contains(&ext))
+}
+
+/// Sanitize a server-suggested file name for the save dialog (C5):
+/// basename only (both `/` and `\` separators dropped, so
+/// `../../evil.exe` and `C:\evil.exe` cannot escape the chosen
+/// directory), control chars and `<>:"|?*` replaced, surrounding
+/// whitespace/dots trimmed, empty ⇒ `download` fallback, capped at
+/// 128 chars on a char boundary. Never panics on hostile input.
+pub fn sanitize_download_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    let capped: String = if trimmed.chars().count() > 128 {
+        trimmed.chars().take(128).collect()
+    } else {
+        trimmed.to_owned()
+    };
+    if capped.is_empty() {
+        "download".to_owned()
+    } else {
+        capped
+    }
+}
+
+/// Extract the `filename` parameter from a `Content-Disposition`
+/// value (RFC 6266 subset): quoted-string (with `\"`/`\\` escapes)
+/// or bare token, case-insensitive parameter name. `None` when the
+/// header or parameter is absent/empty. Hostile values (unterminated
+/// quotes, stray separators) yield `None`, never a panic.
+fn disposition_filename(value: &str) -> Option<String> {
+    for part in value.split(';') {
+        let part = part.trim();
+        let Some((name, raw)) = part.split_once('=') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("filename") {
+            continue;
+        }
+        let raw = raw.trim();
+        if let Some(rest) = raw.strip_prefix('"') {
+            let mut out = String::new();
+            let mut chars = rest.chars();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => match chars.next() {
+                        Some(escaped) => out.push(escaped),
+                        None => break,
+                    },
+                    '"' => break,
+                    other => out.push(other),
+                }
+            }
+            let cleaned = out.trim().to_owned();
+            return (!cleaned.is_empty()).then_some(cleaned);
+        }
+        let cleaned = raw.trim().to_owned();
+        return (!cleaned.is_empty()).then_some(cleaned);
+    }
+    None
+}
+
+/// Suggested download name (C5): `filename=` from
+/// `Content-Disposition` when present, else the final path segment
+/// of `url`, else `download` — always sanitized. `disposition` is
+/// the raw final-hop header value; `None` falls back to the URL.
+pub fn suggested_download_name(url: &str, disposition: Option<&str>) -> String {
+    if let Some(value) = disposition {
+        if let Some(name) = disposition_filename(value) {
+            return sanitize_download_name(&name);
+        }
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let segment = path.rsplit('/').next().unwrap_or("");
+    // Percent-decode a conservative subset (%XX ASCII printable)
+    // so `my%20file.txt` suggests `my file.txt`; anything else is
+    // left as-is rather than guessing an encoding.
+    let decoded = percent_decode_ascii(segment);
+    sanitize_download_name(&decoded)
+}
+
+/// Conservative percent-decoding for download names (C5): decodes
+/// `%XX` only when the byte is printable ASCII (space included —
+/// `%20` is the common space encoding) and not `/` or `\`
+/// (an encoded separator must never reintroduce a path component).
+fn percent_decode_ascii(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex_ok = bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && u8::from_str_radix(&s[i + 1..i + 3], 16).is_ok();
+        if hex_ok {
+            let byte = u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap_or(b'%');
+            if (byte.is_ascii_graphic() || byte == b' ')
+                && byte != b'/'
+                && byte != b'\\'
+                && byte != b'%'
+            {
+                out.push(byte as char);
+            } else {
+                out.push('%');
+                i += 1;
+                continue;
+            }
+            i += 3;
+        } else {
+            // Push the full UTF-8 char starting at i.
+            match s[i..].chars().next() {
+                Some(c) => {
+                    out.push(c);
+                    i += c.len_utf8();
+                }
+                None => break,
+            }
+        }
+    }
+    out
+}
+
+/// Whether a final-hop `Content-Disposition` value marks the body
+/// as an attachment (C5 trigger, WORKFLOW W-0727): the disposition
+/// type token (before `;`) is `attachment`, case-insensitive.
+fn disposition_is_attachment(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        v.split(';')
+            .next()
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
+    })
+}
+
 /// Origin string for permission keying: `scheme://host[:port]` taken
 /// from `url`, or the raw string when it has no scheme/host.
 fn permission_origin(url: &str) -> String {
@@ -1429,6 +1608,12 @@ pub struct WebViewBuilder {
     pub size: (u32, u32),
     /// Whether JavaScript runs. Default `true` (P1+); `false` = static viewer.
     pub javascript_enabled: bool,
+    /// C5 downloads: `true` = serve `Content-Disposition:
+    /// attachment` responses as downloads (emit `DownloadStarted`,
+    /// record a `Download`, never render the body). `false` (the
+    /// default, P2 behavior) renders attachment bodies as pages.
+    /// Host-only; pages can never set this. Requires `net`.
+    pub downloads_enabled: bool,
     /// Custom user-agent override.
     pub user_agent: Option<String>,
     /// Cache/cookies/storage directory; `None` = in-memory only.
@@ -1531,6 +1716,7 @@ impl fmt::Debug for WebViewBuilder {
             .field("text_scale", &self.text_scale)
             .field("min_font_size", &self.min_font_size)
             .field("proxy", &self.proxy.as_ref().map(|p| p.redacted()))
+            .field("downloads_enabled", &self.downloads_enabled)
             .finish()
     }
 }
@@ -1656,6 +1842,15 @@ pub struct WebView {
     /// `invoke id` → method. Answered via
     /// [`WebView::respond_ipc`]; dropped on `close`.
     pending_ipc: std::collections::HashMap<u64, String>,
+    /// C5 downloads (FR-D4): attachments detected on http(s) loads
+    /// when `downloads_enabled`, in completion order. The engine
+    /// never writes these bytes to disk — the shell save dialog
+    /// owns streaming/progress/cancel/open-when-done (W-0727);
+    /// records are cleared by `close`.
+    downloads: Vec<Download>,
+    /// C5 downloads toggle (builder `downloads_enabled`, default
+    /// `false` = legacy render-everything behavior).
+    downloads_enabled: bool,
 }
 
 impl WebView {
@@ -1728,6 +1923,8 @@ impl WebView {
             },
             ipc_handlers: std::collections::HashSet::new(),
             pending_ipc: std::collections::HashMap::new(),
+            downloads: Vec::new(),
+            downloads_enabled: builder.downloads_enabled,
         }
     }
 
@@ -1894,6 +2091,37 @@ impl WebView {
             status: response.status,
             content_type: response.content_type.clone().unwrap_or_default(),
         });
+        // C5 downloads (FR-D4, W-0727): an attachment is a download,
+        // never a page. Record it, emit `DownloadStarted`, and stop
+        // before rendering (the body is not parsed as HTML and the
+        // previous document stays current). Gated on the host
+        // opt-in so default P2 rendering is unchanged; the shell
+        // owns the save dialog/streaming/progress (ENGINE-BOUNDARY
+        // §4), so no bytes are written here.
+        if self.downloads_enabled {
+            let disposition = response.header("content-disposition").map(str::to_owned);
+            if disposition_is_attachment(disposition.as_deref()) {
+                let name = suggested_download_name(&response.final_url, disposition.as_deref());
+                let record = Download {
+                    url: response.final_url.clone(),
+                    suggested_name: name.clone(),
+                    status: response.status,
+                    size_bytes: response
+                        .header("content-length")
+                        .and_then(|v| v.trim().parse::<u64>().ok()),
+                    executable_warning: download_is_executable(&name),
+                };
+                self.downloads.push(record);
+                self.emit(WebViewEvent::DownloadStarted {
+                    url: response.final_url.clone(),
+                    suggested_name: name,
+                });
+                self.emit(WebViewEvent::FinishedLoading {
+                    url: response.final_url.clone(),
+                });
+                return Ok(());
+            }
+        }
         let html = String::from_utf8_lossy(&response.body).into_owned();
         let final_url = response.final_url.clone();
         // F4 HTTPS-only: an https page that redirects down to
@@ -2639,6 +2867,27 @@ impl WebView {
     /// Answer a [`WebViewEvent::CertError`] (blocked unless allowed once).
     pub fn respond_cert(&mut self, _id: u64, _allow_once: bool) {}
 
+    /// Completed downloads detected so far (C5, FR-D4), in
+    /// completion order. Empty until an attachment load with
+    /// downloads enabled completes. The shell reads
+    /// `suggested_name`/`executable_warning` to drive its save
+    /// dialog and drive-by warning (SECURITY leg).
+    pub fn downloads(&self) -> &[Download] {
+        &self.downloads
+    }
+
+    /// Whether attachment downloads are enabled (C5). `false`
+    /// (default) renders attachment bodies as pages (P2 behavior).
+    pub fn downloads_enabled(&self) -> bool {
+        self.downloads_enabled
+    }
+
+    /// Enable/disable attachment downloads (C5, host-only).
+    /// Affects later loads only; recorded downloads are kept.
+    pub fn set_downloads_enabled(&mut self, enabled: bool) {
+        self.downloads_enabled = enabled;
+    }
+
     /// Render offscreen, returning `(width, height, RGBA bytes)` (P0).
     ///
     /// Runs layout (A4/A5) + paint (A8) over the document from the last
@@ -2767,6 +3016,7 @@ impl WebView {
         self.pending_permissions.clear();
         self.pending_ipc.clear();
         self.focused_node_id = None;
+        self.downloads.clear();
     }
 
     /// Whether JavaScript is enabled for this webview.
