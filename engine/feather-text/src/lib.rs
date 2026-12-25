@@ -98,6 +98,18 @@ fn font_for(bold: bool) -> Option<&'static fontdue::Font> {
     }
 }
 
+/// Measure one char's advance width (same values as `measure_text`).
+fn measure_char(ch: char, font_size_px: f32, bold: bool) -> f32 {
+    if !font_size_px.is_finite() || font_size_px <= 0.0 {
+        return 0.0;
+    }
+    if let Some(font) = font_for(bold) {
+        font.metrics(ch, font_size_px).advance_width
+    } else {
+        char_advance_em(ch) * font_size_px
+    }
+}
+
 /// Measure a string's advance width in CSS pixels at `font_size_px`.
 pub fn measure_text(text: &str, font_size_px: f32, bold: bool) -> f32 {
     if !font_size_px.is_finite() || font_size_px <= 0.0 || text.is_empty() {
@@ -286,15 +298,10 @@ pub struct Line {
 fn char_width(ch: char, font_size_px: f32, bold: bool) -> f32 {
     // Speedup (lane 17): measure one char without allocating a
     // one-char String (the old `&ch.to_string()` per char in the
-    // long-word break loops). `measure_text` guards non-finite /
-    // empty / non-positive sizes the same way for a single char.
-    if !font_size_px.is_finite() || font_size_px <= 0.0 {
-        return 0.0;
-    }
-    if let Some(font) = font_for(bold) {
-        return font.metrics(ch, font_size_px).advance_width;
-    }
-    char_advance_em(ch) * font_size_px
+    // long-word break loops). Delegates to lane 18's `measure_char`
+    // (identical guards/values) so both lanes' no-allocation path
+    // is kept without duplicating the logic.
+    measure_char(ch, font_size_px, bold)
 }
 
 fn place_on_fresh_line(
