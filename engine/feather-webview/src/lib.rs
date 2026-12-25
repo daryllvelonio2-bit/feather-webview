@@ -1587,6 +1587,19 @@ pub struct WebView {
     /// into the JS bridge per load under the page origin.
     #[cfg(feature = "js")]
     web_storage: feather_js::WebStorage,
+    /// E2 host IPC handlers (API-SPEC §3/§4): page→host invoke
+    /// methods the host registered via [`WebView::register_ipc_handler`].
+    /// A page invoke is forwarded as [`WebViewEvent::Ipc`] only when
+    /// the method is BOTH F2-granted ([`SandboxPolicy`]) and
+    /// registered here; the host answers via
+    /// [`WebView::respond_ipc`] (resolves the page promise) or leaves
+    /// it pending (no auto-reply). Unknown/unanswered methods reject
+    /// the page promise with JSON-RPC -32601 (API-SPEC §4).
+    ipc_handlers: std::collections::HashSet<String>,
+    /// E2 pending page invokes awaiting a host answer:
+    /// `invoke id` → method. Answered via
+    /// [`WebView::respond_ipc`]; dropped on `close`.
+    pending_ipc: std::collections::HashMap<u64, String>,
 }
 
 impl WebView {
@@ -1656,6 +1669,8 @@ impl WebView {
                 local: persisted_local,
                 session: std::collections::BTreeMap::new(),
             },
+            ipc_handlers: std::collections::HashSet::new(),
+            pending_ipc: std::collections::HashMap::new(),
         }
     }
 
@@ -2024,6 +2039,11 @@ impl WebView {
                 }
             }
         }
+        // E2: drain page→host invokes queued by page scripts (and
+        // flush queued host→JS pushes) before the load completes, so
+        // host callbacks observe them during this load (API-SPEC §1
+        // main-thread delivery). After the engine borrow above ends.
+        self.drain_ipc_invokes();
         let found_title = doc.title();
         self.document = doc;
         // G1 focus leg: a new document starts unfocused, then the
@@ -2084,6 +2104,12 @@ impl WebView {
                 .unwrap_or_else(|e| e.into_inner())
                 .storage_snapshot();
             persist_local_storage(self.data_dir.as_deref(), &self.web_storage.local);
+            // E2: drain page→host invokes queued by this eval (and
+            // flush queued host→JS pushes) after adoption, so host
+            // callbacks observe them synchronously after the eval
+            // that produced them (API-SPEC §1 main-thread delivery).
+            // `engine` last used above — borrow ends here.
+            self.drain_ipc_invokes();
             match result {
                 Ok(json) => {
                     let value: JsValue = serde_json::from_str(&json).unwrap_or(JsValue::Null);
@@ -2101,16 +2127,33 @@ impl WebView {
 
     /// Run one event-loop turn (timers/microtasks, B4/G1): executes
     /// due timers against the bridged document. Returns tasks run.
+    /// Also drains page→host IPC invokes queued by the timers (E2)
+    /// and flushes queued host→JS pushes + IPC-result deliveries.
     pub fn run_event_loop_turn(&mut self) -> usize {
         #[cfg(feature = "js")]
         {
             if !self.javascript_enabled {
                 return 0;
             }
-            let engine = self
-                .js_engine
-                .get_or_insert_with(feather_js::BoaEngine::new);
-            engine.run_event_loop_turn()
+            let mut ran = {
+                let engine = self
+                    .js_engine
+                    .get_or_insert_with(feather_js::BoaEngine::new);
+                let ran = engine.run_event_loop_turn();
+                engine.deliver_pending_ipc();
+                ran
+            };
+            // E2: invokes queued by timer scripts (incl. IPC result
+            // deliveries) forward/reject here; answer deliveries ride
+            // the timer queue, drained by a second turn inside this
+            // call so `respond_ipc` results land in the same turn.
+            self.drain_ipc_invokes();
+            if let Some(engine) = self.js_engine.as_mut() {
+                ran += engine.run_event_loop_turn();
+                engine.deliver_pending_ipc();
+            }
+            self.drain_ipc_invokes();
+            ran
         }
         #[cfg(not(feature = "js"))]
         {
@@ -2118,28 +2161,211 @@ impl WebView {
         }
     }
 
-    /// Deliver a host→JS invocation (API-SPEC §3/§4).
+    /// Deliver a host→JS invocation (API-SPEC §3/§4, E2 leg).
+    ///
+    /// Now actually reaches the page: queues a push for the page's
+    /// `window.feather.onInvoke` handler (registered via
+    /// `window.feather.onInvoke(fn)`), delivered on the next
+    /// host-driven turn ([`WebView::run_event_loop_turn`] or the
+    /// automatic delivery after [`WebView::eval`]). Pushes queued
+    /// before a handler registers are kept (never dropped early)
+    /// and flushed on the first delivery pass after registration.
+    /// Host→JS pushes are always allowed (host initiated); JS→host
+    /// gating lives in the invoke drain ([`WebView::register_ipc_handler`]
+    /// + F2 [`SandboxPolicy`]).
     ///
     /// # Errors
     ///
     /// Returns [`Error::Closed`] when closed.
     pub fn invoke_handler(&mut self, name: &str, args: JsValue) -> Result<JsValue, Error> {
         self.ensure_open()?;
-        // F2: host->JS pushes are always allowed (host initiated);
-        // JS->host gating lives in `invoke_from_page`.
-        self.emit(WebViewEvent::Ipc {
-            method: name.to_owned(),
-            args,
-        });
+        #[cfg(feature = "js")]
+        {
+            if self.javascript_enabled {
+                let engine = self
+                    .js_engine
+                    .get_or_insert_with(feather_js::BoaEngine::new);
+                let args_json = args.to_string();
+                engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_ipc_push(name, &args_json);
+                engine.deliver_pending_ipc();
+            }
+        }
+        #[cfg(not(feature = "js"))]
+        {
+            let _ = (name, args);
+        }
         Ok(JsValue::Null)
+    }
+
+    /// Register a page→host IPC method (E2, API-SPEC §3/§4).
+    ///
+    /// Page `window.feather.invoke(method, args)` calls are
+    /// forwarded to the host as [`WebViewEvent::Ipc`] only when the
+    /// method is BOTH registered here AND granted by the F2
+    /// [`SandboxPolicy`] (default-deny: an ungranted or
+    /// unregistered method rejects the page promise with JSON-RPC
+    /// -32601 and never reaches the host callback). Registration
+    /// alone never grants — pages get no host bridge unless the
+    /// embedder both registers and grants (SECURITY §8 / F2).
+    pub fn register_ipc_handler(&mut self, method: &str) {
+        self.ipc_handlers.insert(method.to_owned());
+    }
+
+    /// Whether `method` has a registered host IPC handler (E2).
+    pub fn has_ipc_handler(&self, method: &str) -> bool {
+        self.ipc_handlers.contains(method)
+    }
+
+    /// Number of registered host IPC handlers (E2).
+    pub fn ipc_handler_count(&self) -> usize {
+        self.ipc_handlers.len()
+    }
+
+    /// Answer a page→host IPC invoke (E2): settles the page promise
+    /// for pending invoke `id` (see [`WebViewEvent::Ipc`] forwarding
+    /// in the invoke drain). `Ok(result)` resolves the promise with
+    /// `result` (any JSON value; `Null` resolves with `null`);
+    /// `Err((code, message))` rejects it with the JSON-RPC-style
+    /// error `{code, message}` (API-SPEC §4). Delivery happens on
+    /// the next [`WebView::run_event_loop_turn`] (timer-queue
+    /// delivery). Unknown ids and double answers are no-ops (never
+    /// grant anything); results over the 16 MB IPC cap reject with
+    /// -32600 instead of being delivered (API-SPEC §4).
+    pub fn respond_ipc(&mut self, id: u64, result: Result<JsValue, (i64, String)>) {
+        if self.pending_ipc.remove(&id).is_none() {
+            return;
+        }
+        let (text, is_err) = match &result {
+            Ok(value) => (value.to_string(), false),
+            Err((code, message)) => (
+                serde_json::json!({ "code": code, "message": message }).to_string(),
+                true,
+            ),
+        };
+        if text.len() > feather_js::MAX_IPC_BYTES {
+            let capped = serde_json::json!({
+                "code": -32600,
+                "message": "invalid request: result exceeds 16 MB cap",
+            })
+            .to_string();
+            self.queue_ipc_settlement(id, &capped, true);
+            return;
+        }
+        self.queue_ipc_settlement(id, &text, is_err);
+    }
+
+    /// Queue one IPC settlement script on the bridge (timer-queue
+    /// delivery on the next event-loop turn). No-op without the
+    /// `js` feature or before the engine exists.
+    #[cfg(feature = "js")]
+    fn queue_ipc_settlement(&mut self, id: u64, text: &str, is_err: bool) {
+        if let Some(engine) = self.js_engine.as_mut() {
+            let bridge = engine.bridge();
+            let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+            if is_err {
+                // `text` is a pre-built `{code, message}` JSON object.
+                let resolver = format!("__featherReject{id}");
+                let script = format!(
+                    "if (globalThis.{resolver}) {{ globalThis.{resolver}({text}); \
+                     globalThis.{resolver} = undefined; }}"
+                );
+                let _ = guard.set_timeout(script, 0);
+            } else {
+                guard.queue_ipc_result(id, text);
+            }
+        }
+    }
+
+    #[cfg(not(feature = "js"))]
+    fn queue_ipc_settlement(&mut self, _id: u64, _text: &str, _is_err: bool) {}
+
+    /// Reject a pending page→host IPC invoke by method name (E2):
+    /// convenience over [`WebView::respond_ipc`] answering the
+    /// oldest pending invoke for `method` with `Err((code, message))`.
+    /// Unknown methods and double answers are no-ops.
+    pub fn respond_ipc_error(&mut self, method: &str, code: i64, message: &str) {
+        let Some(id) = self
+            .pending_ipc
+            .iter()
+            .filter(|(_, m)| m.as_str() == method)
+            .map(|(id, _)| *id)
+            .min()
+        else {
+            return;
+        };
+        self.respond_ipc(id, Err((code, message.to_owned())));
+    }
+
+    /// Drain queued page→host invokes (E2, API-SPEC §3/§4): each
+    /// bridge-queued `window.feather.invoke(...)` is gated by the F2
+    /// sandbox policy AND the host handler registry
+    /// ([`WebView::register_ipc_handler`]); granted invokes forward
+    /// as [`WebViewEvent::Ipc`] and stay pending until answered via
+    /// [`WebView::respond_ipc`]; denied/unknown methods reject the
+    /// page promise with JSON-RPC -32601 (API-SPEC §4) and never
+    /// reach the host callback. Args over the 16 MB IPC cap
+    /// (API-SPEC §4) reject with -32600. Called after every script
+    /// eval (page load, host `eval`, event-loop turn). No-op without
+    /// the `js` feature or before the engine exists — never panics.
+    #[cfg(feature = "js")]
+    fn drain_ipc_invokes(&mut self) {
+        let Some(engine) = self.js_engine.as_ref() else {
+            return;
+        };
+        let pending = {
+            let bridge = engine.bridge();
+            let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+            guard.drain_ipc()
+        };
+        for (id, method, args_json) in pending {
+            if args_json.len() > feather_js::MAX_IPC_BYTES {
+                let bridge = engine.bridge();
+                let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+                guard.queue_ipc_error(id, -32600, "invalid request: args exceed 16 MB cap");
+                continue;
+            }
+            if method.is_empty()
+                || !self.sandbox_policy.allows(&method)
+                || !self.ipc_handlers.contains(&method)
+            {
+                let bridge = engine.bridge();
+                let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+                guard.queue_ipc_error(id, -32601, "method not found");
+                continue;
+            }
+            let args: JsValue = serde_json::from_str(&args_json).unwrap_or(JsValue::Null);
+            self.pending_ipc.insert(id, method.clone());
+            self.emit(WebViewEvent::Ipc { method, args });
+        }
+        // Flush queued host→JS pushes to a registered onInvoke handler.
+        if let Some(engine) = self.js_engine.as_mut() {
+            engine.deliver_pending_ipc();
+        }
     }
 
     /// JS→host invoke gated by the F2 capability policy (default-deny).
     /// Returns `Err(Error::Js)` when the method is not granted.
+    /// (Direct Rust callers; page `window.feather.invoke` goes
+    /// through the bridge drain above.)
     pub fn invoke_from_page(&mut self, method: &str, args: JsValue) -> Result<JsValue, Error> {
         self.ensure_open()?;
         if !self.sandbox_policy.allows(method) {
             return Err(Error::Js(format!("capability denied: {method}")));
+        }
+        // E2: same 16 MB wire cap as the page-invoke drain —
+        // oversize args are refused, never forwarded (API-SPEC §4).
+        // The cap applies with or without the `js` feature (the
+        // constant lives in `feather-js`, linked unconditionally).
+        let size = serde_json::to_string(&args).map_or(usize::MAX, |s| s.len());
+        if size > feather_js::MAX_IPC_BYTES {
+            return Err(Error::Js(format!(
+                "ipc args too large: {size} > {} bytes",
+                feather_js::MAX_IPC_BYTES
+            )));
         }
         self.emit(WebViewEvent::Ipc {
             method: method.to_owned(),
@@ -2389,6 +2615,8 @@ impl WebView {
 
     /// Close the webview; subsequent loads/evals fail with [`Error::Closed`].
     /// Pending F5 permission requests are dropped (denied, never granted).
+    /// Pending E2 IPC invokes are dropped as well (their page promises
+    /// never settle — `respond_ipc` after close is a no-op).
     /// B7: flushes local storage to `data_dir` before closing.
     pub fn close(&mut self) {
         #[cfg(feature = "js")]
@@ -2403,6 +2631,7 @@ impl WebView {
         persist_local_storage(self.data_dir.as_deref(), &self.web_storage.local);
         self.closed = true;
         self.pending_permissions.clear();
+        self.pending_ipc.clear();
         self.focused_node_id = None;
     }
 

@@ -28,6 +28,7 @@ Options:
   --reader                 print reader-mode text and exit (D8)
   --find=QUERY             print find-in-page match offsets and exit (D5)
   --focus-order            print Tab-order node ids and exit (G1)
+  --ipc                      grant+register the host.echo IPC handler (E2)
   --cdp                    enable the DevTools CDP-subset endpoint (E6, host opt-in)
   --screenshot=PATH        write a screenshot to PATH (P0)
   --print-pdf=PATH         print to PDF at PATH (P3)
@@ -61,6 +62,9 @@ struct Options {
     reader: bool,
     find: Option<String>,
     focus_order: bool,
+    /// E2 shell leg: `--ipc` grants `host.echo` and registers an
+    /// echo IPC handler (public API only) before loading.
+    ipc: bool,
     cdp: bool,
     screenshot: Option<String>,
     print_pdf: Option<String>,
@@ -102,6 +106,8 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.find = Some(v.to_owned());
         } else if arg == "--focus-order" {
             opts.focus_order = true;
+        } else if arg == "--ipc" {
+            opts.ipc = true;
         } else if arg == "--cdp" {
             opts.cdp = true;
         } else if let Some(v) = arg.strip_prefix("--permissions=") {
@@ -251,6 +257,18 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+
+    // E2 shell leg: `--ipc` grants the `host.echo` capability and
+    // registers an echo handler through the public API only
+    // (FR-E0 boundary). Page `window.feather.invoke('host.echo', …)`
+    // then forwards as `WebViewEvent::Ipc` and, once the host
+    // answers via `respond_ipc`, resolves the page Promise with the
+    // echoed args. Registration is explicit — an unregistered
+    // method rejects -32601 without forwarding (API-SPEC §4).
+    if opts.ipc {
+        webview.set_sandbox_policy(feather_webview::SandboxPolicy::with_grants(&["host.echo"]));
+        webview.register_ipc_handler("host.echo");
+    }
 
     // D6 zoom leg (shell): CLI --zoom (or stored zoom) maps to the
     // engine zoom scale; the engine clamps to 25-500%.
@@ -545,6 +563,16 @@ mod tests {
         assert!(opts.focus_order);
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(!plain.focus_order);
+    }
+
+    #[test]
+    fn parses_e2_ipc_flag() {
+        // E2 shell leg: `--ipc` grants+registers host.echo (deny
+        // by default otherwise — unregistered methods reject).
+        let opts = parse_args(&["--ipc".into(), "https://example.org".into()]).expect("parse");
+        assert!(opts.ipc);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.ipc);
     }
 
     #[test]

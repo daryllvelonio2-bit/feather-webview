@@ -1,12 +1,12 @@
 //! `feather-js` — `JsEngine` trait + Boa impl (ADR-004, B1/P1).
 //!
 //! Boa runs behind [`JsEngine`] so the engine can be swapped (own VM
-//! = Z5, deferred). DOM bindings (`document`, elements, timers)
-//! live here via a `DomBridge` over `feather_dom::Document`; the
-//! bridge is also the seam a future VM reuses. Page scripts must
-//! never crash the host: every script error becomes
-//! [`Error::Script`], and execution is fuel-bounded (B1 watchdog
-//! leg, SECURITY §4).
+//! = Z5, deferred). DOM bindings (`document`, elements, timers,
+//! `window.feather` IPC) live here via a `DomBridge` over
+//! `feather_dom::Document`; the bridge is also the seam a future VM
+//! reuses. Page scripts must never crash the host: every script
+//! error becomes [`Error::Script`], and execution is fuel-bounded
+//! (B1 watchdog leg, SECURITY §4).
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -14,9 +14,9 @@
 use boa_engine::{
     js_string,
     native_function::NativeFunctionPointer,
-    object::{FunctionObjectBuilder, ObjectInitializer},
+    object::{builtins::JsPromise, FunctionObjectBuilder, ObjectInitializer},
     property::Attribute,
-    JsNativeError, JsResult, JsValue, NativeFunction,
+    Context, JsNativeError, JsResult, JsValue, NativeFunction,
 };
 use feather_dom::{Document, NodeData, NodeId};
 use std::collections::BTreeMap;
@@ -213,6 +213,18 @@ pub struct DomBridge {
     /// Origin scripts currently run as (B7 partition key). Empty =
     /// no page origin yet (storage views still answer against "").
     page_origin: Mutex<String>,
+    /// Pending JS→host IPC invokes (E2, API-SPEC §3/§4): (id, method,
+    /// JSON args). `window.feather.invoke()` pushes here; the host
+    /// (`feather-webview`) drains them after each eval turn, gates
+    /// each method through the F2 sandbox policy, forwards granted
+    /// ones as `WebViewEvent::Ipc`, and resolves the page promise
+    /// via `queue_ipc_result`.
+    ipc_queue: Mutex<Vec<(u64, String, String)>>,
+    /// Host→JS pushes waiting for the page's `window.feather.onInvoke`
+    /// registration (E2): (method, JSON text). Queued when no handler
+    /// is installed yet; flushed on registration and on the next
+    /// host turn.
+    ipc_push_queue: Mutex<Vec<(String, String)>>,
 }
 
 impl DomBridge {
@@ -391,6 +403,96 @@ impl DomBridge {
         let areas = if local { &guard.local } else { &guard.session };
         areas.get(&origin).map(|a| a.len()).unwrap_or(0)
     }
+
+    // ---- IPC (E2, API-SPEC §3/§4) ----
+
+    /// Queue one page→host invoke. Bounded: at most 1024 invokes are
+    /// held (oldest dropped — the page promise never resolves, the
+    /// same posture as a dropped console entry; the host thread is
+    /// never blocked by a page flooding IPC).
+    pub fn push_ipc(&self, id: u64, method: &str, args_json: &str) {
+        let mut guard = self.ipc_queue.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= MAX_QUEUED_IPC {
+            guard.remove(0);
+        }
+        guard.push((id, method.to_owned(), args_json.to_owned()));
+    }
+
+    /// Drain queued page→host invokes in emission order (exactly
+    /// once). Returns `(id, method, JSON args text)` triples.
+    pub fn drain_ipc(&self) -> Vec<(u64, String, String)> {
+        let mut guard = self.ipc_queue.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+
+    /// Number of queued (undrained) page→host invokes.
+    pub fn pending_ipc(&self) -> usize {
+        self.ipc_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    /// Next IPC invoke id (E2): monotonic, sharing the bridge seq
+    /// space with timer ids so ids never repeat within a bridge
+    /// lifetime (page resolver names `__featherResolve{id}` /
+    /// `__featherReject{id}` therefore never collide).
+    pub fn next_ipc_id(&self) -> u64 {
+        let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        *seq = seq.wrapping_add(1).max(1);
+        *seq
+    }
+
+    /// Queue one host→JS push for delivery to the page's
+    /// `window.feather.onInvoke` handler on the next host turn (or
+    /// immediately on registration). Bounded at 1024 (oldest dropped).
+    pub fn push_ipc_push(&self, method: &str, args_json: &str) {
+        let mut guard = self
+            .ipc_push_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= MAX_QUEUED_IPC {
+            guard.remove(0);
+        }
+        guard.push((method.to_owned(), args_json.to_owned()));
+    }
+
+    /// Drain queued host→JS pushes in emission order (exactly once).
+    pub fn drain_ipc_pushes(&self) -> Vec<(String, String)> {
+        let mut guard = self
+            .ipc_push_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+
+    /// Queue an IPC result for delivery to the page: on the next
+    /// host-driven eval turn the engine resolves/rejects the stored
+    /// promise for `id` (see `BoaEngine::deliver_pending_ipc`). The
+    /// result scripts are built from the JSON text and a boxed
+    /// resolver name — never from page text — so they cannot be
+    /// influenced by the method/args strings.
+    pub fn queue_ipc_result(&self, id: u64, result_json: &str) {
+        let resolver = format!("__featherResolve{id}");
+        let script = format!(
+            "if (globalThis.{resolver}) {{ globalThis.{resolver}({result_json}); \
+             globalThis.{resolver} = undefined; }}"
+        );
+        let _ = self.set_timeout(script, 0);
+    }
+
+    /// Queue an IPC rejection (unknown/denied method or host error):
+    /// the page promise rejects with the JSON-RPC-style error object
+    /// `{code, message}` (API-SPEC §4: unknown method ⇒ -32601).
+    pub fn queue_ipc_error(&self, id: u64, code: i64, message: &str) {
+        let obj = serde_json::json!({ "code": code, "message": message }).to_string();
+        let resolver = format!("__featherReject{id}");
+        let script = format!(
+            "if (globalThis.{resolver}) {{ globalThis.{resolver}({obj}); \
+             globalThis.{resolver} = undefined; }}"
+        );
+        let _ = self.set_timeout(script, 0);
+    }
 }
 
 /// Boa-backed [`JsEngine`] (B1). DOM surface (B2/B3/B4):
@@ -438,6 +540,41 @@ impl BoaEngine {
     /// Shared bridge handle (hosts inspect version / drain timers).
     pub fn bridge(&self) -> Arc<Mutex<DomBridge>> {
         Arc::clone(&self.bridge)
+    }
+
+    /// Host→JS IPC delivery (E2): drain queued pushes and invoke the
+    /// page's `window.feather` `onInvoke` handler for each, in order
+    /// (exactly once). Returns the number of pushes delivered.
+    /// If no handler is registered yet the queue is left intact
+    /// (pushes are never dropped before the page can receive them).
+    /// Page `invoke()` promise results are delivered separately: they
+    /// ride the timer queue (`DomBridge::queue_ipc_result`) and run
+    /// on the next `run_event_loop_turn`.
+    pub fn deliver_pending_ipc(&mut self) -> usize {
+        // Probe first: draining without a registered handler would
+        // silently drop pushes queued before `onInvoke` registration.
+        let has_handler = matches!(
+            self.eval("typeof globalThis.__featherOnInvoke === 'function'"),
+            Ok(text) if text == "true"
+        );
+        if !has_handler {
+            return 0;
+        }
+        let pushes = {
+            let bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
+            bridge.drain_ipc_pushes()
+        };
+        let mut delivered = 0usize;
+        for (method, args_json) in pushes {
+            let call = format!("globalThis.__featherOnInvoke({method:?}, {args_json});");
+            if self.eval(&call).is_err() {
+                // Page errors are logged, never propagated (FR-B1);
+                // a throwing handler drops that push (timers posture).
+                tracing::warn!(target: "feather_js", "ipc push handler failed");
+            }
+            delivered += 1;
+        }
+        delivered
     }
 
     /// Run one event-loop turn: due timers + microtasks (B4).
@@ -603,6 +740,144 @@ fn install_dom(context: &mut boa_engine::Context) {
             Attribute::WRITABLE | Attribute::CONFIGURABLE,
         );
     }
+    // E2 host IPC bridge (API-SPEC §3/§4): `window.feather.invoke`
+    // queues one page→host invoke on the bridge and returns a
+    // Promise the host resolves via `queue_ipc_result` (timer-queue
+    // delivery); `window.feather.onInvoke` registers the page
+    // handler for host→JS pushes (stored as
+    // `globalThis.__featherOnInvoke`). The natives are thin: the
+    // host owns gating (F2 sandbox policy), the 16 MB cap (API-SPEC
+    // §4), and JSON-RPC error mapping (-32601 etc.).
+    let feather_obj = ObjectInitializer::new(context)
+        .function(
+            NativeFunction::from_fn_ptr(feather_invoke),
+            js_string!("invoke"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(feather_on_invoke),
+            js_string!("onInvoke"),
+            1,
+        )
+        .build();
+    let _ = context.register_global_property(
+        js_string!("feather"),
+        JsValue::from(feather_obj),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
+}
+
+/// Max queued page→host invokes before the oldest is dropped (E2).
+/// Page promises for dropped invokes simply never resolve (host
+/// thread never blocks on a flooding page); the same 1024 bound
+/// guards the host→JS push queue.
+pub const MAX_QUEUED_IPC: usize = 1024;
+
+/// IPC wire cap in bytes (API-SPEC §4): args/results over 16 MB are
+/// rejected (-32600) instead of forwarded. Enforced host-side in
+/// `feather-webview`'s invoke drain; named here so the bridge and
+/// host share one constant.
+pub const MAX_IPC_BYTES: usize = 16 * 1024 * 1024;
+
+/// Convert a JS value to JSON text for the IPC wire (API-SPEC §4):
+/// primitives directly; objects/arrays via `JSON.stringify` (the
+/// completion-value bridge `value_to_json` degrades objects to
+/// `null`, which would silently corrupt IPC args). Falls back to
+/// `"null"` on any stringify failure (cycles, BigInt, symbols).
+fn js_value_to_json_text(value: &JsValue, ctx: &mut Context) -> String {
+    if value.is_object() {
+        let json_obj = ctx.global_object().get(js_string!("JSON"), ctx);
+        if let Ok(json_obj) = json_obj {
+            if let Some(json) = json_obj.as_object() {
+                if let Ok(method) = json.get(js_string!("stringify"), ctx) {
+                    if let Some(func) = method.as_object() {
+                        if let Ok(out) = func.call(&json_obj, &[value.clone()], ctx) {
+                            if let Some(text) = out.as_string().map(|s| s.to_std_string_escaped()) {
+                                return text;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return "null".to_owned();
+    }
+    value_to_json(value)
+}
+
+/// `window.feather.invoke(method, args)` (E2, API-SPEC §3): queues
+/// one page→host invoke on the bridge (JSON args via
+/// `JSON.stringify`, `undefined` args → `null`) and returns a
+/// Promise. The host drains invokes after the eval turn, gates
+/// them (F2 policy), forwards granted ones as
+/// `WebViewEvent::Ipc`, and resolves/rejects this promise via
+/// `DomBridge::queue_ipc_result` / `queue_ipc_error` (delivered on
+/// the next event-loop turn). A missing/invalid method queues an
+/// empty-method invoke (the host rejects it with -32601; no panic,
+/// no host crash — FR-B1).
+fn feather_invoke(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let method = arg_string(args, 0).unwrap_or_default();
+    let args_json = match args.get(1) {
+        None | Some(v) if v.is_undefined() => "null".to_owned(),
+        Some(v) => js_value_to_json_text(v, ctx),
+    };
+    // Monotonic invoke ids share the bridge seq space with timer
+    // ids (one counter, never repeats within a bridge lifetime), so
+    // promise resolver names can never collide with timer ids.
+    let id = with_bridge(|bridge| bridge.next_ipc_id()).unwrap_or(0);
+    if id > 0 {
+        let _ = with_bridge(|bridge| bridge.push_ipc(id, &method, &args_json));
+    }
+    if id == 0 {
+        // No active bridge (native called outside eval): return a
+        // rejected promise rather than panicking (FR-B1).
+        let promise = JsPromise::reject(
+            JsNativeError::typ().with_message("feather invoke without bridge"),
+            ctx,
+        );
+        let _ = ctx.run_jobs();
+        return Ok(promise.into());
+    }
+    // Create a pending promise; stash its resolve/reject functions
+    // under the well-known per-id global names so the host's
+    // result-delivery script (`queue_ipc_result`/`queue_ipc_error`)
+    // can settle it on the next event-loop turn. JsPromise::new_pending
+    // runs no executor, so the promise stays pending until the host
+    // answers (or the invoke is dropped by the queue cap).
+    let (promise, resolvers) = JsPromise::new_pending(ctx);
+    let resolve_name = format!("__featherResolve{id}");
+    let reject_name = format!("__featherReject{id}");
+    let global = ctx.global_object();
+    let _ = global.set(
+        js_string!(resolve_name),
+        JsValue::from(resolvers.resolve),
+        true,
+        ctx,
+    );
+    let _ = global.set(
+        js_string!(reject_name),
+        JsValue::from(resolvers.reject),
+        true,
+        ctx,
+    );
+    Ok(promise.into())
+}
+
+/// `window.feather.onInvoke(handler)` (E2, API-SPEC §3): registers
+/// the page handler for host→JS pushes. Non-function args are
+/// ignored (no panic); subsequent registration replaces the handler.
+fn feather_on_invoke(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if let Some(handler) = args.first() {
+        if handler.is_callable() {
+            let _ = ctx.global_object().set(
+                js_string!("__featherOnInvoke"),
+                handler.clone(),
+                true,
+                ctx,
+            );
+        }
+    }
+    Ok(JsValue::undefined())
 }
 
 /// Build one Storage view object. `local` selects the backing area
