@@ -13,6 +13,8 @@ use crate::{Error, PaintList, PaintOp};
 use feather_css::{Affine2, Color};
 use feather_layout::Rect;
 
+use std::io::Write as _;
+
 const PDF_HEADER: &[u8] = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
 
 fn escape_pdf_string(s: &str) -> String {
