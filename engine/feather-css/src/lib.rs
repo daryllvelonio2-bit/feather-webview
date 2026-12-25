@@ -1189,28 +1189,27 @@ pub fn parse_color(value: &str) -> Option<Color> {
     if let Some(inner) =
         strip_ascii_case_insensitive_prefix(v, "rgb(").and_then(|s| s.strip_suffix(')'))
     {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() != 3 {
+        // Speedup (lane 22): stream the comma parts instead of
+        // collecting a Vec<&str>; require exactly 3 parts.
+        let mut it = inner.split(',').map(str::trim);
+        let (Some(p0), Some(p1), Some(p2), None) = (it.next(), it.next(), it.next(), it.next())
+        else {
             return None;
-        }
-        let mut ch = [0u8; 3];
-        for (i, p) in parts.iter().enumerate() {
-            ch[i] = parse_channel(p)?;
-        }
+        };
+        let ch = [parse_channel(p0)?, parse_channel(p1)?, parse_channel(p2)?];
         return Some(Color::rgb(ch[0], ch[1], ch[2]));
     }
     if let Some(inner) =
         strip_ascii_case_insensitive_prefix(v, "rgba(").and_then(|s| s.strip_suffix(')'))
     {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() != 4 {
+        let mut it = inner.split(',').map(str::trim);
+        let (Some(p0), Some(p1), Some(p2), Some(p3), None) =
+            (it.next(), it.next(), it.next(), it.next(), it.next())
+        else {
             return None;
-        }
-        let mut ch = [0u8; 3];
-        for (i, p) in parts.iter().take(3).enumerate() {
-            ch[i] = parse_channel(p)?;
-        }
-        let alpha: f32 = parts[3].parse().ok()?;
+        };
+        let ch = [parse_channel(p0)?, parse_channel(p1)?, parse_channel(p2)?];
+        let alpha: f32 = p3.parse().ok()?;
         let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
         return Some(Color {
             r: ch[0],
@@ -1222,13 +1221,14 @@ pub fn parse_color(value: &str) -> Option<Color> {
     if let Some(inner) =
         strip_ascii_case_insensitive_prefix(v, "hsl(").and_then(|s| s.strip_suffix(')'))
     {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() != 3 {
+        let mut it = inner.split(',').map(str::trim);
+        let (Some(p0), Some(p1), Some(p2), None) = (it.next(), it.next(), it.next(), it.next())
+        else {
             return None;
-        }
-        let h: f32 = parts[0].parse().ok()?;
-        let s: f32 = parts[1].trim_end_matches('%').parse::<f32>().ok()? / 100.0;
-        let l: f32 = parts[2].trim_end_matches('%').parse::<f32>().ok()? / 100.0;
+        };
+        let h: f32 = p0.parse().ok()?;
+        let s: f32 = p1.trim_end_matches('%').parse::<f32>().ok()? / 100.0;
+        let l: f32 = p2.trim_end_matches('%').parse::<f32>().ok()? / 100.0;
         return Some(hsl_to_rgb(h, s, l));
     }
     named_color(v)
@@ -1368,12 +1368,25 @@ fn split_number_unit(v: &str) -> Option<(&str, &str)> {
 
 /// Expand `margin`/`padding` (1–4 values) into TRBL declarations.
 pub fn expand_box_shorthand(property: &str, value: &str, important: bool) -> Vec<Declaration> {
-    let parts: Vec<&str> = value.split_whitespace().collect();
-    let vals: Vec<Length> = parts.iter().filter_map(|p| parse_length(p)).collect();
-    if vals.len() != parts.len() || vals.is_empty() || vals.len() > 4 {
+    // Speedup (lane 22): parse the 1–4 lengths into a fixed array
+    // instead of two collecting Vecs (parts + vals); any unparseable
+    // token or a count outside 1..=4 still drops the declaration.
+    let mut vals = [Length::Px(0.0); 4];
+    let mut count = 0usize;
+    for part in value.split_whitespace() {
+        if count >= 4 {
+            return Vec::new();
+        }
+        let Some(len) = parse_length(part) else {
+            return Vec::new();
+        };
+        vals[count] = len;
+        count += 1;
+    }
+    if count == 0 {
         return Vec::new();
     }
-    let (t, r, b, l) = match vals.len() {
+    let (t, r, b, l) = match count {
         1 => (vals[0], vals[0], vals[0], vals[0]),
         2 => (vals[0], vals[1], vals[0], vals[1]),
         3 => (vals[0], vals[1], vals[2], vals[1]),
@@ -1421,12 +1434,24 @@ pub fn expand_logical_box_shorthand(
     value: &str,
     important: bool,
 ) -> Vec<Declaration> {
-    let parts: Vec<&str> = value.split_whitespace().collect();
-    let vals: Vec<Length> = parts.iter().filter_map(|p| parse_length(p)).collect();
-    if vals.len() != parts.len() || vals.is_empty() || vals.len() > 2 {
+    // Speedup (lane 22): fixed-array parse, no collecting Vecs (same
+    // shape as `expand_box_shorthand`); bad/>2-value decls drop.
+    let mut vals = [Length::Px(0.0); 2];
+    let mut count = 0usize;
+    for part in value.split_whitespace() {
+        if count >= 2 {
+            return Vec::new();
+        }
+        let Some(len) = parse_length(part) else {
+            return Vec::new();
+        };
+        vals[count] = len;
+        count += 1;
+    }
+    if count == 0 {
         return Vec::new();
     }
-    let (start, end) = if vals.len() == 1 {
+    let (start, end) = if count == 1 {
         (vals[0], vals[0])
     } else {
         (vals[0], vals[1])
@@ -1535,22 +1560,51 @@ fn logical_physical(property: &str, direction: Direction) -> Option<(&'static st
 
 /// Strip CSS comments `/* ... */` (unterminated → drop to EOF).
 fn strip_comments(css: &str) -> String {
+    // Speedup (lane 22): scan the UTF-8 bytes in place and retain the
+    // comment-free ranges of the original sheet instead of collecting
+    // every char into a Vec<char> and pushing char-by-char. `/*`/`*/`
+    // are ASCII, so they can never occur inside a multi-byte scalar;
+    // slicing on those byte offsets is always on char boundaries and
+    // yields byte-identical output.
+    let bytes = css.as_bytes();
     let mut out = String::with_capacity(css.len());
-    let bytes: Vec<char> = css.chars().collect();
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == '/' && bytes[i + 1] == '*' {
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            out.push_str(&css[seg_start..i]);
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == '*' && bytes[i + 1] == '/') {
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 i += 1;
             }
             i = (i + 2).min(bytes.len());
+            seg_start = i;
         } else {
-            out.push(bytes[i]);
             i += 1;
         }
     }
+    out.push_str(&css[seg_start..]);
     out
+}
+
+/// Byte offset of a trailing `!important` in `value` (the last
+/// occurrence, ASCII-case-insensitive — the same match the old
+/// lowercased-copy `rfind` found), or `None`. Allocation-free.
+fn find_important_suffix(value: &str) -> Option<usize> {
+    const NEEDLE: &[u8] = b"!important";
+    let bytes = value.as_bytes();
+    if bytes.len() < NEEDLE.len() {
+        return None;
+    }
+    let mut end = bytes.len();
+    while end >= NEEDLE.len() {
+        let start = end - NEEDLE.len();
+        if bytes[start..end].eq_ignore_ascii_case(NEEDLE) {
+            return Some(start);
+        }
+        end -= 1;
+    }
+    None
 }
 
 /// Parse a declaration block (`a: b; c: d !important`) tolerantly.
@@ -1568,13 +1622,18 @@ pub fn parse_declarations(block: &str) -> Vec<Declaration> {
         if property.is_empty() {
             continue;
         }
-        let mut value = piece[colon + 1..].trim().to_string();
-        let mut important = false;
-        let lower = value.to_ascii_lowercase();
-        if let Some(pos) = lower.rfind("!important") {
-            important = true;
-            value = value[..pos].trim().to_string();
-        }
+        // Speedup (lane 22): find a trailing `!important` in the
+        // trimmed value slice with an ASCII-case-insensitive backward
+        // scan instead of lowercasing the whole value into a second
+        // String on every declaration. The owned value is allocated
+        // once, directly from the pre-`!` slice (no second
+        // trim+to_string copy either).
+        let raw_value = piece[colon + 1..].trim();
+        let (value_slice, important) = match find_important_suffix(raw_value) {
+            Some(pos) => (raw_value[..pos].trim_end(), true),
+            None => (raw_value, false),
+        };
+        let value = value_slice.to_string();
         match property.as_str() {
             "margin" | "padding" => {
                 out.extend(expand_box_shorthand(&property, &value, important));
@@ -1680,7 +1739,8 @@ fn expand_border_shorthand(property: &str, value: &str, important: bool) -> Vec<
     let mut style: Option<BorderStyle> = None;
     let mut color: Option<Color> = None;
     for token in value.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
+        // Speedup (lane 22): compare in place instead of allocating a
+        // lowercased copy of every token just for this one check.
         if style.is_none() {
             if let Some(s) = parse_border_style(token) {
                 style = Some(s);
@@ -3947,6 +4007,65 @@ mod tests {
         assert_eq!(parse_color("rgb(1, 2, 3)"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(parse_length("2em"), Some(Length::Em(2.0)));
         assert_eq!(parse_length("50%"), Some(Length::Percent(50.0)));
+    }
+
+    #[test]
+    fn lane22_declaration_and_color_parse_lossless() {
+        // `!important` suffix: case-insensitive, last occurrence wins,
+        // surrounding whitespace trimmed — same results as the old
+        // lowercased-copy scan, one owned copy per value.
+        let d = parse_declarations("color: red !IMPORTANT; margin: 1px 2px !important");
+        assert_eq!(d.len(), 5); // color + 4 margin longhands
+        assert!(d.iter().all(|x| x.important));
+        let color = d.iter().find(|x| x.property == "color").expect("color");
+        assert_eq!(color.value, "red");
+        let none = parse_declarations("color: red");
+        assert!(!none[0].important);
+        assert_eq!(none[0].value, "red");
+        // A `!important` that is not at the end still strips (legacy
+        // `rfind` semantics): value keeps only what precedes it.
+        let mid = parse_declarations("color: red !important blue");
+        assert!(mid[0].important);
+        assert_eq!(mid[0].value, "red");
+        // Comment stripping is byte-identical, incl. multi-byte chars
+        // around/inside comments and an unterminated trailing comment.
+        assert_eq!(strip_comments("a/*x*/bé/*y*/c"), "abéc");
+        assert_eq!(strip_comments("a/*unterminated"), "a");
+        assert_eq!(strip_comments("héllo"), "héllo");
+        assert_eq!(strip_comments(""), "");
+        // Functional colors: exact arity enforced without collecting.
+        assert_eq!(parse_color("rgb(1,2,3)"), Some(Color::rgb(1, 2, 3)));
+        assert_eq!(parse_color("rgb(1,2)"), None);
+        assert_eq!(parse_color("rgb(1,2,3,4)"), None);
+        assert_eq!(
+            parse_color("rgba(1, 2, 3, 0.5)"),
+            Some(Color {
+                r: 1,
+                g: 2,
+                b: 3,
+                a: 128,
+            })
+        );
+        assert_eq!(parse_color("rgba(1,2,3)"), None);
+        assert_eq!(
+            parse_color("hsl(0, 100%, 50%)"),
+            Some(Color::rgb(255, 0, 0))
+        );
+        // Box shorthand: fixed-array parse keeps drop semantics.
+        assert_eq!(expand_box_shorthand("margin", "1px bogus", false).len(), 0);
+        assert_eq!(
+            expand_box_shorthand("margin", "1px 2px 3px 4px 5px", false).len(),
+            0
+        );
+        assert_eq!(expand_box_shorthand("margin", "1px 2px", false).len(), 4);
+        assert_eq!(
+            expand_logical_box_shorthand("margin-inline", "1px 2px 3px", false).len(),
+            0
+        );
+        assert_eq!(
+            expand_logical_box_shorthand("margin-inline", "1px", false).len(),
+            2
+        );
     }
 
     #[test]
