@@ -1122,22 +1122,9 @@ fn cache_control_has_token(value: &str, name: &str) -> bool {
 /// allocation (speedup lane 10; was `Vec<String>` via
 /// `cache_control_directives`). Bare names plus `name=value` forms;
 /// callers match names case-insensitively and read values via
-/// [`cc_directive_value`].
+/// [`cc_directive_from_headers`] (lane 23).
 fn cache_control_directives(value: &str) -> impl Iterator<Item = &str> {
     value.split(',').map(str::trim).filter(|p| !p.is_empty())
-}
-
-fn cc_directive_value<'a>(directives: &'a [&'a str], name: &str) -> Option<&'a str> {
-    directives.iter().find_map(|d| {
-        let (n, v) = d.split_once('=')?;
-        n.trim()
-            .eq_ignore_ascii_case(name)
-            .then_some(v.trim().trim_matches('"'))
-    })
-}
-
-fn cc_has(directives: &[&str], name: &str) -> bool {
-    directives.iter().any(|d| cc_token_is(d, name))
 }
 
 // Speedup (lane 23): header-name lookup over a header list without
@@ -2154,16 +2141,32 @@ mod tests {
 
     #[test]
     fn cache_control_borrowed_directives_parse_like_before() {
-        // Borrowed-token form used by fresh_until_for/cacheable_copy:
-        // values keep quotes stripped, names match case-insensitively.
-        let cc: Vec<&str> = cache_control_directives("MAX-AGE = \"60\" , no-store").collect();
-        assert_eq!(cc_directive_value(&cc, "max-age"), Some("60"));
-        assert!(cc_has(&cc, "no-store"));
-        assert!(!cc_has(&cc, "private"));
-        assert_eq!(cc_directive_value(&cc, "s-maxage"), None);
-        let empty: Vec<&str> = cache_control_directives("").collect();
-        assert!(empty.is_empty());
-        assert_eq!(cc_directive_value(&empty, "max-age"), None);
+        // Lane 23: header-streaming form used by
+        // fresh_until_for/cacheable_copy: values keep quotes
+        // stripped, names match case-insensitively, document order.
+        let headers = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(n, v)| ((*n).into(), (*v).into()))
+                .collect::<Vec<(String, String)>>()
+        };
+        let hdrs = headers(&[("Cache-Control", "MAX-AGE = \"60\" , no-store")]);
+        assert_eq!(
+            cc_directive_from_headers(&hdrs, "cache-control", "max-age"),
+            Some("60")
+        );
+        assert!(cc_has_in_headers(&hdrs, "cache-control", "no-store"));
+        assert!(!cc_has_in_headers(&hdrs, "cache-control", "private"));
+        assert_eq!(
+            cc_directive_from_headers(&hdrs, "cache-control", "s-maxage"),
+            None
+        );
+        assert!(cache_control_directives("").next().is_none());
+        let empty: Vec<(String, String)> = Vec::new();
+        assert_eq!(
+            cc_directive_from_headers(&empty, "cache-control", "max-age"),
+            None
+        );
     }
 
     #[test]
