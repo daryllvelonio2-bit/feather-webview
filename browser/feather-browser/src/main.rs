@@ -7,7 +7,8 @@
 //! the Android consumer shell (M2) is the first of these.
 //!
 //! Foundation stub (W-0011): the binary parses the API-SPEC §5 CLI surface
-//! and reports status; the windowed shell lands at P3/M2.
+//! and reports status; the windowed shell lands at P3/M2. G1 leg:
+//! `--focus-order` dumps the engine tab order (public API only).
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -22,6 +23,7 @@ Options:
   --dump-dom               print the DOM of the loaded page (P0)
   --reader                 print reader-mode text and exit (D8)
   --find=QUERY             print find-in-page match offsets and exit (D5)
+  --focus-order            print Tab-order node ids and exit (G1)
   --cdp                    enable the DevTools CDP-subset endpoint (E6, host opt-in)
   --screenshot=PATH        write a screenshot to PATH (P0)
   --print-pdf=PATH         print to PDF at PATH (P3)
@@ -50,6 +52,7 @@ struct Options {
     dump_dom: bool,
     reader: bool,
     find: Option<String>,
+    focus_order: bool,
     cdp: bool,
     screenshot: Option<String>,
     print_pdf: Option<String>,
@@ -85,6 +88,8 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.reader = true;
         } else if let Some(v) = arg.strip_prefix("--find=") {
             opts.find = Some(v.to_owned());
+        } else if arg == "--focus-order" {
+            opts.focus_order = true;
         } else if arg == "--cdp" {
             opts.cdp = true;
         } else if let Some(v) = arg.strip_prefix("--permissions=") {
@@ -265,6 +270,14 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
+    // G1 keyboard leg (shell): engine tab order only; the windowed
+    // Tab handling + visible focus ring land with the P3 shell UI.
+    if opts.focus_order {
+        for id in webview.tab_order() {
+            println!("{id}");
+        }
+        return ExitCode::SUCCESS;
+    }
 
     let (width, height, _rgba) = webview.render_offscreen();
     println!(
@@ -391,5 +404,14 @@ mod tests {
         assert!(parse_args(&["--proxy=".into()]).is_err());
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert_eq!(plain.proxy, None);
+    }
+
+    #[test]
+    fn parses_g1_focus_order_flag() {
+        let opts =
+            parse_args(&["--focus-order".into(), "https://example.org".into()]).expect("parse");
+        assert!(opts.focus_order);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.focus_order);
     }
 }

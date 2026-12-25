@@ -30,6 +30,16 @@ table TBD per platform host; Orca smoke on Linux is an X5 follow-up).
 + `tabindex`) for G1/X5 keyboard legs. Platform event plumbing is NOT
 yet wired — no Orca/TalkBack claim is made by this leg.
 
+**G1 leg (engine seam):** sequential tab order follows HTML rules —
+positive `tabindex` first, then document order; `display:none`
+subtrees, `disabled` controls, `tabindex<0`, `input[type=hidden]`,
+and `<a>` without `href` are skipped. `WebView::tab_order()` /
+`move_focus(backward)` (Tab/Shift-Tab with wrap, no traps) /
+`focused_node()` / `clear_focus()` (Esc) + `autofocus` on load
+provide the keyboard cursor; the visible focus ring, shell key
+handling, skip links, and the manual keyboard pass remain
+follow-ups — G1 stays IN_PROGRESS, no PASS claimed.
+
 ## 4. Input
 - Touch first on mobile (tap/scroll/pinch-zoom from M1/P0; ≥44px shell
   targets), mouse + keyboard on desktop, IME (hardware + soft keyboard)

@@ -1004,33 +1004,122 @@ pub fn focusable_nodes(
     doc: &feather_dom::Document,
     styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
 ) -> Vec<feather_dom::NodeId> {
-    let mut out = Vec::new();
+    tab_order_nodes(doc, styles)
+}
+
+/// Tab-order nodes with ACCESSIBILITY §1 semantics (G1 leg).
+///
+/// A node is in the sequential (Tab) order when it is visible (no
+/// `display:none` on itself or any ancestor), is not `disabled`,
+/// and is either a natively focusable element (`a[href]`, `button`,
+/// `input` other than `type=hidden`, `select`, `textarea`) or
+/// carries a valid `tabindex` ≥ 0. Positive `tabindex` values come
+/// first (ascending, document order breaks ties), then all
+/// `tabindex=0`/native stops in document order — the HTML
+/// sequential-focus ordering. `tabindex=-1` (programmatic-only)
+/// and unparseable values never enter the Tab order. `<a>` without
+/// `href` is not focusable. Never panics on hostile markup.
+pub fn tab_order_nodes(
+    doc: &feather_dom::Document,
+    styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+) -> Vec<feather_dom::NodeId> {
+    // (tabindex key, document position, node): key 0 = natural order.
+    let mut stops: Vec<(i64, usize, feather_dom::NodeId)> = Vec::new();
+    let mut position = 0usize;
     fn walk(
         doc: &feather_dom::Document,
         styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
         id: feather_dom::NodeId,
-        out: &mut Vec<feather_dom::NodeId>,
+        ancestor_hidden: bool,
+        position: &mut usize,
+        stops: &mut Vec<(i64, usize, feather_dom::NodeId)>,
     ) {
-        let tag = doc.tag_name(id).to_ascii_lowercase();
-        let hidden = styles
-            .get(&id)
-            .map(|s| s.display == feather_css::Display::None)
-            .unwrap_or(false);
+        let hidden = ancestor_hidden
+            || styles
+                .get(&id)
+                .map(|s| s.display == feather_css::Display::None)
+                .unwrap_or(false);
         if !hidden {
-            let focusable = matches!(
-                tag.as_str(),
-                "a" | "button" | "input" | "select" | "textarea"
-            ) || doc.get_attr(id, "tabindex").is_some();
-            if focusable {
-                out.push(id)
+            let tag = doc.tag_name(id).to_ascii_lowercase();
+            let disabled = doc.get_attr(id, "disabled").is_some();
+            let tabindex = doc
+                .get_attr(id, "tabindex")
+                .and_then(|v| v.trim().parse::<i64>().ok());
+            let sequential = match tabindex {
+                Some(v) if v >= 0 => Some(v),
+                Some(_) => None, // programmatic-only (tabindex<0)
+                None => {
+                    let native = match tag.as_str() {
+                        "button" | "select" | "textarea" => true,
+                        "input" => doc
+                            .get_attr(id, "type")
+                            .map(|t| !t.eq_ignore_ascii_case("hidden"))
+                            .unwrap_or(true),
+                        "a" => doc.get_attr(id, "href").is_some(),
+                        _ => false,
+                    };
+                    if native {
+                        Some(0)
+                    } else {
+                        None
+                    }
+                }
+            };
+            if !disabled {
+                if let Some(tabindex) = sequential {
+                    stops.push((tabindex, *position, id));
+                }
             }
         }
+        *position += 1;
         for &ch in doc.children_of(id) {
-            walk(doc, styles, ch, out)
+            walk(doc, styles, ch, hidden, position, stops)
         }
     }
-    walk(doc, styles, doc.document_node(), &mut out);
-    out
+    walk(
+        doc,
+        styles,
+        doc.document_node(),
+        false,
+        &mut position,
+        &mut stops,
+    );
+    stops.sort_by(|a, b| match (a.0 > 0, b.0 > 0) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => a.0.cmp(&b.0).then(a.1.cmp(&b.1)),
+    });
+    stops.into_iter().map(|(_, _, id)| id).collect()
+}
+
+/// First `autofocus` target (G1): the first element in document
+/// order carrying an `autofocus` attribute that is also in the
+/// sequential tab order (visible, enabled). `None` when the page
+/// declares no autofocus target. Never panics.
+pub fn autofocus_target(
+    doc: &feather_dom::Document,
+    styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+) -> Option<feather_dom::NodeId> {
+    let order = tab_order_nodes(doc, styles);
+    if order.is_empty() {
+        return None;
+    }
+    fn walk(
+        doc: &feather_dom::Document,
+        order: &[feather_dom::NodeId],
+        id: feather_dom::NodeId,
+    ) -> Option<feather_dom::NodeId> {
+        if doc.get_attr(id, "autofocus").is_some() && order.contains(&id) {
+            return Some(id);
+        }
+        for &ch in doc.children_of(id) {
+            if let Some(found) = walk(doc, order, ch) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    walk(doc, &order, doc.document_node())
 }
 
 pub fn sample_page_animations(
@@ -1258,6 +1347,13 @@ pub struct WebView {
     /// direct. Runtime changes rebuild the loader (see
     /// [`WebView::set_proxy`]) so they take effect on later loads.
     proxy: Option<ProxyConfig>,
+    /// Keyboard focus cursor (G1, ACCESSIBILITY §1): the currently
+    /// focused node in sequential tab order, or `None` before any
+    /// Tab/autofocus. Reset on every load (stale ids never survive a
+    /// new document); `focused_node()` revalidates against the live
+    /// tab order so a cursor stranded by JS DOM mutation reads as
+    /// unfocused instead of pointing at a vanished node.
+    focused_node_id: Option<feather_dom::NodeId>,
     stylesheet_snapshot: feather_css::Stylesheet,
 }
 
@@ -1308,6 +1404,7 @@ impl WebView {
             stylesheet_text: String::new(),
             https_only: builder.https_only,
             proxy: builder.proxy.clone(),
+            focused_node_id: None,
             stylesheet_snapshot: feather_css::Stylesheet::default(),
         }
     }
@@ -1653,6 +1750,11 @@ impl WebView {
         }
         let found_title = doc.title();
         self.document = doc;
+        // G1 focus leg: a new document starts unfocused, then the
+        // first visible `autofocus` element in tab order takes
+        // focus (HTML autofocus processing). Stale ids from the
+        // previous document can never leak into the new one.
+        self.focused_node_id = autofocus_target(&self.document, &self.styles);
         if let Some(title) = &found_title {
             if self.title.as_deref() != Some(title.as_str()) {
                 self.emit(WebViewEvent::TitleChanged(title.clone()));
@@ -1993,6 +2095,7 @@ impl WebView {
     pub fn close(&mut self) {
         self.closed = true;
         self.pending_permissions.clear();
+        self.focused_node_id = None;
     }
 
     /// Whether JavaScript is enabled for this webview.
@@ -2175,6 +2278,61 @@ impl WebView {
     /// Autofocusable/interactive nodes in tab order (X5/G2-lite).
     pub fn focusable_nodes(&self) -> Vec<feather_dom::NodeId> {
         focusable_nodes(&self.document, &self.styles)
+    }
+
+    /// Sequential tab order (G1, ACCESSIBILITY §1): positive
+    /// `tabindex` stops first (ascending), then document order.
+    /// Hidden subtrees, `disabled` controls, `tabindex<0`, invalid
+    /// `tabindex` values, `input[type=hidden]`, and `<a>` without
+    /// `href` are excluded. Same list as `focusable_nodes()`.
+    pub fn tab_order(&self) -> Vec<feather_dom::NodeId> {
+        tab_order_nodes(&self.document, &self.styles)
+    }
+
+    /// Currently focused node (G1), if any. Revalidated against the
+    /// live tab order: a focus cursor stranded by JS DOM mutation
+    /// (node removed/hidden/disabled) reads as `None`, never a
+    /// stale `NodeId`.
+    pub fn focused_node(&self) -> Option<feather_dom::NodeId> {
+        let focused = self.focused_node_id?;
+        if self.closed {
+            return None;
+        }
+        self.tab_order().into_iter().find(|id| *id == focused)
+    }
+
+    /// Move keyboard focus (G1): `false` = Tab (next stop),
+    /// `true` = Shift-Tab (previous stop), wrapping at both ends
+    /// (ACCESSIBILITY §1: no keyboard traps). From no focus, Tab
+    /// takes the first stop and Shift-Tab the last. Returns the
+    /// newly focused node, or `None` when the page has no tab
+    /// stops. The host maps Tab/Shift-Tab key events here and
+    /// renders the focus ring from `focused_node()`.
+    pub fn move_focus(&mut self, backward: bool) -> Option<feather_dom::NodeId> {
+        let order = self.tab_order();
+        if order.is_empty() {
+            self.focused_node_id = None;
+            return None;
+        }
+        let current = self
+            .focused_node_id
+            .and_then(|cur| order.iter().position(|id| *id == cur));
+        let next = match (current, backward) {
+            (Some(i), false) => (i + 1) % order.len(),
+            (Some(0), true) => order.len() - 1,
+            (Some(i), true) => i - 1,
+            (None, false) => 0,
+            (None, true) => order.len() - 1,
+        };
+        self.focused_node_id = Some(order[next]);
+        self.focused_node_id
+    }
+
+    /// Clear keyboard focus (G1): Esc / blur path
+    /// (ACCESSIBILITY §1). Focus returns to nothing until the next
+    /// Tab or load; `move_focus` from here restarts at an end.
+    pub fn clear_focus(&mut self) {
+        self.focused_node_id = None;
     }
 
     /// Find-in-page (D5, FR-D3): all case-insensitive matches of

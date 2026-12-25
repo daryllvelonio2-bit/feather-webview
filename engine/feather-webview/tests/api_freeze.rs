@@ -17,14 +17,17 @@ use feather_webview::{
 
 #[test]
 fn freeze_builder_full_construction_and_fields() {
-    // Frozen: all fifteen fields settable directly (clippy needless_update
-    // forbids a `..new()` spread when every field is named), and
-    // `new()` defaults (size 1280x800, javascript_enabled true) below.
+    // Frozen: all sixteen fields settable directly (clippy
+    // needless_update forbids a `..new()` spread when every field is
+    // named), and `new()` defaults (size 1280x800,
+    // javascript_enabled true) below.
     // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale),
     // the F3 field (third_party_cookies), the F4 field (https_only),
     // the F5 field (permission_policy), the A13 field
     // (color_scheme), and the C6 field (proxy) pinned here so
-    // adding a field breaks this freeze lock first.
+    // adding a field breaks this freeze lock first. G1 adds no
+    // builder field (focus order is derived from the document,
+    // cursor starts unfocused).
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
         size: (320, 200),
@@ -131,6 +134,24 @@ fn freeze_method_signatures_and_stub_semantics() {
     webview.go_back();
     webview.go_forward();
     webview.reload();
+    // G1 freeze lock: no autofocus → unfocused; Tab starts at the
+    // first stop, Shift-Tab wraps. (Detailed G1 coverage in
+    // g1_keyboard.rs.)
+    assert_eq!(webview.focused_node(), None);
+    webview
+        .load_html(
+            "<button id=\"g1a\">A</button><a href=\"/b\" id=\"g1b\">B</a>",
+            None,
+        )
+        .expect("g1 load");
+    assert_eq!(webview.focused_node(), None);
+    assert_eq!(webview.tab_order().len(), 2);
+    let first = webview.move_focus(false).expect("g1 tab");
+    assert_eq!(webview.document().get_attr(first, "id"), Some("g1a"));
+    assert_eq!(webview.focused_node(), Some(first));
+    webview.clear_focus();
+    assert_eq!(webview.focused_node(), None);
+    assert!(webview.move_focus(true).is_some());
     webview.set_paused(true);
     assert!(webview.is_paused());
     webview.set_paused(false);
