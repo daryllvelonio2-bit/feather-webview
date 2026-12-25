@@ -49,6 +49,15 @@ impl WebStorage {
             .map(|(k, v)| k.chars().count() + v.chars().count())
             .sum()
     }
+
+    /// The local or session origin map selected by `local`.
+    fn local_or_session(&self, local: bool) -> &std::collections::BTreeMap<String, StorageArea> {
+        if local {
+            &self.local
+        } else {
+            &self.session
+        }
+    }
 }
 
 /// Max chars per area (B7 quota leg). Exceeding it throws a
@@ -307,16 +316,23 @@ impl DomBridge {
     fn storage_set(&self, local: bool, key: String, value: String) -> Result<(), &'static str> {
         let origin = self.page_origin();
         let mut guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
-        let areas = if local {
-            &mut guard.local
-        } else {
-            &mut guard.session
-        };
-        let area = areas.entry(origin).or_default();
-        let replaced = area.get(&key).map(|old| old.chars().count()).unwrap_or(0);
+        // Compute both quota projections from immutable borrows
+        // BEFORE taking the mutable area borrow (E0502 otherwise:
+        // `area` mutably borrows `guard` while the local-total scan
+        // needs `guard.local`).
+        let area_usage = guard
+            .local_or_session(local)
+            .get(&origin)
+            .map(WebStorage::usage)
+            .unwrap_or(0);
+        let replaced = guard
+            .local_or_session(local)
+            .get(&origin)
+            .and_then(|a| a.get(&key))
+            .map(|old| old.chars().count())
+            .unwrap_or(0);
         let added = key.chars().count() + value.chars().count();
-        let projected = WebStorage::usage(area) - replaced + added;
-        if projected > MAX_STORAGE_CHARS {
+        if area_usage - replaced + added > MAX_STORAGE_CHARS {
             return Err("quota exceeded");
         }
         if local {
@@ -324,14 +340,17 @@ impl DomBridge {
                 .local
                 .iter()
                 .map(|(_, a)| WebStorage::usage(a))
-                .sum::<usize>()
-                - replaced
-                + added;
-            if total > MAX_LOCAL_TOTAL_CHARS {
+                .sum::<usize>();
+            if total - replaced + added > MAX_LOCAL_TOTAL_CHARS {
                 return Err("quota exceeded");
             }
         }
-        area.insert(key, value);
+        let areas = if local {
+            &mut guard.local
+        } else {
+            &mut guard.session
+        };
+        areas.entry(origin).or_default().insert(key, value);
         Ok(())
     }
 

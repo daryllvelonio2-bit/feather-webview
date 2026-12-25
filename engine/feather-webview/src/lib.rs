@@ -341,12 +341,60 @@ fn storage_origin_key(url: &str) -> String {
 
 /// Persisted local-storage document (`<data_dir>/storage/local.json`,
 /// DATA-MODEL §5: per-origin JSON + `schema: 1`). Session areas are
-/// never written.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+/// never written. Hand-implemented (de)serialization via the
+/// already-linked `serde_json::Value` — this crate depends on
+/// `serde_json` but NOT on `serde` itself, so `serde::Serialize`
+/// derives are unavailable (run 51774199476 size/android E0433).
 struct LocalStorageFile {
     schema: u32,
-    #[serde(default)]
     origins: std::collections::BTreeMap<String, StorageArea>,
+}
+
+impl LocalStorageFile {
+    fn to_json(&self) -> serde_json::Value {
+        let mut origins = serde_json::Map::new();
+        for (origin, area) in &self.origins {
+            let mut entries = serde_json::Map::new();
+            for (key, value) in area.iter() {
+                let _ = entries.insert(key.clone(), serde_json::Value::String(value.clone()));
+            }
+            let _ = origins.insert(origin.clone(), serde_json::Value::Object(entries));
+        }
+        let mut root = serde_json::Map::new();
+        let _ = root.insert("schema".to_owned(), serde_json::Value::from(self.schema));
+        let _ = root.insert("origins".to_owned(), serde_json::Value::Object(origins));
+        serde_json::Value::Object(root)
+    }
+
+    fn from_json(text: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        let obj = value.as_object()?;
+        let schema = obj.get("schema")?.as_u64()?;
+        if schema > u32::MAX as u64 {
+            return None;
+        }
+        let mut origins = std::collections::BTreeMap::new();
+        if let Some(origins_obj) = obj.get("origins") {
+            let origins_obj = origins_obj.as_object()?;
+            for (origin, area_value) in origins_obj {
+                let area_obj = area_value.as_object()?;
+                let mut area = StorageArea::new();
+                for (key, entry) in area_obj {
+                    match entry {
+                        serde_json::Value::String(s) => {
+                            let _ = area.insert(key.clone(), s.clone());
+                        }
+                        _ => return None,
+                    }
+                }
+                let _ = origins.insert(origin.clone(), area);
+            }
+        }
+        Some(Self {
+            schema: schema as u32,
+            origins,
+        })
+    }
 }
 
 fn storage_file_path(data_dir: &std::path::Path) -> std::path::PathBuf {
@@ -366,8 +414,8 @@ fn load_local_storage(
     let Ok(text) = std::fs::read_to_string(&path) else {
         return std::collections::BTreeMap::new();
     };
-    match serde_json::from_str::<LocalStorageFile>(&text) {
-        Ok(file) if file.schema == 1 => file.origins,
+    match LocalStorageFile::from_json(&text) {
+        Some(file) if file.schema == 1 => file.origins,
         _ => {
             let bak = path.with_extension("json.bak");
             let _ = std::fs::rename(&path, &bak);
@@ -395,7 +443,7 @@ fn persist_local_storage(
         schema: 1,
         origins: local.clone(),
     };
-    let Ok(text) = serde_json::to_string(&file) else {
+    let Ok(text) = serde_json::to_string(&file.to_json()) else {
         return;
     };
     let tmp = path.with_extension("json.tmp");
@@ -1881,6 +1929,7 @@ impl WebView {
         }
         #[cfg(not(feature = "js"))]
         {
+            let _ = script;
             Err(Error::Js("javascript support not compiled in".into()))
         }
     }
