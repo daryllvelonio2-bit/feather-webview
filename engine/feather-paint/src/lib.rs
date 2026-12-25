@@ -314,6 +314,87 @@ pub fn translated(list: PaintList, dx: f32, dy: f32) -> PaintList {
     }
 }
 
+/// Scale every op (and the damage rect) about the origin by `scale`
+/// (D6 zoom leg, FR-D5): rects/positions/font sizes/border widths/
+/// shadow params grow linearly, so a zoomed page re-rasterizes bigger
+/// instead of the host merely upscaling pixels. Zoom 1.0 and
+/// non-finite/zero scales are the identity (no behavior change).
+pub fn scaled(list: PaintList, scale: f32) -> PaintList {
+    if scale == 1.0 || !scale.is_finite() || scale <= 0.0 {
+        return list;
+    }
+    fn scale_rect(rect: Rect, s: f32) -> Rect {
+        Rect {
+            x: rect.x * s,
+            y: rect.y * s,
+            width: rect.width * s,
+            height: rect.height * s,
+        }
+    }
+    let mut ops = Vec::with_capacity(list.ops.len());
+    for op in list.ops {
+        ops.push(match op {
+            PaintOp::FillRect { rect, color } => PaintOp::FillRect {
+                rect: scale_rect(rect, scale),
+                color,
+            },
+            PaintOp::Border {
+                rect,
+                widths,
+                colors,
+            } => PaintOp::Border {
+                rect: scale_rect(rect, scale),
+                widths: (
+                    widths.0 * scale,
+                    widths.1 * scale,
+                    widths.2 * scale,
+                    widths.3 * scale,
+                ),
+                colors,
+            },
+            PaintOp::BoxShadow {
+                rect,
+                offset_x,
+                offset_y,
+                blur_radius,
+                spread_radius,
+                color,
+            } => PaintOp::BoxShadow {
+                rect: scale_rect(rect, scale),
+                offset_x: offset_x * scale,
+                offset_y: offset_y * scale,
+                blur_radius: blur_radius * scale,
+                spread_radius: spread_radius * scale,
+                color,
+            },
+            PaintOp::Image { rect, src, opacity } => PaintOp::Image {
+                rect: scale_rect(rect, scale),
+                src,
+                opacity,
+            },
+            PaintOp::TextRun {
+                x,
+                y,
+                text,
+                color,
+                font_size,
+                bold,
+            } => PaintOp::TextRun {
+                x: x * scale,
+                y: y * scale,
+                text,
+                color,
+                font_size: font_size * scale,
+                bold,
+            },
+        });
+    }
+    PaintList {
+        ops,
+        damage: scale_rect(list.damage, scale),
+    }
+}
+
 /// Pack a color into u32 RGBA (0xRRGGBBAA).
 pub fn pack_rgba(c: Color) -> u32 {
     ((c.r as u32) << 24) | ((c.g as u32) << 16) | ((c.b as u32) << 8) | c.a as u32

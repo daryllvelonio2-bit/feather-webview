@@ -25,6 +25,7 @@ Options:
   --screenshot=PATH        write a screenshot to PATH (P0)
   --print-pdf=PATH         print to PDF at PATH (P3)
   --width=N --height=N     viewport size in pixels
+  --zoom=F                 page zoom factor 0.25-5.0, e.g. 1.5 (D6)
   --no-js                  run with JavaScript disabled (static viewer)
   --reduced-motion         honor prefers-reduced-motion (X5)
   --locale=TAG             UI locale tag, e.g. de (G5)
@@ -48,6 +49,7 @@ struct Options {
     print_pdf: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    zoom: Option<f32>,
     no_js: bool,
     reduced_motion: bool,
     locale: Option<String>,
@@ -87,6 +89,12 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.width = Some(v.parse().map_err(|_| ())?);
         } else if let Some(v) = arg.strip_prefix("--height=") {
             opts.height = Some(v.parse().map_err(|_| ())?);
+        } else if let Some(v) = arg.strip_prefix("--zoom=") {
+            let scale: f32 = v.parse().map_err(|_| ())?;
+            if !scale.is_finite() || scale <= 0.0 {
+                return Err(());
+            }
+            opts.zoom = Some(scale);
         } else if let Some(v) = arg.strip_prefix("--user-agent=") {
             opts.user_agent = Some(v.to_owned());
         } else if let Some(v) = arg.strip_prefix("--profile=") {
@@ -140,6 +148,11 @@ fn main() -> ExitCode {
         }
     };
 
+    // D6 zoom leg (shell): CLI --zoom maps to the engine zoom scale.
+    if let Some(scale) = opts.zoom {
+        webview.set_zoom(scale);
+    }
+
     let load_result = match &opts.url {
         Some(url) => webview.load_url(url).map(|_| ()),
         None => webview.load_html("<h1>Feather</h1><p>New tab (foundation stub).</p>", None),
@@ -185,12 +198,13 @@ fn main() -> ExitCode {
 
     let (width, height, _rgba) = webview.render_offscreen();
     println!(
-        "feather-browser: foundation stub loaded {} (headless={}, render {}x{}, js={})",
+        "feather-browser: foundation stub loaded {} (headless={}, render {}x{}, js={}, zoom={})",
         opts.url.as_deref().unwrap_or("about:blank"),
         opts.headless,
         width,
         height,
         !opts.no_js,
+        webview.zoom(),
     );
     ExitCode::SUCCESS
 }
@@ -238,5 +252,14 @@ mod tests {
         assert!(opts.cdp);
         assert!(opts.reduced_motion);
         assert_eq!(opts.locale.as_deref(), Some("de"));
+    }
+
+    #[test]
+    fn parses_d6_zoom_flag() {
+        let opts = parse_args(&["--zoom=1.5".into(), "https://example.org".into()]).expect("parse");
+        assert_eq!(opts.zoom, Some(1.5));
+        assert!(parse_args(&["--zoom=abc".into()]).is_err());
+        assert!(parse_args(&["--zoom=0".into()]).is_err());
+        assert!(parse_args(&["--zoom=-1".into()]).is_err());
     }
 }
