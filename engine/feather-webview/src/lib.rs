@@ -385,6 +385,34 @@ fn ends_with_ignore_case(value: &str, suffix: &str) -> bool {
     value.len() >= suffix.len() && value[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
+/// Whether `tag` equals any of `candidates` under ASCII case folding,
+/// without allocating a lowercased copy (lane 24). Byte-identical to
+/// the old `tag.to_ascii_lowercase()` + slice `contains`/equality
+/// tests: every candidate here is an ASCII literal and `tag_name`
+/// returns the stored tag slice, so `eq_ignore_ascii_case` on the
+/// same slice gives the same result with no allocation.
+fn tag_eq_any(tag: &str, candidates: &[&str]) -> bool {
+    candidates.iter().any(|c| tag.eq_ignore_ascii_case(c))
+}
+
+/// Collapse runs of whitespace to single spaces, trimming both ends,
+/// in place in one streaming pass (lane 24). Byte-identical to
+/// `text.split_whitespace().collect::<Vec<_>>().join(" ")` — including
+/// empty/whitespace-only input yielding `""` — but allocates no
+/// intermediate `Vec<&str>` and one output `String` sized to the
+/// input bound instead of re-joining. Unicode whitespace semantics
+/// are `str::split_whitespace`'s (`char::is_whitespace`), unchanged.
+fn collapse_whitespace(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, part) in text.split_whitespace().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 /// Whether `name` ends in an executable extension (C5/SECURITY).
 pub fn download_is_executable(name: &str) -> bool {
     // Extension only: scan the tail after the last '.' in place
@@ -1318,35 +1346,45 @@ pub fn find_in_page(
 pub fn extract_reader(doc: &feather_dom::Document, title: Option<&str>) -> ReaderDocument {
     let mut blocks = Vec::new();
     fn walk(doc: &feather_dom::Document, id: feather_dom::NodeId, blocks: &mut Vec<ReaderBlock>) {
+        // Tag tests in place (lane 24): no lowercased copy per node.
+        // `level` folds the digit after the `h` in place below.
         let tag = doc.tag_name(id);
-        let lower = tag.to_ascii_lowercase();
-        if READER_SKIP_TAGS.contains(&lower.as_str()) {
+        if tag_eq_any(tag, READER_SKIP_TAGS) {
             return;
         }
         // Heading?
-        if matches!(lower.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+        if tag.len() == 2
+            && tag.as_bytes()[0].eq_ignore_ascii_case(&b'h')
+            && tag.as_bytes()[1].is_ascii_digit()
+            && matches!(tag.as_bytes()[1], b'1'..=b'6')
+        {
             let text = doc.text_content(id);
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = collapse_whitespace(&text);
             if !text.is_empty() {
-                let level = lower[1..].parse().unwrap_or(2);
+                let level = tag[1..].parse().unwrap_or(2);
                 blocks.push(ReaderBlock::Heading { level, text });
             }
             return;
         }
-        if lower == "p" || lower == "blockquote" || lower == "li" {
+        if tag.eq_ignore_ascii_case("p")
+            || tag.eq_ignore_ascii_case("blockquote")
+            || tag.eq_ignore_ascii_case("li")
+        {
             let text = doc.text_content(id);
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = collapse_whitespace(&text);
             if text.len() >= 20 {
-                blocks.push(match lower.as_str() {
-                    "blockquote" => ReaderBlock::Quote(text),
-                    "li" => ReaderBlock::ListItem(text),
-                    _ => ReaderBlock::Paragraph(text),
+                blocks.push(if tag.eq_ignore_ascii_case("blockquote") {
+                    ReaderBlock::Quote(text)
+                } else if tag.eq_ignore_ascii_case("li") {
+                    ReaderBlock::ListItem(text)
+                } else {
+                    ReaderBlock::Paragraph(text)
                 });
                 return;
             }
             // Short <p> still walked for children below.
         }
-        if READER_BLOCK_TAGS.contains(&lower.as_str()) || lower.is_empty() {
+        if tag_eq_any(tag, READER_BLOCK_TAGS) || tag.is_empty() {
             for &ch in doc.children_of(id) {
                 walk(doc, ch, blocks)
             }
@@ -1367,23 +1405,27 @@ pub fn extract_reader(doc: &feather_dom::Document, title: Option<&str>) -> Reade
 }
 
 fn a11y_role(tag: &str) -> &'static str {
-    match tag.to_ascii_lowercase().as_str() {
-        "a" => "link",
-        "button" => "button",
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
-        "input" | "textarea" => "textbox",
-        "select" => "combobox",
-        "img" => "image",
-        "nav" => "navigation",
-        "main" => "main",
-        "header" => "banner",
-        "footer" => "contentinfo",
-        "ul" | "ol" => "list",
-        "li" => "listitem",
-        "p" => "paragraph",
-        "table" => "table",
-        "form" => "form",
-        "section" | "article" => "region",
+    // ASCII-case-insensitive match in place (lane 24): `tag` is the
+    // stored tag slice (already lowercased by the parser for HTML,
+    // but custom/foreign tags may vary), so folding on the slice is
+    // byte-identical to the old lowercased-copy match.
+    match tag {
+        _ if tag.eq_ignore_ascii_case("a") => "link",
+        _ if tag.eq_ignore_ascii_case("button") => "button",
+        _ if tag_eq_any(tag, &["h1", "h2", "h3", "h4", "h5", "h6"]) => "heading",
+        _ if tag_eq_any(tag, &["input", "textarea"]) => "textbox",
+        _ if tag.eq_ignore_ascii_case("select") => "combobox",
+        _ if tag.eq_ignore_ascii_case("img") => "image",
+        _ if tag.eq_ignore_ascii_case("nav") => "navigation",
+        _ if tag.eq_ignore_ascii_case("main") => "main",
+        _ if tag.eq_ignore_ascii_case("header") => "banner",
+        _ if tag.eq_ignore_ascii_case("footer") => "contentinfo",
+        _ if tag_eq_any(tag, &["ul", "ol"]) => "list",
+        _ if tag.eq_ignore_ascii_case("li") => "listitem",
+        _ if tag.eq_ignore_ascii_case("p") => "paragraph",
+        _ if tag.eq_ignore_ascii_case("table") => "table",
+        _ if tag.eq_ignore_ascii_case("form") => "form",
+        _ if tag_eq_any(tag, &["section", "article"]) => "region",
         _ => "generic",
     }
 }
@@ -1395,11 +1437,14 @@ fn a11y_name(doc: &feather_dom::Document, id: feather_dom::NodeId) -> String {
             return t.to_string();
         }
     }
-    let tag = doc.tag_name(id).to_ascii_lowercase();
-    if tag == "img" {
+    let tag = doc.tag_name(id);
+    if tag.eq_ignore_ascii_case("img") {
         return doc.get_attr(id, "alt").unwrap_or("").trim().to_string();
     }
-    if tag == "input" || tag == "textarea" || tag == "select" {
+    if tag.eq_ignore_ascii_case("input")
+        || tag.eq_ignore_ascii_case("textarea")
+        || tag.eq_ignore_ascii_case("select")
+    {
         if let Some(ph) = doc.get_attr(id, "placeholder") {
             let t = ph.trim();
             if !t.is_empty() {
@@ -1409,7 +1454,7 @@ fn a11y_name(doc: &feather_dom::Document, id: feather_dom::NodeId) -> String {
         return String::new();
     }
     let text = doc.text_content(id);
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    collapse_whitespace(&text)
 }
 
 pub fn build_a11y_tree(
@@ -1424,13 +1469,13 @@ pub fn build_a11y_tree(
         let node = doc.node(id).ok()?;
         match &node.data {
             feather_dom::NodeData::Element(_) => {
-                let tag = doc.tag_name(id).to_ascii_lowercase();
-                if tag == "script" || tag == "style" || tag == "noscript" {
+                let tag = doc.tag_name(id);
+                if tag_eq_any(tag, &["script", "style", "noscript"]) {
                     return None;
                 }
                 // `<head>` subtree (incl. `<title>`) is not exposed in the
                 // a11y tree; its title becomes the document node's name.
-                if tag == "head" || tag == "title" {
+                if tag_eq_any(tag, &["head", "title"]) {
                     return None;
                 }
                 if let Some(st) = styles.get(&id) {
@@ -1439,13 +1484,13 @@ pub fn build_a11y_tree(
                     }
                 }
                 // Decorative images (alt="") excluded (ACCESSIBILITY §3).
-                if tag == "img" {
+                if tag.eq_ignore_ascii_case("img") {
                     let alt = doc.get_attr(id, "alt").unwrap_or("");
                     if alt.trim().is_empty() && doc.get_attr(id, "aria-label").is_none() {
                         return None;
                     }
                 }
-                let role = a11y_role(&tag).to_string();
+                let role = a11y_role(tag);
                 let mut children = Vec::new();
                 for &ch in doc.children_of(id) {
                     if let Some(c) = build(doc, styles, ch) {
@@ -1455,7 +1500,7 @@ pub fn build_a11y_tree(
                 // Text-only generic leaves collapse to text on parent.
                 if role == "generic" && children.is_empty() {
                     let text = doc.text_content(id);
-                    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let text = collapse_whitespace(&text);
                     if text.is_empty() {
                         return None;
                     }
@@ -1478,7 +1523,7 @@ pub fn build_a11y_tree(
                     .map(|v| !v.trim().is_empty() && !v.eq_ignore_ascii_case("off"))
                     .unwrap_or(false);
                 Some(A11yNode {
-                    role,
+                    role: role.to_string(),
                     name: a11y_name(doc, id),
                     node_id: Some(id),
                     children,
@@ -1487,7 +1532,7 @@ pub fn build_a11y_tree(
                 })
             }
             feather_dom::NodeData::Text(t) => {
-                let text = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                let text = collapse_whitespace(t);
                 if text.is_empty() {
                     return None;
                 }
@@ -1511,7 +1556,7 @@ pub fn build_a11y_tree(
                 }
                 let name = doc
                     .title()
-                    .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .map(|t| collapse_whitespace(&t))
                     .unwrap_or_default();
                 Some(A11yNode {
                     role: "document".into(),
@@ -1529,7 +1574,7 @@ pub fn build_a11y_tree(
         role: "document".into(),
         name: doc
             .title()
-            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .map(|t| collapse_whitespace(&t))
             .unwrap_or_default(),
         node_id: Some(doc.document_node()),
         children: Vec::new(),
@@ -1578,7 +1623,8 @@ pub fn tab_order_nodes(
                 .map(|s| s.display == feather_css::Display::None)
                 .unwrap_or(false);
         if !hidden {
-            let tag = doc.tag_name(id).to_ascii_lowercase();
+            // Tag tests in place (lane 24): no lowercased copy per node.
+            let tag = doc.tag_name(id);
             let disabled = doc.get_attr(id, "disabled").is_some();
             let tabindex = doc
                 .get_attr(id, "tabindex")
@@ -1587,14 +1633,19 @@ pub fn tab_order_nodes(
                 Some(v) if v >= 0 => Some(v),
                 Some(_) => None, // programmatic-only (tabindex<0)
                 None => {
-                    let native = match tag.as_str() {
-                        "button" | "select" | "textarea" => true,
-                        "input" => doc
-                            .get_attr(id, "type")
+                    let native = if tag.eq_ignore_ascii_case("button")
+                        || tag.eq_ignore_ascii_case("select")
+                        || tag.eq_ignore_ascii_case("textarea")
+                    {
+                        true
+                    } else if tag.eq_ignore_ascii_case("input") {
+                        doc.get_attr(id, "type")
                             .map(|t| !t.eq_ignore_ascii_case("hidden"))
-                            .unwrap_or(true),
-                        "a" => doc.get_attr(id, "href").is_some(),
-                        _ => false,
+                            .unwrap_or(true)
+                    } else if tag.eq_ignore_ascii_case("a") {
+                        doc.get_attr(id, "href").is_some()
+                    } else {
+                        false
                     };
                     if native {
                         Some(0)
@@ -4991,5 +5042,66 @@ mod tests {
             .load_url("DATA:text/html,<title>Hi</title>")
             .expect("data ci");
         assert_eq!(webview.title(), Some("Hi"));
+    }
+
+    #[test]
+    fn lane24_tag_helpers_and_collapse_match_legacy() {
+        // tag_eq_any: ASCII-case-insensitive, empty-tag safe.
+        assert!(tag_eq_any("NAV", READER_SKIP_TAGS));
+        assert!(tag_eq_any("script", READER_SKIP_TAGS));
+        assert!(!tag_eq_any("", READER_SKIP_TAGS));
+        assert!(!tag_eq_any("div", READER_SKIP_TAGS));
+        assert!(tag_eq_any("BLOCKQUOTE", READER_BLOCK_TAGS));
+        assert!(tag_eq_any("H3", &["h1", "h2", "h3", "h4", "h5", "h6"]));
+
+        // collapse_whitespace == split_whitespace().join(" ") exactly,
+        // incl. empty/whitespace-only and multi-byte text.
+        assert_eq!(collapse_whitespace(""), "");
+        assert_eq!(collapse_whitespace("  \t\n  "), "");
+        assert_eq!(collapse_whitespace("a  b\tc\nd"), "a b c d");
+        assert_eq!(collapse_whitespace("  héllo   wörld  "), "héllo wörld");
+        assert_eq!(collapse_whitespace("single"), "single");
+        // Unicode whitespace (NBSP is_whitespace) still splits.
+        assert_eq!(collapse_whitespace("a\u{00a0}b"), "a b");
+
+        // a11y_role folds case in place without a lowercased copy.
+        assert_eq!(a11y_role("BUTTON"), "button");
+        assert_eq!(a11y_role("H2"), "heading");
+        assert_eq!(a11y_role("Input"), "textbox");
+        assert_eq!(a11y_role("unknowntag"), "generic");
+        assert_eq!(a11y_role(""), "generic");
+    }
+
+    #[test]
+    fn lane24_reader_a11y_taborder_case_insensitive_paths() {
+        let mut webview = WebView::new().expect("build");
+        webview
+            .load_html(
+                "<TITLE>Story  Title</TITLE><NAV>Menu junk here</NAV><H1>Big   Head</H1><P>This is a reasonably long paragraph for reader extraction testing.</P><BLOCKQUOTE>A quoted passage that is long enough to keep.</BLOCKQUOTE><BUTTON>Go</BUTTON><a HREF=\"#x\">link</a><input TYPE=\"hidden\"><input>",
+            )
+                .expect("load");
+        // Reader: skip tags + heading/quote detection are
+        // case-insensitive in place; whitespace collapses identically.
+        let reader = webview.reader_text();
+        assert_eq!(reader.title, "Story Title");
+        assert!(reader
+            .blocks
+            .iter()
+            .any(|b| matches!(b, ReaderBlock::Heading { level: 1, text } if text == "Big Head")));
+        assert!(reader
+            .blocks
+            .iter()
+            .any(|b| matches!(b, ReaderBlock::Quote(t) if t.starts_with("A quoted passage"))));
+        assert!(!reader.plain_text().contains("Menu junk"));
+        // A11y: document name collapses; heading/button/link roles kept.
+        let tree = webview.accessibility_tree();
+        assert_eq!(tree.name, "Story Title");
+        let dump = format!("{tree:?}");
+        assert!(dump.contains("heading"), "{dump}");
+        assert!(dump.contains("link"), "{dump}");
+        // Tab order: native button + anchor + text input (hidden input
+        // and the skipped nav excluded); case-insensitive tag tests.
+        let order = webview.tab_order();
+        assert_eq!(order.len(), 3, "{order:?}");
     }
 }
