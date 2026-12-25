@@ -86,6 +86,7 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-F2 CSP headers enforced (script/style/img/connect sources reported/blocked, per SECURITY §4).
 - FR-F3 Dangerous URLs (`javascript:` in address bar) confirmation/blocked by default.
 - FR-F4 Pages cannot read host filesystem except via explicit embed APIs/host grants. **F4 HTTPS-only leg (P3, `feat/p3-nextleg3-f4-httpsonly`):** host flag `WebViewBuilder::https_only` + `WebView::set_https_only()` (default off, host-only); when on, top-level `http://` loads upgrade to `https://`, plain-`http://` subresources are refused (no fetch), and https→http downgrade redirects are refused with a block page. Mixed content on https pages stays blocked regardless of the flag. Shell `--https-only`.
+- FR-F5 Permissions (camera/mic/geo/notifications) deny-by-default with prompt (**F5 leg, `feat/p3-nextleg4-f5-permissions`:** host `PermissionPolicy` keyed by `(origin, permission)`; `WebView::request_permission()` returns `Prompt` and emits `PermissionRequested` until the host answers via `respond_permission(id, granted)`; stored `Granted` short-circuits re-prompts, `Denied` stays denied; unknown ids never grant. Shell `--permissions=LIST` grants to the loaded origin only.)
 
 ## Cross-cutting — Lossless Optimization / Normal Rendering (PERF §1.1a)
 - FR-X1 **Pixels:** every corpus page (ordinary + heavy) renders within

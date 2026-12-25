@@ -11,19 +11,20 @@ use std::sync::{Arc, Mutex};
 
 use feather_webview::{
     ColorScheme, Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission,
-    ProxyConfig, SandboxPolicy, ThirdPartyCookiePolicy, WebView, WebViewBuilder, WebViewEvent,
-    Window,
+    PermissionDecision, PermissionPolicy, ProxyConfig, SandboxPolicy, ThirdPartyCookiePolicy,
+    WebView, WebViewBuilder, WebViewEvent, Window,
 };
 
 #[test]
 fn freeze_builder_full_construction_and_fields() {
-    // Frozen: all fourteen fields settable directly (clippy needless_update
+    // Frozen: all fifteen fields settable directly (clippy needless_update
     // forbids a `..new()` spread when every field is named), and
     // `new()` defaults (size 1280x800, javascript_enabled true) below.
     // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale),
     // the F3 field (third_party_cookies), the F4 field (https_only),
-    // the A13 field (color_scheme), and the C6 field (proxy) pinned
-    // here so adding a field breaks this freeze lock first.
+    // the F5 field (permission_policy), the A13 field
+    // (color_scheme), and the C6 field (proxy) pinned here so
+    // adding a field breaks this freeze lock first.
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
         size: (320, 200),
@@ -36,6 +37,10 @@ fn freeze_builder_full_construction_and_fields() {
         sandbox_policy: Some(SandboxPolicy::new()),
         locale: Some("de".into()),
         third_party_cookies: Some(ThirdPartyCookiePolicy::Allow),
+        permission_policy: Some(PermissionPolicy::with_grant(
+            "https://example.com",
+            Permission::Geolocation,
+        )),
         color_scheme: Some(ColorScheme::Dark),
         https_only: true,
         proxy: Some(ProxyConfig::new("http://user:secret@127.0.0.1:8080").expect("valid proxy")),
@@ -51,6 +56,9 @@ fn freeze_builder_full_construction_and_fields() {
     assert!(!webview.sandbox_policy().allows("anything"));
     assert_eq!(webview.locale(), "de");
     assert_eq!(webview.third_party_cookies(), ThirdPartyCookiePolicy::Allow);
+    assert!(webview
+        .permission_policy()
+        .is_granted("https://example.com", Permission::Geolocation));
     assert_eq!(webview.color_scheme(), ColorScheme::Dark);
     assert!(webview.https_only(), "F4 builder flag round-trips");
     // C6 freeze lock: builder proxy round-trips; redacted form drops creds.
@@ -66,6 +74,11 @@ fn freeze_builder_full_construction_and_fields() {
     assert_eq!(
         defaults.third_party_cookies(),
         ThirdPartyCookiePolicy::Block
+    );
+    // F5 deny-by-default: a fresh webview prompts, never grants.
+    assert_eq!(
+        defaults.permission_decision("https://example.com", Permission::Camera),
+        PermissionDecision::Prompt
     );
     // A13 freeze lock: light default; setter flips the scheme.
     assert_eq!(defaults.color_scheme(), ColorScheme::Light);
@@ -87,7 +100,8 @@ fn freeze_method_signatures_and_stub_semantics() {
     assert!(webview.document().node_count() > 1);
     let _ = webview.computed_style(webview.document().document_node());
     // Frozen-as-is stubs (API-SPEC §6.2): reload-only history, no-op zoom,
-    // stop, and permission/cert responders. Tightening is a major bump.
+    // stop, and cert responder. `respond_permission` was a no-op stub;
+    // the F5 leg tightens it to record host verdicts (see below).
     assert!(!webview.can_go_back());
     assert!(!webview.can_go_forward());
     webview.set_zoom(1.5);
@@ -97,6 +111,23 @@ fn freeze_method_signatures_and_stub_semantics() {
     webview.stop();
     webview.respond_permission(1, false);
     webview.respond_cert(1, false);
+    // F5: an unanswered request stays Prompt (denied by default);
+    // answering via the real pending id records the verdict.
+    assert_eq!(
+        webview
+            .request_permission("https://example.com", Permission::Notifications)
+            .expect("f5 request"),
+        PermissionDecision::Prompt
+    );
+    assert_eq!(
+        webview.permission_decision("https://example.com", Permission::Notifications),
+        PermissionDecision::Prompt
+    );
+    webview.respond_permission(1, false);
+    assert_eq!(
+        webview.permission_decision("https://example.com", Permission::Notifications),
+        PermissionDecision::Denied
+    );
     webview.go_back();
     webview.go_forward();
     webview.reload();

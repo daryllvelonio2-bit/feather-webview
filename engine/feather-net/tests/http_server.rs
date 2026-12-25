@@ -111,7 +111,20 @@ fn serve(routes: HashMap<String, Handler>) -> Fixture {
                 let first = lines.next().unwrap_or("");
                 let mut first_parts = first.split_whitespace();
                 let method = first_parts.next().unwrap_or("").to_owned();
-                let path = first_parts.next().unwrap_or("").to_owned();
+                let raw_path = first_parts.next().unwrap_or("").to_owned();
+                // Proxies send absolute-form (`GET http://host/path`); normalize
+                // to origin-form so routes/hits key on the path (C6 tunnel test).
+                let path = if let Some(rest) = raw_path
+                    .strip_prefix("http://")
+                    .or_else(|| raw_path.strip_prefix("https://"))
+                {
+                    match rest.find('/') {
+                        Some(idx) => rest[idx..].to_owned(),
+                        None => "/".to_owned(),
+                    }
+                } else {
+                    raw_path
+                };
                 let mut headers = Vec::new();
                 for line in lines {
                     if line.is_empty() {
@@ -484,20 +497,32 @@ fn c6_http_proxy_connect_tunnels_to_origin() {
             let origin_addr = origin_addr.clone();
             let seen_connect = Arc::clone(&seen_connect);
             thread::spawn(move || {
-                // Read the CONNECT request line + headers.
+                // Read the CONNECT request line + headers. ureq may send
+                // the tunneled GET pipelined in the same read; bytes after
+                // the CONNECT headers belong to the upstream. Forward them.
                 let mut buf = vec![0u8; 8192];
                 let n = match client.read(&mut buf) {
                     Ok(n) => n,
                     Err(_) => return,
                 };
-                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let head_end = buf[..n]
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .map(|p| p + 4)
+                    .unwrap_or(n);
+                let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
                 let first = head.lines().next().unwrap_or("").to_owned();
                 seen_connect.lock().expect("lock").push(first);
+                let pipelined = buf[head_end..n].to_vec();
                 let mut upstream = match std::net::TcpStream::connect(&origin_addr) {
                     Ok(s) => s,
                     Err(_) => return,
                 };
                 let _ = upstream.set_read_timeout(Some(Duration::from_secs(5)));
+                if !pipelined.is_empty() {
+                    let _ = upstream.write_all(&pipelined);
+                    let _ = upstream.flush();
+                }
                 if client
                     .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     .is_err()
