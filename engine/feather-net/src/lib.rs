@@ -715,7 +715,7 @@ struct CacheEntry {
 /// several entries per URL may coexist when their captured request
 /// headers differ. Freshness is an absolute instant computed at
 /// store time. Stale entries with a validator are kept for one
-/// conditional revalidation ([`HttpCache::peek_stale`]); stale
+/// conditional revalidation (internal stale-peek helper); stale
 /// entries without one are dropped on lookup and refetched.
 /// Eviction is LRU by a
 /// monotonic use tick, enforcing both the entry-count and total
