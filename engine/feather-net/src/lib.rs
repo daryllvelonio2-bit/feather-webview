@@ -18,7 +18,9 @@
 //!   `Domain`/`Path`/`Max-Age`/`Expires`/`Secure`/`HttpOnly` handling,
 //!   host-only vs domain cookies, path matching, expiry (incl. deletion
 //!   via `Max-Age=0`). ureq's built-in jar is bypassed; the engine jar is
-//!   applied on every hop, redirects included.
+//!   applied on every hop, redirects included. Third-party cookies
+//!   (request host not same-site with the top-level document) are
+//!   blocked by default (F3, SECURITY §6) — see [`ThirdPartyCookies`].
 //! - Certificate errors **block** (FR-C1): there is no insecure mode and
 //!   no verification-off knob anywhere in this crate. Any TLS failure
 //!   maps to [`Error::Cert`] and the load fails; the host override flow
@@ -100,6 +102,8 @@ pub struct ClientOptions {
     pub timeout: Duration,
     /// Response body size cap in bytes.
     pub max_body_bytes: u64,
+    /// Third-party cookie policy (F3; default blocked, SECURITY §6).
+    pub third_party_cookies: ThirdPartyCookies,
 }
 
 impl Default for ClientOptions {
@@ -109,8 +113,66 @@ impl Default for ClientOptions {
             max_redirects: MAX_REDIRECTS,
             timeout: DEFAULT_TIMEOUT,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            third_party_cookies: ThirdPartyCookies::default(),
         }
     }
+}
+
+/// Third-party cookie policy (F3, FR-C3; default blocked per
+/// SECURITY §6). A request is *third-party* when its host is not
+/// same-site with the top-level document host: a subresource or
+/// redirect/chain hop on a cross-site host. Same-site means the
+/// registrable domain (last two labels, e.g. `example.test` for
+/// `www.example.test`) matches, or the hosts are equal; IP-literal
+/// and single-label hosts only ever match exactly. When no top-site
+/// is given (bare [`Loader::get`]), the request URL itself is the
+/// top-site, so every hop is first-party (P2 behavior preserved).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThirdPartyCookies {
+    /// Cross-site `Set-Cookie` storage **and** `Cookie` sending are
+    /// both denied (default, SECURITY §6).
+    #[default]
+    Block,
+    /// Cross-site cookies are stored and sent like first-party ones.
+    Allow,
+}
+
+impl ThirdPartyCookies {
+    /// Whether cross-site cookies may be stored/sent under this policy.
+    pub fn allows_cross_site(self) -> bool {
+        matches!(self, Self::Allow)
+    }
+}
+
+/// Registrable-domain approximation (last two labels, lowercased):
+/// `www.example.test` → `example.test`; `example.test` → itself;
+/// IP literals and single-label hosts → themselves. Public suffixes
+/// (`co.uk`) are deliberately not special-cased in this leg — both
+/// sides of every comparison use the same approximation, so the
+/// error is symmetric (documented limitation, F3 leg).
+pub fn registrable_domain(host: &str) -> String {
+    let host = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() {
+        return host;
+    }
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    match labels.len() {
+        0 => host,
+        1 => labels[0].to_owned(),
+        _ => format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]),
+    }
+}
+
+/// Whether `host` is same-site with `top_host` (equal hosts, or equal
+/// registrable domains). Hosts are case-insensitive; empty/invalid
+/// inputs never match (deny-by-default for cross-site checks).
+pub fn same_site(host: &str, top_host: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    let top = top_host.trim().to_ascii_lowercase();
+    if host.is_empty() || top.is_empty() {
+        return false;
+    }
+    host == top || registrable_domain(&host) == registrable_domain(&top)
 }
 
 /// A completed GET response (final hop, after redirects).
@@ -231,6 +293,8 @@ impl Loader {
             // local fixture directly, and a webview downloading pages
             // should not silently route through $HTTP_PROXY (PRIVACY).
             .proxy(None)
+            // No ureq cookie jar (feature disabled): the engine jar
+            // below is the only cookie store, so F3 gating is total.
             .build();
         Self {
             agent: ureq::Agent::new_with_config(config),
@@ -259,8 +323,17 @@ impl Loader {
         &self.options
     }
 
+    /// Mutable loader options (host policy hooks, e.g. F3 policy
+    /// flips after construction). Applies to subsequent requests.
+    pub fn options_mut(&mut self) -> &mut ClientOptions {
+        &mut self.options
+    }
+
     /// GET `url`, following redirects (≤ cap, loop-detected) and
-    /// applying/storing cookies on every hop.
+    /// applying/storing cookies on every hop. The request URL is its
+    /// own top-site, so the first hop is first-party; redirect hops
+    /// are judged against that host (start cross-site chains with
+    /// [`Loader::get_for_top_site`] instead).
     ///
     /// # Errors
     ///
@@ -274,6 +347,30 @@ impl Loader {
         self.get_with_headers(url, &[])
     }
 
+    /// GET `url` as a subresource/chain hop of the top-level document
+    /// at `top_url` (F3): when [`ClientOptions::third_party_cookies`]
+    /// is [`ThirdPartyCookies::Block`] and the request host is not
+    /// same-site with the top host, no `Cookie` header is sent and no
+    /// `Set-Cookie` from the hop is stored. An unparseable/empty
+    /// `top_url` falls back to the request URL (first-party) so
+    /// local/file contexts never break; a valid cross-site top host
+    /// is what makes a hop third-party.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Loader::get`].
+    pub fn get_for_top_site(
+        &mut self,
+        url: &str,
+        top_url: &str,
+        extra_headers: &[(String, String)],
+    ) -> Result<Response, Error> {
+        let top_host = parse_http_url(top_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        self.get_with_headers_top(url, extra_headers, top_host.as_deref())
+    }
+
     /// GET `url` with extra request headers (e.g. `Referer`).
     ///
     /// # Errors
@@ -284,13 +381,32 @@ impl Loader {
         url: &str,
         extra_headers: &[(String, String)],
     ) -> Result<Response, Error> {
+        self.get_with_headers_top(url, extra_headers, None)
+    }
+
+    fn get_with_headers_top(
+        &mut self,
+        url: &str,
+        extra_headers: &[(String, String)],
+        top_host: Option<&str>,
+    ) -> Result<Response, Error> {
         let mut current = parse_http_url(url)?;
+        // The chain's first hop defines the effective top-site when
+        // the caller supplied none (bare `get` stays first-party).
+        let chain_top = top_host
+            .map(str::to_owned)
+            .or_else(|| current.host_str().map(str::to_owned))
+            .unwrap_or_default();
         let mut visited: Vec<String> = vec![strip_fragment(&current)];
         let mut redirects: u32 = 0;
         loop {
+            let cross_site = !self.options.third_party_cookies.allows_cross_site()
+                && !same_site(current.host_str().unwrap_or(""), &chain_top);
             let mut request = self.agent.get(current.as_str());
-            if let Some(cookie) = self.jar.cookie_header_for(&current) {
-                request = request.header("Cookie", cookie.as_str());
+            if !cross_site {
+                if let Some(cookie) = self.jar.cookie_header_for(&current) {
+                    request = request.header("Cookie", cookie.as_str());
+                }
             }
             for (name, value) in extra_headers {
                 request = request.header(name.as_str(), value.as_str());
@@ -307,8 +423,11 @@ impl Loader {
                     )
                 })
                 .collect();
-            // Store cookies from *every* hop before deciding to follow.
-            self.jar.set_from_headers(&headers, &current);
+            // Store cookies from *every* hop before deciding to follow
+            // (suppressed for blocked third-party hops, F3).
+            if !cross_site {
+                self.jar.set_from_headers(&headers, &current);
+            }
 
             let is_redirect = matches!(status, 301 | 302 | 303 | 307 | 308);
             if is_redirect {
@@ -429,8 +548,31 @@ impl CookieJar {
     }
 
     /// Store every `Set-Cookie` value in `headers` as if received from
-    /// `request_url` (RFC 6265 §5.2/§5.3).
+    /// `request_url` (RFC 6265 §5.2/§5.3). The request is treated as
+    /// first-party (its own top-site); use
+    /// [`CookieJar::set_from_headers_for_top_site`] for subresources.
     pub fn set_from_headers(&mut self, headers: &[(String, String)], request_url: &Url) {
+        let top = request_url
+            .host_str()
+            .map(str::to_owned)
+            .unwrap_or_default();
+        self.set_from_headers_for_top_site(headers, request_url, &top, true);
+    }
+
+    /// F3-aware store: when `allow_third_party` is false and
+    /// `request_url` is not same-site with `top_host`, storage is
+    /// denied (nothing stored, nothing deleted — a blocked hop must
+    /// not delete a legitimate first-party cookie either).
+    pub fn set_from_headers_for_top_site(
+        &mut self,
+        headers: &[(String, String)],
+        request_url: &Url,
+        top_host: &str,
+        allow_third_party: bool,
+    ) {
+        if !allow_third_party && !same_site(request_url.host_str().unwrap_or(""), top_host) {
+            return;
+        }
         for value in header_values(headers, "set-cookie") {
             if let Some(cookie) = parse_set_cookie(value, request_url) {
                 self.store(cookie);
@@ -440,7 +582,28 @@ impl CookieJar {
 
     /// The `Cookie` header value for a request to `url`, if any cookie
     /// matches. Pairs with unsafe bytes are skipped (header hygiene).
+    /// The request is treated as first-party; use
+    /// [`CookieJar::cookie_header_for_top_site`] for subresources.
     pub fn cookie_header_for(&self, url: &Url) -> Option<String> {
+        let top = url.host_str().map(str::to_owned).unwrap_or_default();
+        self.cookie_header_for_top_site(url, &top, true)
+    }
+
+    /// F3-aware send: when `allow_third_party` is false and `url` is
+    /// not same-site with `top_host`, no cookie header is sent.
+    pub fn cookie_header_for_top_site(
+        &self,
+        url: &Url,
+        top_host: &str,
+        allow_third_party: bool,
+    ) -> Option<String> {
+        if !allow_third_party && !same_site(url.host_str().unwrap_or(""), top_host) {
+            return None;
+        }
+        self.cookie_header_first_party(url)
+    }
+
+    fn cookie_header_first_party(&self, url: &Url) -> Option<String> {
         let host = url.host_str()?.to_ascii_lowercase();
         let scheme = url.scheme();
         let path = url.path();
@@ -901,6 +1064,99 @@ mod tests {
             resolve_url("http://a.test/", "javascript:alert(1)"),
             Err(Error::InvalidUrl(_))
         ));
+    }
+
+    #[test]
+    fn f3_third_party_blocked_by_default_allow_opt_in() {
+        // Policy defaults (net + documentation parity, SECURITY §6).
+        assert_eq!(ThirdPartyCookies::default(), ThirdPartyCookies::Block);
+        assert!(!ThirdPartyCookies::Block.allows_cross_site());
+        assert!(ThirdPartyCookies::Allow.allows_cross_site());
+        assert_eq!(
+            ClientOptions::default().third_party_cookies,
+            ThirdPartyCookies::Block
+        );
+        // Site test: subdomains same-site, lookalikes, IPs, empties.
+        assert!(same_site("cdn.example.test", "www.example.test"));
+        assert!(same_site("example.test", "api.example.test"));
+        assert!(!same_site("tracker.test", "example.test"));
+        assert!(!same_site("badexample.test", "example.test"));
+        assert!(same_site("127.0.0.1", "127.0.0.1"));
+        assert!(!same_site("127.0.0.1", "127.0.0.2"));
+        assert!(!same_site("", "example.test"));
+        assert!(!same_site("example.test", ""));
+        assert_eq!(registrable_domain("WWW.Example.Test"), "example.test");
+        assert_eq!(registrable_domain("localhost"), "localhost");
+
+        // Blocked jar: cross-site store + send denied, first-party ok.
+        let mut jar = CookieJar::new();
+        let top = "example.test";
+        jar.set_from_headers_for_top_site(
+            &[("set-cookie".into(), "first=1; Path=/".into())],
+            &url("http://example.test/"),
+            top,
+            false,
+        );
+        jar.set_from_headers_for_top_site(
+            &[("set-cookie".into(), "track=1; Path=/".into())],
+            &url("http://tracker.test/"),
+            top,
+            false,
+        );
+        // Same-site subdomain is still first-party context.
+        jar.set_from_headers_for_top_site(
+            &[("set-cookie".into(), "sub=1; Path=/".into())],
+            &url("http://cdn.example.test/"),
+            top,
+            false,
+        );
+        assert_eq!(jar.len(), 2);
+        assert_eq!(
+            jar.cookie_header_for_top_site(&url("http://example.test/"), top, false)
+                .as_deref(),
+            Some("first=1")
+        );
+        assert_eq!(
+            jar.cookie_header_for_top_site(&url("http://cdn.example.test/"), top, false)
+                .as_deref(),
+            Some("sub=1")
+        );
+        // Cross-site send denied even for a cookie stored first-party.
+        assert_eq!(
+            jar.cookie_header_for_top_site(&url("http://tracker.test/"), top, false),
+            None
+        );
+        // Blocked deletion must not remove the first-party cookie.
+        jar.set_from_headers_for_top_site(
+            &[("set-cookie".into(), "first=; Path=/; Max-Age=0".into())],
+            &url("http://tracker.test/"),
+            top,
+            false,
+        );
+        // (tracker host cannot name example.test's cookie anyway; the
+        // same-site delete below proves deletion still works first-party.)
+        assert_eq!(jar.len(), 2);
+        jar.set_from_headers_for_top_site(
+            &[("set-cookie".into(), "first=; Path=/; Max-Age=0".into())],
+            &url("http://example.test/"),
+            top,
+            false,
+        );
+        assert_eq!(jar.len(), 1);
+
+        // Allow mode: cross-site store + send behave first-party.
+        let mut jar2 = CookieJar::new();
+        jar2.set_from_headers_for_top_site(
+            &[("set-cookie".into(), "track=1; Path=/".into())],
+            &url("http://tracker.test/"),
+            top,
+            true,
+        );
+        assert_eq!(
+            jar2.cookie_header_for_top_site(&url("http://tracker.test/"), top, true)
+                .as_deref(),
+            Some("track=1")
+        );
     }
 
     #[test]

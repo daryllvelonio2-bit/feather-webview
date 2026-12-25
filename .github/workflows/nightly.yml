@@ -114,7 +114,7 @@ jobs:
         run: |
           set -e
           echo "Idle-CPU 60s protocol (PERFORMANCE §3): run headless page, sample CPU."
-          echo "Foundation stub: minimal-webview exits promptly (blocked waits);"
-          echo "the 60s sampler lands with the P0 measurement harness."
-          timeout 30 cargo run -p minimal-webview || true
-          echo "idle protocol recorded (foundation)"
+          echo "RSS budget gate: scripts/check-rss.sh enforces <=3MB engine over empty + <=20MB settled (hard; nightly)."
+          timeout 60 cargo run --release -p headless-render --bin idle-measure | tee x3-idle-nightly.txt || true
+          bash scripts/check-rss.sh < x3-idle-nightly.txt
+          echo "idle protocol recorded"

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use feather_net::{ClientOptions, Error, Loader};
+use feather_net::{ClientOptions, Error, Loader, ThirdPartyCookies};
 
 /// One request captured by the fixture server.
 #[derive(Debug, Clone)]
@@ -326,4 +326,104 @@ fn user_agent_override_reaches_server() {
         server.captured()[0].header("user-agent"),
         Some("FeatherTest/9.9")
     );
+}
+
+#[test]
+fn f3_blocked_third_party_subresource_gets_no_cookie_and_stores_none() {
+    // Fixture lives on 127.0.0.1; claim a cross-site top host so the
+    // request itself is the third-party hop (F3, SECURITY §6).
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/set".to_owned(),
+        respond(
+            200,
+            vec![("Set-Cookie".into(), "track=1; Path=/".into())],
+            b"set",
+        ),
+    );
+    routes.insert("/echo".to_owned(), respond(200, Vec::new(), b"echo"));
+    let server = serve(routes);
+    // Default policy: blocked.
+    let mut loader = Loader::new_default();
+    let top = "http://example.test/";
+    loader
+        .get_for_top_site(&server.url("/set"), top, &[])
+        .expect("get set");
+    // Stored nothing from the blocked hop.
+    assert!(loader.jar().is_empty());
+    let sent = server.captured();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].header("cookie"), None);
+
+    // Pre-seed a first-party cookie, then confirm the blocked hop
+    // still sends nothing and cannot delete it.
+    loader.jar_mut().set_from_headers(
+        &[("set-cookie".into(), "seed=1; Path=/".into())],
+        &feather_net::parse_http_url(&server.url("/echo")).expect("url"),
+    );
+    assert_eq!(loader.jar().len(), 1);
+    loader
+        .get_for_top_site(&server.url("/echo"), top, &[])
+        .expect("get echo");
+    let sent = server.captured();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].header("cookie"), None);
+}
+
+#[test]
+fn f3_allowed_third_party_subresource_stores_and_sends() {
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/set".to_owned(),
+        respond(
+            200,
+            vec![("Set-Cookie".into(), "track=1; Path=/".into())],
+            b"set",
+        ),
+    );
+    routes.insert("/echo".to_owned(), respond(200, Vec::new(), b"echo"));
+    let server = serve(routes);
+    let mut loader = Loader::new(ClientOptions {
+        third_party_cookies: ThirdPartyCookies::Allow,
+        ..ClientOptions::default()
+    });
+    let top = "http://example.test/";
+    loader
+        .get_for_top_site(&server.url("/set"), top, &[])
+        .expect("get set");
+    assert_eq!(loader.jar().len(), 1);
+    loader
+        .get_for_top_site(&server.url("/echo"), top, &[])
+        .expect("get echo");
+    let sent = server.captured();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].header("cookie"), Some("track=1"));
+}
+
+#[test]
+fn f3_same_site_top_cookie_flows_normally_under_block() {
+    // Same host as top-site: default Block policy must not disturb
+    // first-party storage/sending (the common case is untouched).
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/set".to_owned(),
+        respond(
+            200,
+            vec![("Set-Cookie".into(), "sid=abc; Path=/".into())],
+            b"set",
+        ),
+    );
+    routes.insert("/echo".to_owned(), respond(200, Vec::new(), b"echo"));
+    let server = serve(routes);
+    let mut loader = Loader::new_default();
+    let top = server.url("/");
+    loader
+        .get_for_top_site(&server.url("/set"), &top, &[])
+        .expect("get set");
+    loader
+        .get_for_top_site(&server.url("/echo"), &top, &[])
+        .expect("get echo");
+    let sent = server.captured();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].header("cookie"), Some("sid=abc"));
 }

@@ -193,6 +193,37 @@ impl SandboxPolicy {
     }
 }
 
+/// F3 third-party cookie policy (FR-C3, SECURITY §6): cross-site
+/// `Set-Cookie` storage and `Cookie` sending are blocked by default.
+/// Hosts opt in explicitly; pages can never set this. Mirrors
+/// `feather_net::ThirdPartyCookies` (handed to the loader when the
+/// `net` feature is on; recorded-only in static builds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ThirdPartyCookiePolicy {
+    /// Block cross-site storage + sending (secure default).
+    #[default]
+    Block,
+    /// Allow cross-site cookies like first-party ones.
+    Allow,
+}
+
+impl ThirdPartyCookiePolicy {
+    /// Whether cross-site cookies may be stored/sent.
+    pub fn allows_cross_site(self) -> bool {
+        matches!(self, Self::Allow)
+    }
+
+    /// The `feather-net` policy with the same verdict.
+    #[cfg(feature = "net")]
+    fn to_net_policy(self) -> feather_net::ThirdPartyCookies {
+        match self {
+            Self::Allow => feather_net::ThirdPartyCookies::Allow,
+            Self::Block => feather_net::ThirdPartyCookies::Block,
+        }
+    }
+}
+
 /// Reader-mode document (D8): extracted title + blocks.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ReaderDocument {
@@ -263,6 +294,17 @@ impl ReaderDocument {
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
+}
+
+/// One find-in-page match (D5, FR-D3): a case-insensitive, non-overlapping
+/// occurrence of the query inside a single text node, in document order.
+/// `start`/`end` are byte offsets into that node's text, so a shell can
+/// highlight `text[start..end]` once it maps the node to paint geometry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindMatch {
+    pub node: feather_dom::NodeId,
+    pub start: usize,
+    pub end: usize,
 }
 
 /// Platform-neutral a11y node (G2). Hosts map role/name to platform APIs.
@@ -517,6 +559,80 @@ const READER_BLOCK_TAGS: &[&str] = &[
     "div",
     "main",
 ];
+
+/// Find-in-page search (D5, FR-D3): every case-insensitive,
+/// non-overlapping occurrence of `query` in visible text nodes, in
+/// document order. Matches are per text node only — a query spanning
+/// element boundaries is not reported (that needs layout geometry,
+/// which the shell owns). `<script>`/`<style>`/`<noscript>`/`<head>`
+/// subtrees and `display:none` nodes/styles are skipped, mirroring the
+/// a11y tree. An empty/whitespace-only query yields no matches.
+/// ASCII case folding only (full Unicode folding is a G4 follow-up).
+pub fn find_in_page(
+    doc: &feather_dom::Document,
+    styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+    query: &str,
+) -> Vec<FindMatch> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let needle_lower = needle.to_ascii_lowercase();
+    let mut out = Vec::new();
+    fn walk(
+        doc: &feather_dom::Document,
+        styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+        id: feather_dom::NodeId,
+        needle_lower: &str,
+        out: &mut Vec<FindMatch>,
+    ) {
+        let node = match doc.node(id) {
+            Ok(node) => node,
+            Err(_) => return,
+        };
+        match &node.data {
+            feather_dom::NodeData::Text(text) => {
+                let lower = text.to_ascii_lowercase();
+                let mut from = 0usize;
+                while let Some(rel) = lower[from..].find(needle_lower) {
+                    let start = from + rel;
+                    let end = start + needle_lower.len();
+                    out.push(FindMatch {
+                        node: id,
+                        start,
+                        end,
+                    });
+                    from = end;
+                }
+            }
+            feather_dom::NodeData::Element(_) => {
+                let tag = doc.tag_name(id).to_ascii_lowercase();
+                if matches!(
+                    tag.as_str(),
+                    "script" | "style" | "noscript" | "head" | "title"
+                ) {
+                    return;
+                }
+                if let Some(style) = styles.get(&id) {
+                    if style.display == feather_css::Display::None {
+                        return;
+                    }
+                }
+                for &child in doc.children_of(id) {
+                    walk(doc, styles, child, needle_lower, out);
+                }
+            }
+            feather_dom::NodeData::Document => {
+                for &child in doc.children_of(id) {
+                    walk(doc, styles, child, needle_lower, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(doc, styles, doc.document_node(), &needle_lower, &mut out);
+    out
+}
 
 pub fn extract_reader(doc: &feather_dom::Document, title: Option<&str>) -> ReaderDocument {
     let mut blocks = Vec::new();
@@ -860,6 +976,9 @@ pub struct WebViewBuilder {
     pub sandbox_policy: Option<SandboxPolicy>,
     /// UI locale tag (G5), e.g. `"en"`, `"de"`. Default `"en"`.
     pub locale: Option<String>,
+    /// F3 third-party cookie policy; `None` = blocked by default
+    /// (SECURITY §6). Requires the `net` feature to take effect.
+    pub third_party_cookies: Option<ThirdPartyCookiePolicy>,
 }
 
 impl WebViewBuilder {
@@ -950,6 +1069,7 @@ pub struct WebView {
     locale: String,
     /// Page zoom scale (D6, FR-D5): 1.0 = 100%, clamped 0.25–5.0.
     zoom: f32,
+    third_party_cookies: ThirdPartyCookiePolicy,
     stylesheet_snapshot: feather_css::Stylesheet,
 }
 
@@ -975,6 +1095,10 @@ impl WebView {
             #[cfg(feature = "net")]
             loader: Some(feather_net::Loader::new(feather_net::ClientOptions {
                 user_agent: builder.user_agent.clone(),
+                third_party_cookies: builder
+                    .third_party_cookies
+                    .unwrap_or_default()
+                    .to_net_policy(),
                 ..feather_net::ClientOptions::default()
             })),
             ime_text: String::new(),
@@ -987,6 +1111,7 @@ impl WebView {
             sandbox_policy: builder.sandbox_policy.unwrap_or_default(),
             locale: builder.locale.unwrap_or_else(|| "en".to_string()),
             zoom: 1.0,
+            third_party_cookies: builder.third_party_cookies.unwrap_or_default(),
             stylesheet_snapshot: feather_css::Stylesheet::default(),
         }
     }
@@ -1094,7 +1219,7 @@ impl WebView {
                 .loader
                 .as_mut()
                 .ok_or_else(|| Error::Net("network loader unavailable".into()))?;
-            match loader.get(&requested) {
+            match loader.get_for_top_site(&requested, &requested, &[]) {
                 Ok(resp) => resp,
                 Err(feather_net::Error::Cert(detail)) => {
                     let host = feather_net::parse_http_url(&requested)
@@ -1615,6 +1740,23 @@ impl WebView {
         self.sandbox_policy = policy
     }
 
+    /// Current F3 third-party cookie policy (default blocked).
+    pub fn third_party_cookies(&self) -> ThirdPartyCookiePolicy {
+        self.third_party_cookies
+    }
+
+    /// Set the F3 third-party cookie policy (host-only; pages
+    /// cannot). Applies to subsequent loads/subresource fetches;
+    /// already-stored cookies are kept (sending from cross-site
+    /// hops stays blocked at send time).
+    pub fn set_third_party_cookies(&mut self, policy: ThirdPartyCookiePolicy) {
+        self.third_party_cookies = policy;
+        #[cfg(feature = "net")]
+        if let Some(loader) = self.loader.as_mut() {
+            loader.options_mut().third_party_cookies = policy.to_net_policy();
+        }
+    }
+
     /// UI locale tag (G5).
     pub fn locale(&self) -> &str {
         &self.locale
@@ -1653,6 +1795,15 @@ impl WebView {
     /// Autofocusable/interactive nodes in tab order (X5/G2-lite).
     pub fn focusable_nodes(&self) -> Vec<feather_dom::NodeId> {
         focusable_nodes(&self.document, &self.styles)
+    }
+
+    /// Find-in-page (D5, FR-D3): all case-insensitive matches of
+    /// `query` in the current document's visible text, in document
+    /// order. The shell owns the find bar, next/prev stepping,
+    /// counting display, and highlight painting (BOUNDARY §4); this
+    /// engine leg supplies the matches only. Empty query => none.
+    pub fn find_matches(&self, query: &str) -> Vec<FindMatch> {
+        find_in_page(&self.document, &self.styles, query)
     }
 
     /// Sample the current page's animations at `elapsed_ms` (A9).
@@ -1858,7 +2009,7 @@ fn fetch_subresource(
     }
     if is_absolute_http {
         let loader = loader?;
-        let response = loader.get(src).ok()?;
+        let response = loader.get_for_top_site(src, base_url, &[]).ok()?;
         if response.body.len() as u64 > MAX {
             return None;
         }
@@ -1866,7 +2017,7 @@ fn fetch_subresource(
     }
     if let Some(loader_ref) = loader {
         let absolute = resolve_resource(base_url, src)?;
-        let response = loader_ref.get(&absolute).ok()?;
+        let response = loader_ref.get_for_top_site(&absolute, base_url, &[]).ok()?;
         if response.body.len() as u64 > MAX {
             return None;
         }
