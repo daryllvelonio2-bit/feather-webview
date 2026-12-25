@@ -336,11 +336,7 @@ impl DomBridge {
             return Err("quota exceeded");
         }
         if local {
-            let total: usize = guard
-                .local
-                .iter()
-                .map(|(_, a)| WebStorage::usage(a))
-                .sum::<usize>();
+            let total: usize = guard.local.values().map(WebStorage::usage).sum::<usize>();
             if total - replaced + added > MAX_LOCAL_TOTAL_CHARS {
                 return Err("quota exceeded");
             }
@@ -1414,10 +1410,18 @@ mod tests {
         engine
             .eval("localStorage.setItem('k', 'a-value')")
             .expect("eval");
+        // Snapshot like the webview host does on load/eval (adopt
+        // mutations into the host map, then seed the next page
+        // from it). Reseeding with an empty map would wipe the
+        // stored value — the host never does that.
+        let saved = bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .storage_snapshot();
         bridge
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .set_page_origin_and_storage("https://b.example".to_owned(), WebStorage::default());
+            .set_page_origin_and_storage("https://b.example".to_owned(), saved.clone());
         assert_eq!(
             engine.eval("localStorage.getItem('k')").expect("eval"),
             "null"
@@ -1425,7 +1429,7 @@ mod tests {
         bridge
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .set_page_origin_and_storage("https://a.example".to_owned(), WebStorage::default());
+            .set_page_origin_and_storage("https://a.example".to_owned(), saved);
         assert_eq!(
             engine.eval("localStorage.getItem('k')").expect("eval"),
             "\"a-value\""
