@@ -293,6 +293,8 @@ impl Loader {
             // local fixture directly, and a webview downloading pages
             // should not silently route through $HTTP_PROXY (PRIVACY).
             .proxy(None)
+            // No ureq cookie jar (feature disabled): the engine jar
+            // below is the only cookie store, so F3 gating is total.
             .build();
         Self {
             agent: ureq::Agent::new_with_config(config),
