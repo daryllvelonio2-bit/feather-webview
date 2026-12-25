@@ -387,3 +387,166 @@ fn f3_default_blocks_third_party_subresource_cookies_via_webview() {
         ThirdPartyCookiePolicy::Block
     );
 }
+
+#[test]
+fn f4_https_only_upgrades_top_level_http_and_blocks_http_subresources() {
+    // F4 leg (FR-C1, SECURITY §6): with https_only on, a top-level
+    // http:// load is upgraded to https:// (visible in current_url)
+    // and plaintext http subresources are never fetched — the
+    // fixture server must see ZERO subresource hits. The fixture
+    // speaks plain HTTP on loopback, so the upgraded https attempt
+    // fails with a Net error (no TLS listener) — that failure is the
+    // proof the wire never saw plaintext: no `/page` hit either.
+    // With the flag off (default), the same URL loads over http and
+    // its http stylesheet + image subresources DO arrive.
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/page".to_owned(),
+        respond(
+            200,
+            Vec::new(),
+            b"<title>F4 Page</title><link rel=stylesheet href=/style.css><img src=/dot.png width=20 height=20><p>x</p>",
+        ),
+    );
+    routes.insert(
+        "/style.css".to_owned(),
+        respond(200, Vec::new(), b"p { color: rgb(255,0,0); }"),
+    );
+    routes.insert(
+        "/dot.png".to_owned(),
+        respond(200, Vec::new(), &png_bytes()),
+    );
+    let server = serve(routes);
+
+    // Default off: http top-level + http subresources flow as before.
+    let mut plain = WebViewBuilder::new().build().expect("build plain");
+    assert!(!plain.https_only());
+    plain
+        .load_url(&format!(
+            "http://{}/page",
+            server.base_url.strip_prefix("http://").unwrap()
+        ))
+        .expect("http load");
+    assert_eq!(plain.title(), Some("F4 Page"));
+    assert_eq!(
+        plain.current_url(),
+        Some(format!("{}/page", server.base_url).as_str())
+    );
+    assert_eq!(
+        server.paths(),
+        vec![
+            "/page".to_owned(),
+            "/style.css".to_owned(),
+            "/dot.png".to_owned()
+        ]
+    );
+
+    // HTTPS-only on: the same http:// URL must NOT be fetched over
+    // plaintext — the engine upgrades it to https://, which this
+    // HTTP-only fixture cannot serve, so the load fails with Net
+    // and the server sees no plaintext page/subresource hits.
+    // (The engine DOES dial the port with a TLS ClientHello — the
+    // fixture thread records that as one garbage-path "request";
+    // that proves the upgrade reached the wire as TLS, not http.)
+    let mut guarded = WebViewBuilder {
+        https_only: true,
+        ..WebViewBuilder::new()
+    }
+    .build()
+    .expect("build guarded");
+    assert!(guarded.https_only());
+    let http_url = format!(
+        "http://{}/page",
+        server.base_url.strip_prefix("http://").unwrap()
+    );
+    let err = guarded
+        .load_url(&http_url)
+        .expect_err("upgraded https must fail here");
+    assert!(matches!(err, feather_webview::Error::Net(_)), "got {err:?}");
+    assert_eq!(
+        guarded.current_url(),
+        Some(
+            format!(
+                "https://{}/page",
+                server.base_url.strip_prefix("http://").unwrap()
+            )
+            .as_str()
+        ),
+        "upgrade is visible in current_url"
+    );
+    let after = server.paths();
+    // No plaintext fetch: none of the real HTTP paths was requested
+    // again. Extra entries, if any, are the TLS ClientHello bytes
+    // the fixture mis-parsed as a request line — proof the engine
+    // dialed TLS, never plaintext http.
+    for path in ["/page", "/style.css", "/dot.png"] {
+        assert_eq!(
+            after.iter().filter(|p| p.as_str() == path).count(),
+            1,
+            "https-only re-fetched plaintext {path}: {after:?}"
+        );
+    }
+}
+
+#[test]
+fn f4_https_only_blocks_http_stylesheet_and_image_on_http_page() {
+    // The subresource half of F4 in isolation: page loaded via
+    // load_html against an http base with https_only on — the
+    // absolute http stylesheet and image must never hit the wire,
+    // while the same page with the flag off fetches both.
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/style.css".to_owned(),
+        respond(200, Vec::new(), b"p { color: rgb(255,0,0); }"),
+    );
+    routes.insert(
+        "/dot.png".to_owned(),
+        respond(200, Vec::new(), &png_bytes()),
+    );
+    let server = serve(routes);
+    let base = format!("{}/", server.base_url);
+    let html = format!(
+        "<link rel=stylesheet href={}/style.css><img src={}/dot.png width=20 height=20><p>x</p>",
+        server.base_url, server.base_url
+    );
+
+    let mut guarded = WebViewBuilder {
+        https_only: true,
+        ..WebViewBuilder::new()
+    }
+    .build()
+    .expect("build guarded");
+    guarded.load_html(&html, Some(&base)).expect("load_html");
+    assert!(
+        server.paths().is_empty(),
+        "https-only refused http subresources: {:?}",
+        server.paths()
+    );
+
+    let mut plain = WebViewBuilder::new().build().expect("build plain");
+    plain
+        .load_html(&html, Some(&base))
+        .expect("load_html plain");
+    assert_eq!(
+        server.paths(),
+        vec!["/style.css".to_owned(), "/dot.png".to_owned()]
+    );
+}
+
+#[test]
+fn f4_runtime_toggle_and_builder_default() {
+    // Host-only flag: default off, setter flips it, builder pins it.
+    let mut webview = WebViewBuilder::new().build().expect("build");
+    assert!(!webview.https_only());
+    webview.set_https_only(true);
+    assert!(webview.https_only());
+    webview.set_https_only(false);
+    assert!(!webview.https_only());
+    let opted = WebViewBuilder {
+        https_only: true,
+        ..WebViewBuilder::new()
+    }
+    .build()
+    .expect("build opted");
+    assert!(opted.https_only());
+}
