@@ -21,6 +21,7 @@ Options:
   --headless               render without a window (foundation stub)
   --dump-dom               print the DOM of the loaded page (P0)
   --reader                 print reader-mode text and exit (D8)
+  --find=QUERY             print find-in-page match offsets and exit (D5)
   --cdp                    enable the DevTools CDP-subset endpoint (E6, host opt-in)
   --screenshot=PATH        write a screenshot to PATH (P0)
   --print-pdf=PATH         print to PDF at PATH (P3)
@@ -43,6 +44,7 @@ struct Options {
     headless: bool,
     dump_dom: bool,
     reader: bool,
+    find: Option<String>,
     cdp: bool,
     screenshot: Option<String>,
     print_pdf: Option<String>,
@@ -71,6 +73,8 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.dump_dom = true;
         } else if arg == "--reader" {
             opts.reader = true;
+        } else if let Some(v) = arg.strip_prefix("--find=") {
+            opts.find = Some(v.to_owned());
         } else if arg == "--cdp" {
             opts.cdp = true;
         } else if arg == "--no-js" {
@@ -179,6 +183,15 @@ fn main() -> ExitCode {
                     let _ = stdout.flush();
                 }
             }
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    // D5 find leg (shell): engine matches only; the windowed find bar
+    // (next/prev, highlight painting) lands with the P3 shell UI.
+    if let Some(query) = &opts.find {
+        for m in webview.find_matches(query) {
+            println!("{}:{}..{}", m.node, m.start, m.end);
         }
         return ExitCode::SUCCESS;
     }
