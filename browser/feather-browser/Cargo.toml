@@ -18,6 +18,7 @@ path = "src/main.rs"
 # Public-API-only consumption (ENGINE-BOUNDARY E3): the shell depends on
 # exactly one engine crate. Never on feather-html/-css/-layout internals.
 feather-webview = { path = "../../engine/feather-webview", version = "0.1" }
+serde_json.workspace = true
 
 [lints]
 workspace = true

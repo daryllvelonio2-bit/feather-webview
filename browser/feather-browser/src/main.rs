@@ -9,9 +9,13 @@
 //! Foundation stub (W-0011): the binary parses the API-SPEC §5 CLI surface
 //! and reports status; the windowed shell lands at P3/M2. G1 leg:
 //! `--focus-order` dumps the engine tab order (public API only).
+//! D4 leg: shell-owned history/bookmarks (`history.json`/
+//! `bookmarks.json` under `--profile`, FR-D2); see `history` module.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+mod history;
 
 use std::process::ExitCode;
 
@@ -24,6 +28,9 @@ Options:
   --reader                 print reader-mode text and exit (D8)
   --find=QUERY             print find-in-page match offsets and exit (D5)
   --focus-order            print Tab-order node ids and exit (G1)
+  --history                print shell history (newest first) and exit (D4)
+  --bookmarks              print shell bookmarks and exit (D4)
+  --bookmark               bookmark the loaded page (D4)
   --cdp                    enable the DevTools CDP-subset endpoint (E6, host opt-in)
   --screenshot=PATH        write a screenshot to PATH (P0)
   --print-pdf=PATH         print to PDF at PATH (P3)
@@ -55,6 +62,9 @@ struct Options {
     reader: bool,
     find: Option<String>,
     focus_order: bool,
+    history: bool,
+    bookmarks: bool,
+    bookmark: bool,
     cdp: bool,
     screenshot: Option<String>,
     print_pdf: Option<String>,
@@ -94,6 +104,12 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.find = Some(v.to_owned());
         } else if arg == "--focus-order" {
             opts.focus_order = true;
+        } else if arg == "--history" {
+            opts.history = true;
+        } else if arg == "--bookmarks" {
+            opts.bookmarks = true;
+        } else if arg == "--bookmark" {
+            opts.bookmark = true;
         } else if arg == "--cdp" {
             opts.cdp = true;
         } else if let Some(v) = arg.strip_prefix("--permissions=") {
@@ -263,6 +279,45 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
+    // D4 leg (shell, FR-D2): history/bookmarks are shell-owned
+    // stores persisted under --profile (ENGINE-BOUNDARY E3: only
+    // public API — current_url/title — is read). Every successful
+    // load records a visit; --bookmark bookmarks the loaded page.
+    // --history/--bookmarks dump the stores and exit (before the
+    // render) so the persisted state is inspectable headlessly.
+    let profile_dir = opts.profile.as_ref().map(std::path::PathBuf::from);
+    let mut history_store = history::HistoryStore::load(profile_dir.as_deref());
+    let mut bookmark_store = history::BookmarkStore::load(profile_dir.as_deref());
+    if let Some(visited_url) = webview.current_url().map(str::to_owned) {
+        let visited_title = webview.title().unwrap_or("").to_owned();
+        history_store.record(&visited_url, &visited_title);
+        history_store.save(profile_dir.as_deref());
+        if opts.bookmark {
+            bookmark_store.add(&visited_url, &visited_title);
+            bookmark_store.save(profile_dir.as_deref());
+        }
+    }
+    if opts.history {
+        for entry in history_store.entries() {
+            if entry.title.is_empty() {
+                println!("{}", entry.url);
+            } else {
+                println!("{}\t{}", entry.url, entry.title);
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+    if opts.bookmarks {
+        for bookmark in bookmark_store.bookmarks() {
+            if bookmark.title.is_empty() {
+                println!("{}", bookmark.url);
+            } else {
+                println!("{}\t{}", bookmark.url, bookmark.title);
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
     // D8 reader leg (shell): extraction is engine public API only.
     if opts.reader {
         let reader = webview.reader_text();
@@ -328,7 +383,7 @@ fn main() -> ExitCode {
 
     let (width, height, _rgba) = webview.render_offscreen();
     println!(
-        "feather-browser: foundation stub loaded {} (headless={}, render {}x{}, js={}, zoom={}, text-scale={})",
+        "feather-browser: foundation stub loaded {} (headless={}, render {}x{}, js={}, zoom={}, text-scale={}, history={})",
         opts.url.as_deref().unwrap_or("about:blank"),
         opts.headless,
         width,
@@ -336,6 +391,7 @@ fn main() -> ExitCode {
         !opts.no_js,
         webview.zoom(),
         webview.text_scale(),
+        history_store.len(),
     );
     ExitCode::SUCCESS
 }
@@ -505,5 +561,25 @@ mod tests {
         assert_eq!(opts.print_pdf.as_deref(), Some("out.pdf"));
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(plain.print_pdf.is_none());
+    }
+
+    #[test]
+    fn parses_d4_history_bookmark_flags() {
+        // D4 shell leg: --history/--bookmarks dump the shell stores,
+        // --bookmark bookmarks the loaded page. Absent → no dumps.
+        let opts = parse_args(&[
+            "--history".into(),
+            "--bookmarks".into(),
+            "--bookmark".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert!(opts.history);
+        assert!(opts.bookmarks);
+        assert!(opts.bookmark);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.history);
+        assert!(!plain.bookmarks);
+        assert!(!plain.bookmark);
     }
 }
