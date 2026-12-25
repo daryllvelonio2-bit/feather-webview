@@ -18,7 +18,15 @@ name = "css_keywords"
 harness = false
 
 [[bench]]
+name = "find_matches"
+harness = false
+
+[[bench]]
 name = "cache_hit"
+harness = false
+
+[[bench]]
+name = "html_parse"
 harness = false
 
 [dependencies]
@@ -28,6 +36,9 @@ feather-dom = { path = "../engine/feather-dom", version = "0.1" }
 # Speedup lane 10 (C3): the cache-hit bench drives `feather_net`
 # directly (Loader + HttpCache) — the facade does not re-export it.
 feather-net = { path = "../engine/feather-net", version = "0.1" }
+# Speedup lane 16 (A1/X3): the html-parse bench drives `feather_html`
+# + `feather_dom` directly — the facade does not re-export them.
+feather-html = { path = "../engine/feather-html", version = "0.1" }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["html_reports"] }
