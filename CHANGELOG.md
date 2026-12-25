@@ -6,7 +6,19 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
-- **G3 high-contrast (`prefers-contrast`) engine + shell follow-up leg (feat/p3-nextleg16-highcontrast; G3 stays IN_PROGRESS — no PASS claimed; off origin/main 524737a):**
+- **D7 Settings shell leg (feat/p3-nextleg15-d7-settings):**
+  shell-owned `<profile>/settings.json` (schema 1, atomic tmp+rename;
+  corrupt → `.bak` + defaults; no profile ⇒ defaults, nothing
+  written) seeds zoom (FR-D5), text scale + min-font floor (G3),
+  theme/`prefers-color-scheme` (A13), JavaScript on/off, HTTPS-only
+  (F4), reduced motion (X5), locale (G5) and custom UA through the
+  `feather-webview` public API only; CLI flags win over stored
+  values and `--save-settings` persists the effective values
+  (usage error without `--profile`). TOML format (DATA-MODEL §5),
+  multi-profile/per-origin UI and shell E2E/manual QA remain
+  follow-ups. D7 stays IN_PROGRESS — no PASS claimed. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt` only).
+- **G3 high-contrast (`prefers-contrast`) engine + shell follow-up leg (feat/p3-nextleg16-highcontrast; G3 stays IN_PROGRESS — no PASS claimed; rebased onto origin/main a200c8b (#47 D7)):**
   host `ContrastPreference` (`no-preference` default / `more` /
   `custom`, ACCESSIBILITY §2, Media Queries 5) in `feather-css` +
   `feather-webview` (`WebViewBuilder::contrast_preference` /
