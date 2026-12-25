@@ -621,6 +621,36 @@ impl TransformList {
     }
 }
 
+/// Case-insensitive trimmed-keyword equality without allocating a
+/// lowercased copy (X3 lossless: same result as the former
+/// `trim().to_ascii_lowercase()` + match).
+fn kw_eq(value: &str, keyword: &str) -> bool {
+    value.trim().eq_ignore_ascii_case(keyword)
+}
+
+fn kw_matches(value: &str, keywords: &[&str]) -> bool {
+    keywords.iter().any(|k| kw_eq(value, k))
+}
+
+/// `strip_prefix` for an ASCII prefix matched case-insensitively.
+fn strip_ascii_case_insensitive_prefix<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    if value.len() >= prefix.len() && value[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        Some(&value[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn strip_ascii_case_insensitive_suffix<'a>(value: &'a str, suffix: &str) -> Option<&'a str> {
+    if value.len() >= suffix.len()
+        && value[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    {
+        Some(&value[..value.len() - suffix.len()])
+    } else {
+        None
+    }
+}
+
 /// Timing function (A9 subset; cubic-bezier).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TimingFunction {
@@ -640,15 +670,15 @@ impl Default for TimingFunction {
 
 impl TimingFunction {
     pub fn parse(v: &str) -> Option<Self> {
-        let s = v.trim().to_ascii_lowercase();
-        Some(match s.as_str() {
-            "linear" => Self::Linear,
-            "ease" => Self::Ease,
-            "ease-in" => Self::EaseIn,
-            "ease-out" => Self::EaseOut,
-            "ease-in-out" => Self::EaseInOut,
-            _ => {
-                let inner = s.strip_prefix("cubic-bezier(")?.strip_suffix(')')?;
+        Some(match v.trim() {
+            s if s.eq_ignore_ascii_case("linear") => Self::Linear,
+            s if s.eq_ignore_ascii_case("ease") => Self::Ease,
+            s if s.eq_ignore_ascii_case("ease-in") => Self::EaseIn,
+            s if s.eq_ignore_ascii_case("ease-out") => Self::EaseOut,
+            s if s.eq_ignore_ascii_case("ease-in-out") => Self::EaseInOut,
+            s => {
+                let inner =
+                    strip_ascii_case_insensitive_prefix(s, "cubic-bezier(")?.strip_suffix(')')?;
                 let mut it = inner
                     .split(',')
                     .filter_map(|p| p.trim().parse::<f32>().ok());
@@ -745,10 +775,12 @@ pub enum Direction {
 
 impl Direction {
     fn parse(v: &str) -> Option<Self> {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "rtl" => Some(Self::Rtl),
-            "ltr" => Some(Self::Ltr),
-            _ => None,
+        if kw_eq(v, "rtl") {
+            Some(Self::Rtl)
+        } else if kw_eq(v, "ltr") {
+            Some(Self::Ltr)
+        } else {
+            None
         }
     }
 }
@@ -780,108 +812,144 @@ pub struct BoxShadow {
 
 impl Float {
     fn parse(v: &str) -> Option<Self> {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "none" => Some(Self::None),
-            "left" => Some(Self::Left),
-            "right" => Some(Self::Right),
-            _ => None,
+        if kw_eq(v, "none") {
+            Some(Self::None)
+        } else if kw_eq(v, "left") {
+            Some(Self::Left)
+        } else if kw_eq(v, "right") {
+            Some(Self::Right)
+        } else {
+            None
         }
     }
 }
 
 impl Clear {
     fn parse(v: &str) -> Option<Self> {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "none" => Some(Self::None),
-            "left" => Some(Self::Left),
-            "right" => Some(Self::Right),
-            "both" => Some(Self::Both),
-            _ => None,
+        if kw_eq(v, "none") {
+            Some(Self::None)
+        } else if kw_eq(v, "left") {
+            Some(Self::Left)
+        } else if kw_eq(v, "right") {
+            Some(Self::Right)
+        } else if kw_eq(v, "both") {
+            Some(Self::Both)
+        } else {
+            None
         }
     }
 }
 
 impl Position {
     fn parse(v: &str) -> Option<Self> {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "static" => Some(Self::Static),
-            "relative" => Some(Self::Relative),
-            _ => None,
+        if kw_eq(v, "static") {
+            Some(Self::Static)
+        } else if kw_eq(v, "relative") {
+            Some(Self::Relative)
+        } else {
+            None
         }
     }
 }
 
 impl FlexDirection {
     fn parse(v: &str) -> Option<Self> {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "row" => Some(Self::Row),
-            "row-reverse" => Some(Self::RowReverse),
-            "column" => Some(Self::Column),
-            "column-reverse" => Some(Self::ColumnReverse),
-            _ => None,
+        if kw_eq(v, "row") {
+            Some(Self::Row)
+        } else if kw_eq(v, "row-reverse") {
+            Some(Self::RowReverse)
+        } else if kw_eq(v, "column") {
+            Some(Self::Column)
+        } else if kw_eq(v, "column-reverse") {
+            Some(Self::ColumnReverse)
+        } else {
+            None
         }
     }
 }
 
 impl FlexWrap {
     fn parse(v: &str) -> Option<Self> {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "nowrap" => Some(Self::NoWrap),
-            "wrap" => Some(Self::Wrap),
-            _ => None,
+        if kw_eq(v, "nowrap") {
+            Some(Self::NoWrap)
+        } else if kw_eq(v, "wrap") {
+            Some(Self::Wrap)
+        } else {
+            None
         }
     }
 }
 
 impl JustifyContent {
     fn parse(v: &str) -> Option<Self> {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "flex-start" | "start" => Some(Self::FlexStart),
-            "flex-end" | "end" => Some(Self::FlexEnd),
-            "center" => Some(Self::Center),
-            "space-between" => Some(Self::SpaceBetween),
-            "space-around" => Some(Self::SpaceAround),
-            "space-evenly" => Some(Self::SpaceEvenly),
-            _ => None,
+        if kw_eq(v, "flex-start") || kw_eq(v, "start") {
+            Some(Self::FlexStart)
+        } else if kw_eq(v, "flex-end") || kw_eq(v, "end") {
+            Some(Self::FlexEnd)
+        } else if kw_eq(v, "center") {
+            Some(Self::Center)
+        } else if kw_eq(v, "space-between") {
+            Some(Self::SpaceBetween)
+        } else if kw_eq(v, "space-around") {
+            Some(Self::SpaceAround)
+        } else if kw_eq(v, "space-evenly") {
+            Some(Self::SpaceEvenly)
+        } else {
+            None
         }
     }
 }
 
 impl AlignItems {
     fn parse(v: &str) -> Option<Self> {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "stretch" => Some(Self::Stretch),
-            "flex-start" | "start" => Some(Self::FlexStart),
-            "flex-end" | "end" => Some(Self::FlexEnd),
-            "center" => Some(Self::Center),
-            _ => None,
+        if kw_eq(v, "stretch") {
+            Some(Self::Stretch)
+        } else if kw_eq(v, "flex-start") || kw_eq(v, "start") {
+            Some(Self::FlexStart)
+        } else if kw_eq(v, "flex-end") || kw_eq(v, "end") {
+            Some(Self::FlexEnd)
+        } else if kw_eq(v, "center") {
+            Some(Self::Center)
+        } else {
+            None
         }
     }
 }
 
 impl AlignSelf {
     fn parse(v: &str) -> Option<Self> {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "auto" => Some(Self::Auto),
-            "stretch" => Some(Self::Stretch),
-            "flex-start" | "start" => Some(Self::FlexStart),
-            "flex-end" | "end" => Some(Self::FlexEnd),
-            "center" => Some(Self::Center),
-            _ => None,
+        if kw_eq(v, "auto") {
+            Some(Self::Auto)
+        } else if kw_eq(v, "stretch") {
+            Some(Self::Stretch)
+        } else if kw_eq(v, "flex-start") || kw_eq(v, "start") {
+            Some(Self::FlexStart)
+        } else if kw_eq(v, "flex-end") || kw_eq(v, "end") {
+            Some(Self::FlexEnd)
+        } else if kw_eq(v, "center") {
+            Some(Self::Center)
+        } else {
+            None
         }
     }
 }
 
 impl Display {
     fn parse(v: &str) -> Option<Self> {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "none" => Some(Self::None),
-            "block" => Some(Self::Block),
-            "inline" => Some(Self::Inline),
-            "inline-block" => Some(Self::InlineBlock),
-            "flex" => Some(Self::Flex),
-            "inline-flex" => Some(Self::InlineFlex),
-            _ => None,
+        if kw_eq(v, "none") {
+            Some(Self::None)
+        } else if kw_eq(v, "block") {
+            Some(Self::Block)
+        } else if kw_eq(v, "inline") {
+            Some(Self::Inline)
+        } else if kw_eq(v, "inline-block") {
+            Some(Self::InlineBlock)
+        } else if kw_eq(v, "flex") {
+            Some(Self::Flex)
+        } else if kw_eq(v, "inline-flex") {
+            Some(Self::InlineFlex)
+        } else {
+            None
         }
     }
 }
@@ -985,14 +1053,50 @@ pub struct ComputedStyle {
 
 /// Default UA display per tag (very small P0 table).
 pub fn ua_display(tag: &str) -> Display {
-    match tag.to_ascii_lowercase().as_str() {
-        "head" | "title" | "meta" | "link" | "base" | "script" | "style" => Display::None,
-        "html" | "body" | "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol"
-        | "li" | "section" | "article" | "header" | "footer" | "main" | "nav" | "blockquote"
-        | "pre" | "table" | "form" | "fieldset" | "figure" | "figcaption" | "hr" => Display::Block,
-        "button" | "input" | "select" | "textarea" | "img" => Display::InlineBlock,
-        _ => Display::Inline,
+    if kw_matches(
+        tag,
+        &["head", "title", "meta", "link", "base", "script", "style"],
+    ) {
+        return Display::None;
     }
+    if kw_matches(
+        tag,
+        &[
+            "html",
+            "body",
+            "div",
+            "p",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "ul",
+            "ol",
+            "li",
+            "section",
+            "article",
+            "header",
+            "footer",
+            "main",
+            "nav",
+            "blockquote",
+            "pre",
+            "table",
+            "form",
+            "fieldset",
+            "figure",
+            "figcaption",
+            "hr",
+        ],
+    ) {
+        return Display::Block;
+    }
+    if kw_matches(tag, &["button", "input", "select", "textarea", "img"]) {
+        return Display::InlineBlock;
+    }
+    Display::Inline
 }
 
 impl Default for ComputedStyle {
@@ -1055,7 +1159,7 @@ impl Default for ComputedStyle {
 
 /// Parse a named/hex/rgb/hsl color (subset). `None` = unparseable.
 pub fn parse_color(value: &str) -> Option<Color> {
-    let v = value.trim().to_ascii_lowercase();
+    let v = value.trim();
     if let Some(hex) = v.strip_prefix('#') {
         let h = hex.trim();
         let parse_pair = |s: &str| u8::from_str_radix(s, 16).ok();
@@ -1082,7 +1186,9 @@ pub fn parse_color(value: &str) -> Option<Color> {
             _ => None,
         };
     }
-    if let Some(inner) = v.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
+    if let Some(inner) =
+        strip_ascii_case_insensitive_prefix(v, "rgb(").and_then(|s| s.strip_suffix(')'))
+    {
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() != 3 {
             return None;
@@ -1093,7 +1199,9 @@ pub fn parse_color(value: &str) -> Option<Color> {
         }
         return Some(Color::rgb(ch[0], ch[1], ch[2]));
     }
-    if let Some(inner) = v.strip_prefix("rgba(").and_then(|s| s.strip_suffix(')')) {
+    if let Some(inner) =
+        strip_ascii_case_insensitive_prefix(v, "rgba(").and_then(|s| s.strip_suffix(')'))
+    {
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() != 4 {
             return None;
@@ -1111,7 +1219,9 @@ pub fn parse_color(value: &str) -> Option<Color> {
             a,
         });
     }
-    if let Some(inner) = v.strip_prefix("hsl(").and_then(|s| s.strip_suffix(')')) {
+    if let Some(inner) =
+        strip_ascii_case_insensitive_prefix(v, "hsl(").and_then(|s| s.strip_suffix(')'))
+    {
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() != 3 {
             return None;
@@ -1121,7 +1231,7 @@ pub fn parse_color(value: &str) -> Option<Color> {
         let l: f32 = parts[2].trim_end_matches('%').parse::<f32>().ok()? / 100.0;
         return Some(hsl_to_rgb(h, s, l));
     }
-    named_color(&v)
+    named_color(v)
 }
 
 fn parse_channel(p: &str) -> Option<u8> {
@@ -1157,58 +1267,84 @@ fn hsl_to_rgb(h_deg: f32, s: f32, l: f32) -> Color {
 }
 
 fn named_color(v: &str) -> Option<Color> {
-    let (r, g, b) = match v {
-        "black" => (0, 0, 0),
-        "white" => (255, 255, 255),
-        "red" => (255, 0, 0),
-        "green" => (0, 128, 0),
-        "blue" => (0, 0, 255),
-        "yellow" => (255, 255, 0),
-        "cyan" | "aqua" => (0, 255, 255),
-        "magenta" | "fuchsia" => (255, 0, 255),
-        "gray" | "grey" => (128, 128, 128),
-        "silver" => (192, 192, 192),
-        "maroon" => (128, 0, 0),
-        "olive" => (128, 128, 0),
-        "lime" => (0, 255, 0),
-        "teal" => (0, 128, 128),
-        "navy" => (0, 0, 128),
-        "purple" => (128, 0, 128),
-        "orange" => (255, 165, 0),
-        "pink" => (255, 192, 203),
-        "brown" => (165, 42, 42),
-        "transparent" => {
-            return Some(Color {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 0,
-            })
-        }
-        _ => return None,
+    let rgb = if kw_eq(v, "black") {
+        (0, 0, 0)
+    } else if kw_eq(v, "white") {
+        (255, 255, 255)
+    } else if kw_eq(v, "red") {
+        (255, 0, 0)
+    } else if kw_eq(v, "green") {
+        (0, 128, 0)
+    } else if kw_eq(v, "blue") {
+        (0, 0, 255)
+    } else if kw_eq(v, "yellow") {
+        (255, 255, 0)
+    } else if kw_eq(v, "cyan") || kw_eq(v, "aqua") {
+        (0, 255, 255)
+    } else if kw_eq(v, "magenta") || kw_eq(v, "fuchsia") {
+        (255, 0, 255)
+    } else if kw_eq(v, "gray") || kw_eq(v, "grey") {
+        (128, 128, 128)
+    } else if kw_eq(v, "silver") {
+        (192, 192, 192)
+    } else if kw_eq(v, "maroon") {
+        (128, 0, 0)
+    } else if kw_eq(v, "olive") {
+        (128, 128, 0)
+    } else if kw_eq(v, "lime") {
+        (0, 255, 0)
+    } else if kw_eq(v, "teal") {
+        (0, 128, 128)
+    } else if kw_eq(v, "navy") {
+        (0, 0, 128)
+    } else if kw_eq(v, "purple") {
+        (128, 0, 128)
+    } else if kw_eq(v, "orange") {
+        (255, 165, 0)
+    } else if kw_eq(v, "pink") {
+        (255, 192, 203)
+    } else if kw_eq(v, "brown") {
+        (165, 42, 42)
+    } else if kw_eq(v, "transparent") {
+        return Some(Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        });
+    } else {
+        return None;
     };
+    let (r, g, b) = rgb;
     Some(Color::rgb(r, g, b))
 }
 
 /// Parse a length (`px/em/rem/%/vw/vh`, bare `0`, `auto`, `none`).
 pub fn parse_length(value: &str) -> Option<Length> {
-    let v = value.trim().to_ascii_lowercase();
-    match v.as_str() {
-        "auto" => return Some(Length::Auto),
-        "none" => return Some(Length::NoneKw),
-        _ => {}
+    let v = value.trim();
+    if kw_eq(v, "auto") {
+        return Some(Length::Auto);
     }
-    let (num, unit) = split_number_unit(&v)?;
+    if kw_eq(v, "none") {
+        return Some(Length::NoneKw);
+    }
+    let (num, unit) = split_number_unit(v)?;
     let n: f32 = num.parse().ok()?;
-    Some(match unit {
-        "px" | "" => Length::Px(n),
-        "em" => Length::Em(n),
-        "rem" => Length::Rem(n),
-        "%" => Length::Percent(n),
-        "vw" => Length::Vw(n),
-        "vh" => Length::Vh(n),
-        _ => return None,
-    })
+    if unit.eq_ignore_ascii_case("px") || unit.is_empty() {
+        Some(Length::Px(n))
+    } else if unit.eq_ignore_ascii_case("em") {
+        Some(Length::Em(n))
+    } else if unit.eq_ignore_ascii_case("rem") {
+        Some(Length::Rem(n))
+    } else if unit == "%" {
+        Some(Length::Percent(n))
+    } else if unit.eq_ignore_ascii_case("vw") {
+        Some(Length::Vw(n))
+    } else if unit.eq_ignore_ascii_case("vh") {
+        Some(Length::Vh(n))
+    } else {
+        None
+    }
 }
 
 fn split_number_unit(v: &str) -> Option<(&str, &str)> {
@@ -1495,25 +1631,33 @@ fn format_color(c: Color) -> String {
 }
 
 fn parse_border_style(value: &str) -> Option<BorderStyle> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "none" | "hidden" => Some(BorderStyle::None),
-        "solid" => Some(BorderStyle::Solid),
-        "dashed" => Some(BorderStyle::Dashed),
-        "dotted" => Some(BorderStyle::Dotted),
-        "double" => Some(BorderStyle::Double),
-        _ => None,
+    if kw_eq(value, "none") || kw_eq(value, "hidden") {
+        Some(BorderStyle::None)
+    } else if kw_eq(value, "solid") {
+        Some(BorderStyle::Solid)
+    } else if kw_eq(value, "dashed") {
+        Some(BorderStyle::Dashed)
+    } else if kw_eq(value, "dotted") {
+        Some(BorderStyle::Dotted)
+    } else if kw_eq(value, "double") {
+        Some(BorderStyle::Double)
+    } else {
+        None
     }
 }
 
 fn parse_border_width(value: &str) -> Option<Length> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "thin" => Some(Length::Px(1.0)),
-        "medium" => Some(Length::Px(3.0)),
-        "thick" => Some(Length::Px(5.0)),
-        _ => parse_length(value).filter(|l| {
+    if kw_eq(value, "thin") {
+        Some(Length::Px(1.0))
+    } else if kw_eq(value, "medium") {
+        Some(Length::Px(3.0))
+    } else if kw_eq(value, "thick") {
+        Some(Length::Px(5.0))
+    } else {
+        parse_length(value).filter(|l| {
             !matches!(l, Length::Px(v) | Length::Em(v) | Length::Rem(v) | Length::Percent(v)
                 | Length::Vw(v) | Length::Vh(v) if *v < 0.0)
-        }),
+        })
     }
 }
 
@@ -2402,11 +2546,13 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_
             }
         }
         "font-weight" => {
-            let v = decl.value.trim().to_ascii_lowercase();
-            style.font_weight = match v.as_str() {
-                "bold" | "bolder" => 700,
-                "normal" | "lighter" => 400,
-                _ => v.parse().unwrap_or(style.font_weight),
+            let v = decl.value.trim();
+            style.font_weight = if kw_eq(v, "bold") || kw_eq(v, "bolder") {
+                700
+            } else if kw_eq(v, "normal") || kw_eq(v, "lighter") {
+                400
+            } else {
+                v.parse().unwrap_or(style.font_weight)
             };
         }
         "font-family" => style.font_family = decl.value.trim().to_string(),
@@ -2416,18 +2562,25 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_
             }
         }
         "text-align" => {
-            let v = decl.value.trim().to_ascii_lowercase();
-            if matches!(
-                v.as_str(),
-                "left" | "right" | "center" | "justify" | "start" | "end"
-            ) {
-                style.text_align = v;
+            if kw_eq(&decl.value, "left") {
+                style.text_align = "left".to_string();
+            } else if kw_eq(&decl.value, "right") {
+                style.text_align = "right".to_string();
+            } else if kw_eq(&decl.value, "center") {
+                style.text_align = "center".to_string();
+            } else if kw_eq(&decl.value, "justify") {
+                style.text_align = "justify".to_string();
+            } else if kw_eq(&decl.value, "start") {
+                style.text_align = "start".to_string();
+            } else if kw_eq(&decl.value, "end") {
+                style.text_align = "end".to_string();
             }
         }
         "visibility" => {
-            let v = decl.value.trim().to_ascii_lowercase();
-            if v == "visible" || v == "hidden" {
-                style.visibility = v;
+            if kw_eq(&decl.value, "visible") {
+                style.visibility = "visible".to_string();
+            } else if kw_eq(&decl.value, "hidden") {
+                style.visibility = "hidden".to_string();
             }
         }
         "width" => {
@@ -2480,11 +2633,13 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_
                 style.padding_left = l;
             }
         }
-        "box-sizing" => match decl.value.trim().to_ascii_lowercase().as_str() {
-            "content-box" => style.box_sizing = BoxSizing::ContentBox,
-            "border-box" => style.box_sizing = BoxSizing::BorderBox,
-            _ => {}
-        },
+        "box-sizing" => {
+            if kw_eq(&decl.value, "content-box") {
+                style.box_sizing = BoxSizing::ContentBox;
+            } else if kw_eq(&decl.value, "border-box") {
+                style.box_sizing = BoxSizing::BorderBox;
+            }
+        }
         "float" => {
             if let Some(f) = Float::parse(&decl.value) {
                 style.float = f;
@@ -2613,17 +2768,23 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_
             }
         }
         "unicode-bidi" => {
-            let v = decl.value.trim().to_ascii_lowercase();
-            if matches!(
-                v.as_str(),
-                "normal" | "embed" | "bidi-override" | "isolate" | "isolate-override" | "plaintext"
-            ) {
-                style.unicode_bidi = v;
+            for kw in [
+                "normal",
+                "embed",
+                "bidi-override",
+                "isolate",
+                "isolate-override",
+                "plaintext",
+            ] {
+                if kw_eq(&decl.value, kw) {
+                    style.unicode_bidi = kw.to_string();
+                    break;
+                }
             }
         }
         "box-shadow" => {
-            let v = decl.value.trim().to_ascii_lowercase();
-            if v == "none" {
+            let v = decl.value.trim();
+            if kw_eq(v, "none") {
                 style.box_shadow = None;
             } else {
                 let mut lengths: Vec<f32> = Vec::new();
@@ -2637,7 +2798,7 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_
                         }
                     } else if let Some(c) = parse_color(token) {
                         color = Some(c);
-                    } else if token != "inset" {
+                    } else if !token.eq_ignore_ascii_case("inset") {
                         ok = false;
                     }
                 }
@@ -2735,35 +2896,35 @@ fn tokenize_ws_paren(v: &str) -> Vec<String> {
 }
 
 fn parse_angle(v: &str) -> Option<f32> {
-    let s = v.trim().to_ascii_lowercase();
-    if let Some(n) = s.strip_suffix("deg") {
+    let s = v.trim();
+    if let Some(n) = strip_ascii_case_insensitive_suffix(s, "deg") {
         return n.trim().parse().ok();
     }
     // `grad` must precede `rad`: "100grad" also ends in "rad", and
     // stripping that first would leave "100g" unparseable.
-    if let Some(n) = s.strip_suffix("grad") {
+    if let Some(n) = strip_ascii_case_insensitive_suffix(s, "grad") {
         // CSS grad: 400grad = 360deg (CSS Values 4 angle unit).
         return n.trim().parse::<f32>().ok().map(|g| g * 0.9);
     }
-    if let Some(n) = s.strip_suffix("rad") {
+    if let Some(n) = strip_ascii_case_insensitive_suffix(s, "rad") {
         return n
             .trim()
             .parse::<f32>()
             .ok()
             .map(|r| r * 180.0 / std::f32::consts::PI);
     }
-    if let Some(n) = s.strip_suffix("turn") {
+    if let Some(n) = strip_ascii_case_insensitive_suffix(s, "turn") {
         return n.trim().parse::<f32>().ok().map(|t| t * 360.0);
     }
     None
 }
 
 fn parse_time_ms(v: &str) -> Option<f32> {
-    let s = v.trim().to_ascii_lowercase();
-    if let Some(n) = s.strip_suffix("ms") {
+    let s = v.trim();
+    if let Some(n) = strip_ascii_case_insensitive_suffix(s, "ms") {
         return n.trim().parse().ok();
     }
-    if let Some(n) = s.strip_suffix('s') {
+    if let Some(n) = strip_ascii_case_insensitive_suffix(s, "s") {
         return n.trim().parse::<f32>().ok().map(|s2| s2 * 1000.0);
     }
     None
@@ -2779,7 +2940,7 @@ fn parse_transform(value: &str) -> Option<TransformList> {
     while !rest.trim().is_empty() {
         rest = rest.trim();
         let open = rest.find('(')?;
-        let name = rest[..open].trim().to_ascii_lowercase();
+        let name_raw = rest[..open].trim();
         let close_rel = rest[open..].find(')')?;
         let close = open + close_rel;
         let args_str = &rest[open + 1..close];
@@ -2787,8 +2948,8 @@ fn parse_transform(value: &str) -> Option<TransformList> {
         let len_arg = |i: usize| -> Option<Length> { args.get(i).and_then(|a| parse_length(a)) };
         let num_arg = |i: usize| -> Option<f32> { args.get(i).and_then(|a| a.trim().parse().ok()) };
         let ang_arg = |i: usize| -> Option<f32> { args.get(i).and_then(|a| parse_angle(a)) };
-        let f = match name.as_str() {
-            "matrix" => {
+        let f = match name_raw {
+            n if n.eq_ignore_ascii_case("matrix") => {
                 let a = Affine2 {
                     a: num_arg(0)?,
                     b: num_arg(1)?,
@@ -2799,29 +2960,29 @@ fn parse_transform(value: &str) -> Option<TransformList> {
                 };
                 TransformFn::Matrix(a)
             }
-            "translate" => TransformFn::Translate(
+            n if n.eq_ignore_ascii_case("translate") => TransformFn::Translate(
                 len_arg(0)?,
                 args.get(1)
                     .and_then(|a| parse_length(a))
                     .unwrap_or(Length::Px(0.0)),
             ),
-            "translatex" => TransformFn::TranslateX(len_arg(0)?),
-            "translatey" => TransformFn::TranslateY(len_arg(0)?),
-            "scale" => {
+            n if n.eq_ignore_ascii_case("translatex") => TransformFn::TranslateX(len_arg(0)?),
+            n if n.eq_ignore_ascii_case("translatey") => TransformFn::TranslateY(len_arg(0)?),
+            n if n.eq_ignore_ascii_case("scale") => {
                 let sx = num_arg(0)?;
                 let sy = if args.len() > 1 { num_arg(1)? } else { sx };
                 TransformFn::Scale(sx, sy)
             }
-            "scalex" => TransformFn::ScaleX(num_arg(0)?),
-            "scaley" => TransformFn::ScaleY(num_arg(0)?),
-            "rotate" => TransformFn::Rotate(ang_arg(0)?),
-            "skewx" => TransformFn::SkewX(ang_arg(0)?),
-            "skewy" => TransformFn::SkewY(ang_arg(0)?),
+            n if n.eq_ignore_ascii_case("scalex") => TransformFn::ScaleX(num_arg(0)?),
+            n if n.eq_ignore_ascii_case("scaley") => TransformFn::ScaleY(num_arg(0)?),
+            n if n.eq_ignore_ascii_case("rotate") => TransformFn::Rotate(ang_arg(0)?),
+            n if n.eq_ignore_ascii_case("skewx") => TransformFn::SkewX(ang_arg(0)?),
+            n if n.eq_ignore_ascii_case("skewy") => TransformFn::SkewY(ang_arg(0)?),
             // CSS Transforms 1: skew(ax [, ay]); ay defaults to 0.
             // `parse_angle` returns `Option` (not `Result`), so there is
             // no `.transpose()`; distinguish absent arg (default 0) from
             // present-but-invalid (drop the declaration via `?`).
-            "skew" => {
+            n if n.eq_ignore_ascii_case("skew") => {
                 let ax = ang_arg(0)?;
                 let ay = match args.get(1) {
                     Some(a) => parse_angle(a)?,
@@ -2843,15 +3004,17 @@ fn parse_transform_origin(value: &str) -> Option<(f32, f32)> {
         return None;
     }
     let frac = |t: &str| -> Option<f32> {
-        match t.to_ascii_lowercase().as_str() {
-            "left" | "top" => Some(0.0),
-            "center" => Some(0.5),
-            "right" | "bottom" => Some(1.0),
-            _ => t
-                .trim_end_matches('%')
+        if kw_eq(t, "left") || kw_eq(t, "top") {
+            Some(0.0)
+        } else if kw_eq(t, "center") {
+            Some(0.5)
+        } else if kw_eq(t, "right") || kw_eq(t, "bottom") {
+            Some(1.0)
+        } else {
+            t.trim_end_matches('%')
                 .parse::<f32>()
                 .ok()
-                .map(|p| p / 100.0),
+                .map(|p| p / 100.0)
         }
     };
     let x = frac(&toks[0]).unwrap_or(0.5);
@@ -2910,7 +3073,6 @@ fn parse_animation(value: &str) -> Option<AnimationSpec> {
     let mut fill_mode = "none".to_string();
     let mut times = 0usize;
     for tok in tokenize_ws_paren(value) {
-        let low = tok.to_ascii_lowercase();
         if let Some(t) = parse_time_ms(&tok) {
             if times == 0 {
                 duration_ms = t.max(0.0)
@@ -2918,14 +3080,14 @@ fn parse_animation(value: &str) -> Option<AnimationSpec> {
                 delay_ms = t
             }
             times += 1;
+        } else if kw_eq(&tok, "infinite") {
+            iteration_count = f32::INFINITY;
+        } else if kw_matches(&tok, &["none", "forwards", "backwards", "both"]) {
+            fill_mode = tok.trim().to_ascii_lowercase();
+        } else if tok.trim().parse::<f32>().is_ok() {
+            iteration_count = tok.trim().parse().unwrap_or(1.0);
         } else if let Some(tf) = TimingFunction::parse(&tok) {
             timing = tf;
-        } else if low == "infinite" {
-            iteration_count = f32::INFINITY;
-        } else if matches!(low.as_str(), "none" | "forwards" | "backwards" | "both") {
-            fill_mode = low;
-        } else if low.parse::<f32>().is_ok() {
-            iteration_count = low.parse().unwrap_or(1.0);
         } else if name.is_none() {
             name = Some(tok.trim_matches(|c| c == '"' || c == '\'').to_string());
         }
@@ -2942,14 +3104,15 @@ fn parse_animation(value: &str) -> Option<AnimationSpec> {
 
 /// Keyframe percentage / from / to -> offset 0..1.
 fn keyframe_offset(sel: &str) -> Option<f32> {
-    let s = sel.trim().to_ascii_lowercase();
-    match s.as_str() {
-        "from" => Some(0.0),
-        "to" => Some(1.0),
-        _ => s
-            .strip_suffix('%')
+    let s = sel.trim();
+    if kw_eq(s, "from") {
+        Some(0.0)
+    } else if kw_eq(s, "to") {
+        Some(1.0)
+    } else {
+        s.strip_suffix('%')
             .and_then(|n| n.trim().parse::<f32>().ok())
-            .map(|p| (p / 100.0).clamp(0.0, 1.0)),
+            .map(|p| (p / 100.0).clamp(0.0, 1.0))
     }
 }
 
@@ -3172,23 +3335,20 @@ fn mapped_declaration(direction: Direction, decl: &Declaration) -> Declaration {
     // direction here (like logical longhands), keeping cascade
     // position so a later physical `float: left` still wins.
     if matches!(decl.property.as_str(), "float" | "clear") {
-        let v = decl.value.trim().to_ascii_lowercase();
-        let physical = match v.as_str() {
-            "inline-start" => {
-                if direction == Direction::Rtl {
-                    "right"
-                } else {
-                    "left"
-                }
+        let physical = if kw_eq(&decl.value, "inline-start") {
+            if direction == Direction::Rtl {
+                "right"
+            } else {
+                "left"
             }
-            "inline-end" => {
-                if direction == Direction::Rtl {
-                    "left"
-                } else {
-                    "right"
-                }
+        } else if kw_eq(&decl.value, "inline-end") {
+            if direction == Direction::Rtl {
+                "left"
+            } else {
+                "right"
             }
-            _ => return decl.clone(),
+        } else {
+            return decl.clone();
         };
         return Declaration {
             property: decl.property.clone(),
@@ -4083,5 +4243,108 @@ mod tests {
         let mut nan = Affine2::IDENTITY;
         nan.a = f32::NAN;
         assert!(nan.inverted().is_none());
+    }
+
+    #[test]
+    fn x3_keyword_matching_is_allocation_free_and_case_insensitive() {
+        // Mixed-case keywords/values must resolve exactly as the former
+        // lowercased-copy path did (X3/FR-X2 lossless), including stored
+        // lowercase text-align/visibility/unicode-bidi.
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let css = parse_stylesheet(
+            "div { DISPLAY: FLEX; CoLoR: RED; width: 10PX; height: 2EM; \
+             font-weight: BOLD; text-align: CENTER; visibility: HIDDEN; \
+             box-sizing: BORDER-BOX; float: LEFT; clear: BOTH; \
+             position: RELATIVE; flex-direction: COLUMN-REVERSE; \
+             flex-wrap: WRAP; justify-content: SPACE-BETWEEN; \
+             align-items: CENTER; align-self: FLEX-END; \
+             border-top-style: SOLID; border-left-width: THICK; \
+             direction: RTL; unicode-bidi: ISOLATE; \
+             box-shadow: 1PX 2px RED INSET; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.display, Display::Flex);
+        assert_eq!(st.color, Color::rgb(255, 0, 0));
+        assert_eq!(st.width, Length::Px(10.0));
+        assert_eq!(st.height, Length::Em(2.0));
+        assert_eq!(st.font_weight, 700);
+        assert_eq!(st.text_align, "center");
+        assert_eq!(st.visibility, "hidden");
+        assert_eq!(st.box_sizing, BoxSizing::BorderBox);
+        assert_eq!(st.float, Float::Left);
+        assert_eq!(st.clear, Clear::Both);
+        assert_eq!(st.position, Position::Relative);
+        assert_eq!(st.flex_direction, FlexDirection::ColumnReverse);
+        assert_eq!(st.flex_wrap, FlexWrap::Wrap);
+        assert_eq!(st.justify_content, JustifyContent::SpaceBetween);
+        assert_eq!(st.align_items, AlignItems::Center);
+        assert_eq!(st.align_self, AlignSelf::FlexEnd);
+        assert_eq!(st.border_style[0], BorderStyle::Solid);
+        assert_eq!(st.border_width[3], Length::Px(5.0));
+        assert_eq!(st.direction, Direction::Rtl);
+        assert_eq!(st.unicode_bidi, "isolate");
+        let shadow = st.box_shadow.expect("shadow");
+        assert_eq!(shadow.offset_x, 1.0);
+        assert_eq!(shadow.color, Color::rgb(255, 0, 0));
+        // `ua_display` trims + folds case in place; unknown tags inline.
+        assert_eq!(ua_display(" DIV "), Display::Block);
+        assert_eq!(ua_display("SCRIPT"), Display::None);
+        assert_eq!(ua_display("custom-el"), Display::Inline);
+        // Colors: hex case, RGB()/HSL() function names, named case.
+        assert_eq!(parse_color("#FF8800"), Some(Color::rgb(255, 136, 0)));
+        assert_eq!(parse_color("RGB(1,2,3)"), Some(Color::rgb(1, 2, 3)));
+        assert!(parse_color("HSL(120, 50%, 50%)").is_some());
+        assert_eq!(parse_color("TRANSPARENT"), parse_color("transparent"));
+        // Length units: case-insensitive, numbers parsed on original text.
+        assert_eq!(parse_length(" 3.5PX "), Some(Length::Px(3.5)));
+        assert_eq!(parse_length("AUTO"), Some(Length::Auto));
+        // Angles/times: mixed-case suffixes, `grad` before `rad`.
+        assert!((parse_angle("100GRAD").unwrap() - 90.0).abs() < 1e-4);
+        assert!((parse_angle("1Rad").unwrap() - 57.29578).abs() < 1e-3);
+        assert_eq!(parse_time_ms("250MS"), Some(250.0));
+        assert_eq!(parse_time_ms("2S"), Some(2000.0));
+        // Timing keywords + cubic-bezier prefix in mixed case.
+        assert_eq!(
+            TimingFunction::parse("EASE-IN-OUT"),
+            Some(TimingFunction::EaseInOut)
+        );
+        assert_eq!(
+            TimingFunction::parse("CUBIC-BEZIER(0.1, 0.2, 0.3, 0.4)"),
+            Some(TimingFunction::CubicBezier(0.1, 0.2, 0.3, 0.4))
+        );
+        // Transform function names + origin keywords ignore case.
+        let css = parse_stylesheet(
+            "div { transform: TRANSLATEX(10px) Rotate(90DEG); transform-origin: RIGHT BOTTOM; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(
+            st.transform.0,
+            vec![
+                TransformFn::TranslateX(Length::Px(10.0)),
+                TransformFn::Rotate(90.0),
+            ]
+        );
+        assert_eq!(st.transform_origin, (1.0, 1.0));
+        // Animation timing token must classify as timing (not name):
+        // `ease-in-out` is not a numeric/fill/keyword token.
+        let css = parse_stylesheet("div { animation: pulse 1s ease-in-out infinite; }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        let anim = cs
+            .get(&div)
+            .expect("div")
+            .animation
+            .as_ref()
+            .expect("animation");
+        assert_eq!(anim.name, "pulse");
+        assert_eq!(anim.timing, TimingFunction::EaseInOut);
+        assert_eq!(anim.iteration_count, f32::INFINITY);
+        // Logical float value in mixed case still maps by direction.
+        let css = parse_stylesheet("div { direction: rtl; float: INLINE-START; }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        assert_eq!(cs.get(&div).expect("div").float, Float::Right);
     }
 }

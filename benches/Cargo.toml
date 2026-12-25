@@ -13,8 +13,14 @@ path = "src/lib.rs"
 name = "engine_smoke"
 harness = false
 
+[[bench]]
+name = "css_keywords"
+harness = false
+
 [dependencies]
 feather-webview = { path = "../engine/feather-webview", version = "0.1" }
+feather-css = { path = "../engine/feather-css", version = "0.1" }
+feather-dom = { path = "../engine/feather-dom", version = "0.1" }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["html_reports"] }
