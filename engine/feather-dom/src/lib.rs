@@ -295,9 +295,13 @@ impl Document {
         };
         match &node.data {
             NodeData::Text(text) => out.push_str(text),
+            // Borrow children in place (lane 15 perf): the previous
+            // `children.clone()` allocated a fresh Vec<NodeId> for
+            // every non-text node on every textContent/title/reader
+            // walk. `collect_text` takes `&self`, so no borrow of the
+            // arena can be invalidated by recursion.
             _ => {
-                let children = node.children.clone();
-                for child in children {
+                for &child in &node.children {
                     self.collect_text(child, out);
                 }
             }
@@ -494,8 +498,10 @@ impl Document {
                 out.push_str(&format!("{indent}<!--{text}-->\n"));
             }
         }
-        let children = node.children.clone();
-        for child in children {
+        // Borrowed iteration (lane 15 perf): cloning `children`
+        // allocated a Vec<NodeId> per node per dump for no reason —
+        // `dump_node` takes `&self` and never mutates the arena.
+        for &child in &node.children {
             self.dump_node(child, depth + 1, out);
         }
     }
