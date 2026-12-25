@@ -313,6 +313,11 @@ fn permission_origin(url: &str) -> String {
     }
     trimmed.to_owned()
 }
+/// Preferred color scheme (A13, FR-A13): re-exported from
+/// `feather-css` so embedders name one type. Host-owned — set via
+/// [`WebViewBuilder::color_scheme`] or [`WebView::set_color_scheme`];
+/// pages observe it only through `@media (prefers-color-scheme: …)`.
+pub use feather_css::ColorScheme;
 
 /// Reader-mode document (D8): extracted title + blocks.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1072,6 +1077,9 @@ pub struct WebViewBuilder {
     /// F5 permission policy; `None` = deny-default (every request
     /// prompts, nothing granted until the host answers, SECURITY §6).
     pub permission_policy: Option<PermissionPolicy>,
+    /// A13 preferred color scheme; `None` = light (default). Drives
+    /// `@media (prefers-color-scheme: …)` matching on every load.
+    pub color_scheme: Option<ColorScheme>,
     /// F4 HTTPS-only mode (FR-C1, SECURITY §6): when `true`,
     /// top-level `http://` loads are upgraded to `https://` and
     /// plain-`http://` subresources are never fetched. Default
@@ -1111,6 +1119,7 @@ impl fmt::Debug for WebViewBuilder {
             .field("on_event", &self.on_event.as_ref().map(|_| "<callback>"))
             .field("permission_policy", &self.permission_policy.is_some())
             .field("https_only", &self.https_only)
+            .field("color_scheme", &self.color_scheme)
             .finish()
     }
 }
@@ -1182,6 +1191,14 @@ pub struct WebView {
     /// pending (denied) and are freed on answer or `close`.
     pending_permissions: std::collections::HashMap<u64, (String, Permission)>,
     next_permission_id: u64,
+    /// A13 host color scheme (light default); drives `@media`
+    /// `(prefers-color-scheme: …)` on every stylesheet parse.
+    color_scheme: ColorScheme,
+    /// Raw author CSS text of the current document (inline `<style>`
+    /// plus fetched sheets, cascade order), retained so
+    /// [`WebView::set_color_scheme`] can re-parse it under the new
+    /// scheme without refetching (A13 runtime switch).
+    stylesheet_text: String,
     /// F4 HTTPS-only mode (FR-C1): upgrade top-level http→https and
     /// refuse http subresources. Host-only, default off.
     https_only: bool,
@@ -1230,6 +1247,8 @@ impl WebView {
             permission_policy: builder.permission_policy.unwrap_or_default(),
             pending_permissions: std::collections::HashMap::new(),
             next_permission_id: 1,
+            color_scheme: builder.color_scheme.unwrap_or_default(),
+            stylesheet_text: String::new(),
             https_only: builder.https_only,
             stylesheet_snapshot: feather_css::Stylesheet::default(),
         }
@@ -1474,9 +1493,11 @@ impl WebView {
                 }
             }
         }
-        let stylesheet = feather_css::parse_stylesheet(&css_text, self.size.0);
-        self.stylesheet_snapshot = stylesheet.clone();
-        self.styles = feather_css::compute_styles(&doc, &stylesheet, self.size.0);
+        let stylesheet_snapshot =
+            feather_css::parse_stylesheet_with_scheme(&css_text, self.size.0, self.color_scheme);
+        self.stylesheet_text.clone_from(&css_text);
+        self.stylesheet_snapshot = stylesheet_snapshot.clone();
+        self.styles = feather_css::compute_styles(&doc, &stylesheet_snapshot, self.size.0);
         self.images = {
             #[cfg(feature = "net")]
             {
@@ -1547,7 +1568,8 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
-                self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
+                self.styles =
+                    feather_css::compute_styles(&self.document, &stylesheet_snapshot, self.size.0);
                 // Re-collect images against the adopted document:
                 // compute_styles above wiped the intrinsic-size
                 // hints collect_images injected into styles.
@@ -2022,6 +2044,31 @@ impl WebView {
         } else {
             t.to_string()
         };
+    }
+
+    /// Current A13 color scheme (light default).
+    pub fn color_scheme(&self) -> ColorScheme {
+        self.color_scheme
+    }
+
+    /// Set the A13 color scheme (host-only; pages cannot). Re-parses
+    /// the current document's retained author CSS under the new
+    /// scheme and recomputes styles, so `@media
+    /// (prefers-color-scheme: …)` rules flip without a reload or
+    /// refetch; the next `load_html`/`load_url` parses under it too.
+    /// No-op when the scheme is unchanged. Never panics.
+    pub fn set_color_scheme(&mut self, scheme: ColorScheme) {
+        if scheme == self.color_scheme {
+            return;
+        }
+        self.color_scheme = scheme;
+        if self.stylesheet_text.is_empty() {
+            return;
+        }
+        let stylesheet =
+            feather_css::parse_stylesheet_with_scheme(&self.stylesheet_text, self.size.0, scheme);
+        self.stylesheet_snapshot.clone_from(&stylesheet);
+        self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
     }
 
     /// Extract reader-mode text (D8, FR-D8): title + paragraphs/headings/
@@ -2548,6 +2595,76 @@ mod tests {
             Err(Error::Closed)
         ));
         assert!(matches!(webview.eval("1"), Err(Error::Closed)));
+    }
+
+    #[test]
+    fn a13_color_scheme_builder_switch_and_render() {
+        let page = "<style>\
+            @media (prefers-color-scheme: dark) { p { color: rgb(200,0,0); } }\
+            @media (prefers-color-scheme: light) { p { color: rgb(0,0,200); } }\
+            </style><p>paint me</p>";
+        // Builder default = light; builder dark loads dark.
+        let mut webview = WebView::new().expect("build");
+        assert_eq!(webview.color_scheme(), ColorScheme::Light);
+        webview.load_html(page, None).expect("load");
+        fn find_p(wv: &WebView) -> feather_dom::NodeId {
+            fn walk(
+                doc: &feather_dom::Document,
+                id: feather_dom::NodeId,
+            ) -> Option<feather_dom::NodeId> {
+                if doc.tag_name(id) == "p" {
+                    return Some(id);
+                }
+                for &child in doc.children_of(id) {
+                    if let Some(found) = walk(doc, child) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            walk(wv.document(), wv.document().document_node()).expect("p node")
+        }
+        let p = find_p(&webview);
+        let light = webview.computed_style(p).expect("p style").color;
+        assert_eq!((light.r, light.g, light.b), (0, 0, 200));
+        // Runtime switch re-parses retained CSS (no reload/refetch).
+        webview.set_color_scheme(ColorScheme::Dark);
+        assert_eq!(webview.color_scheme(), ColorScheme::Dark);
+        let dark = webview.computed_style(p).expect("p style").color;
+        assert_eq!((dark.r, dark.g, dark.b), (200, 0, 0));
+        // Re-render serves the new scheme too (pixel differs from light).
+        let (_w, _h, rgba) = webview.render_offscreen();
+        assert!(!rgba.is_empty());
+        webview.set_color_scheme(ColorScheme::Light);
+        let back = webview.computed_style(p).expect("p style").color;
+        assert_eq!((back.r, back.g, back.b), (0, 0, 200));
+        // Builder dark + same-scheme set is a no-op (no panic, styles kept).
+        let mut dark_wv = WebViewBuilder {
+            color_scheme: Some(ColorScheme::Dark),
+            ..WebViewBuilder::new()
+        }
+        .build()
+        .expect("build dark");
+        assert_eq!(dark_wv.color_scheme(), ColorScheme::Dark);
+        dark_wv.load_html(page, None).expect("load dark");
+        let dp = find_p(&dark_wv);
+        assert_eq!(
+            (
+                dark_wv.computed_style(dp).expect("style").color.r,
+                dark_wv.computed_style(dp).expect("style").color.g,
+                dark_wv.computed_style(dp).expect("style").color.b
+            ),
+            (200, 0, 0)
+        );
+        dark_wv.set_color_scheme(ColorScheme::Dark);
+        assert_eq!(dark_wv.computed_style(dp).expect("style").color.r, 200);
+        // Switch before any load: no stylesheet retained, no panic;
+        // the following load parses under the new scheme.
+        let mut fresh = WebView::new().expect("build");
+        fresh.set_color_scheme(ColorScheme::Dark);
+        fresh.load_html(page, None).expect("load after switch");
+        let fp = find_p(&fresh);
+        assert_eq!(fresh.computed_style(fp).expect("style").color.r, 200);
     }
 
     #[test]

@@ -34,6 +34,11 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-D3 Find-in-page: highlight all, count, next/prev, case-insensitive.
 - FR-D4 Downloads: progress, pause/cancel, open-when-done, save-dialog.
 - FR-D5 Zoom 25–500%, per-origin memory optional.
+- FR-A13 Dark mode (`prefers-color-scheme`): host scheme (light default,
+  builder `color_scheme` / `set_color_scheme`) drives `@media
+  (prefers-color-scheme: light|dark)` matching on every load; runtime
+  switch re-parses the retained author CSS without refetch. Unknown
+  scheme values match neither. Corpus both schemes = PASS evidence.
 - FR-D8 Reader mode (P4): `WebView::reader_text()`/`reader_html()` extract
   title + heading/paragraph/list/quote blocks, excluding script/style/
   nav/header/footer/form chrome; shell `--reader` prints plain text.
@@ -44,8 +49,10 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   percent-of-box translates, `transform-origin`) resolves to a paint-time
   affine; layout geometry unchanged. `transition`/`animation` parse and
   sample (`sample_animations`, timing functions incl. cubic-bezier);
-  `prefers-reduced-motion` returns base styles. Scale/rotate rasterize
-  as bounds translation in this leg (full affine rasterization later).
+  `prefers-reduced-motion` returns base styles. Pure translations paint
+  as bounds translation; any scale/rotate/skew component rasterizes by
+  inverse sampling under the composed affine (nearest texel; singular
+  affines paint nothing). Full 3D transforms remain out of scope.
 - FR-E6 DevTools (CDP subset): host-opt-in only (`devtools_enabled`,
   default off); `Runtime.evaluate`, `Page.navigate/reload/getTitle`,
   `DOM.getDocument/querySelector/getOuterHTML`, `*.enable` no-ops;

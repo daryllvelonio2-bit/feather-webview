@@ -10,20 +10,21 @@
 use std::sync::{Arc, Mutex};
 
 use feather_webview::{
-    Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission,
+    ColorScheme, Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission,
     PermissionDecision, PermissionPolicy, SandboxPolicy, ThirdPartyCookiePolicy, WebView,
     WebViewBuilder, WebViewEvent, Window,
 };
 
 #[test]
 fn freeze_builder_full_construction_and_fields() {
-    // Frozen: all twelve fields settable directly (clippy needless_update
+    // Frozen: all fourteen fields settable directly (clippy needless_update
     // forbids a `..new()` spread when every field is named), and
     // `new()` defaults (size 1280x800, javascript_enabled true) below.
     // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale),
-    // the F3 field (third_party_cookies), the F4 field
-    // (https_only), and the F5 field (permission_policy) pinned
-    // here so adding a field breaks this freeze lock first.
+    // the F3 field (third_party_cookies), the F4 field (https_only),
+    // the F5 field (permission_policy), and the A13 field
+    // (color_scheme) pinned here so adding a field breaks this
+    // freeze lock first.
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
         size: (320, 200),
@@ -40,6 +41,7 @@ fn freeze_builder_full_construction_and_fields() {
             "https://example.com",
             Permission::Geolocation,
         )),
+        color_scheme: Some(ColorScheme::Dark),
         https_only: true,
     }
     .build()
@@ -56,6 +58,7 @@ fn freeze_builder_full_construction_and_fields() {
     assert!(webview
         .permission_policy()
         .is_granted("https://example.com", Permission::Geolocation));
+    assert_eq!(webview.color_scheme(), ColorScheme::Dark);
     assert!(webview.https_only(), "F4 builder flag round-trips");
     assert!(matches!(webview.eval("1"), Err(Error::Js(_))));
     let defaults = WebViewBuilder::new().build().expect("build defaults");
@@ -70,6 +73,8 @@ fn freeze_builder_full_construction_and_fields() {
         defaults.permission_decision("https://example.com", Permission::Camera),
         PermissionDecision::Prompt
     );
+    // A13 freeze lock: light default; setter flips the scheme.
+    assert_eq!(defaults.color_scheme(), ColorScheme::Light);
     assert!(!defaults.https_only(), "F4 HTTPS-only defaults off");
 }
 
@@ -89,6 +94,9 @@ fn freeze_method_signatures_and_stub_semantics() {
     assert!(!webview.can_go_back());
     assert!(!webview.can_go_forward());
     webview.set_zoom(1.5);
+    webview.set_color_scheme(ColorScheme::Dark);
+    assert_eq!(webview.color_scheme(), ColorScheme::Dark);
+    webview.set_color_scheme(ColorScheme::Light);
     webview.stop();
     webview.respond_permission(1, false);
     webview.respond_cert(1, false);
