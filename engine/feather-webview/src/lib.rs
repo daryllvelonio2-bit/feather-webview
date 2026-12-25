@@ -365,16 +365,20 @@ impl LocalizedStrings {
 
 /// Contrast ratio (WCAG) between text `fg` and background `bg` (X5).
 pub fn contrast_ratio(fg: feather_css::Color, bg: feather_css::Color) -> f32 {
+    // Alpha-composite over the white page canvas (paint skips a==0
+    // backgrounds and clears white): transparent default bg behind
+    // black text is black-on-white (21:1), not black-on-black.
     let lum = |c: feather_css::Color| -> f32 {
-        let ch = |v: u8| -> f32 {
-            let s = v as f32 / 255.0;
+        let a = f32::from(c.a) / 255.0;
+        let chan = |v: u8| -> f32 {
+            let s = (f32::from(v) * a + 255.0 * (1.0 - a)) / 255.0;
             if s <= 0.03928 {
                 s / 12.92
             } else {
                 ((s + 0.055) / 1.055).powf(2.4)
             }
         };
-        0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+        0.2126 * chan(c.r) + 0.7152 * chan(c.g) + 0.0722 * chan(c.b)
     };
     let (l1, l2) = (lum(fg), lum(bg));
     let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
