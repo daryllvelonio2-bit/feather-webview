@@ -260,6 +260,32 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // A12 print leg (shell): --print-pdf=PATH writes the engine PDF
+    // bytes (API-SPEC §5) using the public API only (E3).
+    if let Some(path) = &opts.print_pdf {
+        let pdf_opts = feather_webview::PdfOptions::default();
+        match webview.print_to_pdf(&pdf_opts) {
+            Ok(bytes) => match std::fs::write(path, &bytes) {
+                Ok(()) => {
+                    println!(
+                        "feather-browser: printed {} ({} bytes) to {path}",
+                        opts.url.as_deref().unwrap_or("about:blank"),
+                        bytes.len()
+                    );
+                    return ExitCode::SUCCESS;
+                }
+                Err(err) => {
+                    eprintln!("feather-browser: failed to write PDF to {path}: {err}");
+                    return ExitCode::from(1);
+                }
+            },
+            Err(err) => {
+                eprintln!("feather-browser: print failed: {err}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+
     let (width, height, _rgba) = webview.render_offscreen();
     println!(
         "feather-browser: foundation stub loaded {} (headless={}, render {}x{}, js={}, zoom={})",
@@ -337,6 +363,18 @@ mod tests {
         assert!(
             parse_args(&["--color-scheme=sepia".into(), "https://example.org".into()]).is_err()
         );
+    }
+
+    #[test]
+    fn parses_a12_print_pdf_flag() {
+        let opts = parse_args(&[
+            "--headless".into(),
+            "--print-pdf=/tmp/out.pdf".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert_eq!(opts.print_pdf.as_deref(), Some("/tmp/out.pdf"));
+        assert!(opts.headless);
     }
 
     #[test]

@@ -159,6 +159,356 @@ pub enum WebViewEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoadHandle(u64);
 
+/// A12 print-to-PDF options (API-SPEC §5 `--print-pdf`, P3 leg).
+///
+/// Geometry is in CSS px at 96 dpi (1 pt = 1.333… px): page
+/// `width`/`height` default to US Letter (816×1056) and content is
+/// laid out at `width` minus left/right margins, then flowed over
+/// one or more pages of `height` minus top/bottom margins.
+/// `header_footer` text (page title by default, or the URL when the
+/// document has no title) is drawn in the top margin of every page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfOptions {
+    /// Page width in CSS px (default 816 = 8.5in Letter).
+    pub width: f32,
+    /// Page height in CSS px (default 1056 = 11in Letter).
+    pub height: f32,
+    /// Margin applied to all four sides in CSS px (default 48 = 0.5in).
+    pub margin: f32,
+    /// Per-page header/footer text; `None` = document title, falling
+    /// back to the current URL, then `"Feather"`.
+    pub header_footer: Option<String>,
+    /// Print backgrounds: emit fill rects/borders/shadows (default
+    /// `true`). When `false`, only text runs are emitted.
+    pub background: bool,
+}
+
+impl Default for PdfOptions {
+    fn default() -> Self {
+        Self {
+            width: 816.0,
+            height: 1056.0,
+            margin: 48.0,
+            header_footer: None,
+            background: true,
+        }
+    }
+}
+
+impl PdfOptions {
+    /// Validate geometry; returns `Err` on non-finite/non-positive
+    /// page size or margins that consume the whole page.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Parse`] describing the invalid geometry.
+    pub fn validate(&self) -> Result<(), Error> {
+        if !self.width.is_finite()
+            || !self.height.is_finite()
+            || !self.margin.is_finite()
+            || self.width <= 0.0
+            || self.height <= 0.0
+            || self.margin < 0.0
+            || self.margin * 2.0 >= self.width
+            || self.margin * 2.0 >= self.height
+        {
+            return Err(Error::Parse(format!(
+                "invalid PDF geometry: {}x{} margin {}",
+                self.width, self.height, self.margin
+            )));
+        }
+        Ok(())
+    }
+
+    /// Printable content height in CSS px (`height − 2·margin`).
+    pub fn content_height(&self) -> f32 {
+        self.height - 2.0 * self.margin
+    }
+
+    /// Printable content width in CSS px (`width − 2·margin`).
+    pub fn content_width(&self) -> f32 {
+        self.width - 2.0 * self.margin
+    }
+}
+
+/// Format a PDF number with ≤2 decimals, trimming trailing zeros.
+fn pdf_num(v: f32) -> String {
+    let v = if v.is_finite() { v } else { 0.0 };
+    let s = format!("{v:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() || s == "-0" {
+        "0".to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Escape a PDF literal string `(…)`: backslash/paren escaping;
+/// non-ASCII chars are replaced with `?` (base-14 Helvetica is
+/// Latin-1; full Unicode embedding is a follow-up, documented in
+/// `print_to_pdf`).
+fn pdf_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            '\n' | '\r' => out.push(' '),
+            c if c.is_ascii() && !c.is_control() => out.push(c),
+            _ => out.push('?'),
+        }
+    }
+    out
+}
+
+/// Set non-stroking RGB color from a paint [`feather_css::Color`].
+fn pdf_color(c: feather_css::Color) -> String {
+    format!(
+        "{} {} {} rg",
+        pdf_num(f32::from(c.r) / 255.0),
+        pdf_num(f32::from(c.g) / 255.0),
+        pdf_num(f32::from(c.b) / 255.0)
+    )
+}
+
+/// PDF rectangle operator: `x y w h re` (already y-flipped by callers).
+fn pdf_rect(x: f32, y: f32, w: f32, h: f32) -> String {
+    format!(
+        "{} {} {} {} re",
+        pdf_num(x),
+        pdf_num(y),
+        pdf_num(w.max(0.0)),
+        pdf_num(h.max(0.0))
+    )
+}
+
+/// Emit one paint op into a page content stream.
+///
+/// `shift_y` is the page-band offset in CSS px (content flows over
+/// pages); `page_h_pt` is the full page height in points so CSS
+/// top-down coordinates flip to PDF bottom-up. Text baseline sits
+/// at `y + font_size` (CSS top-left of the run). Images are skipped
+/// (raster embedding is a follow-up; documented, never panics).
+fn pdf_emit_op(
+    out: &mut String,
+    op: &feather_paint::PaintOp,
+    shift_y: f32,
+    page_h_pt: f32,
+    to_pt: f32,
+    background: bool,
+) {
+    match op {
+        feather_paint::PaintOp::FillRect { rect, color } => {
+            if !background || color.a == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
+                return;
+            }
+            let y = page_h_pt - (rect.y - shift_y + rect.height) * to_pt;
+            out.push_str(&pdf_color(*color));
+            out.push('\n');
+            out.push_str(&pdf_rect(
+                rect.x * to_pt,
+                y,
+                rect.width * to_pt,
+                rect.height * to_pt,
+            ));
+            out.push_str(" f\n");
+        }
+        feather_paint::PaintOp::Border {
+            rect,
+            widths,
+            colors,
+        } => {
+            if !background {
+                return;
+            }
+            let sides = [
+                (widths.0, colors.0, rect.x, rect.y, rect.width, 0.0),
+                (
+                    widths.3,
+                    colors.3,
+                    rect.x,
+                    rect.y + rect.height,
+                    rect.width,
+                    0.0,
+                ),
+                (
+                    widths.1,
+                    colors.1,
+                    rect.x + rect.width,
+                    rect.y,
+                    0.0,
+                    rect.height,
+                ),
+                (widths.2, colors.2, rect.x, rect.y, 0.0, rect.height),
+            ];
+            for (w, c, x, yy, ww, hh) in sides {
+                if w <= 0.0 || c.a == 0 {
+                    continue;
+                }
+                let top = yy - shift_y
+                    + if hh == 0.0 && yy == rect.y + rect.height {
+                        w
+                    } else {
+                        0.0
+                    };
+                let y = page_h_pt - (top + (if hh == 0.0 { w } else { hh })) * to_pt;
+                out.push_str(&pdf_color(c));
+                out.push('\n');
+                out.push_str(&pdf_rect(
+                    x * to_pt,
+                    y,
+                    if ww == 0.0 { w * to_pt } else { ww * to_pt },
+                    if hh == 0.0 { w * to_pt } else { hh * to_pt },
+                ));
+                out.push_str(" f\n");
+            }
+        }
+        feather_paint::PaintOp::BoxShadow {
+            rect,
+            offset_x,
+            offset_y,
+            color,
+            ..
+        } => {
+            if !background || color.a == 0 {
+                return;
+            }
+            let sx = rect.x + *offset_x;
+            let sy = rect.y + *offset_y - shift_y;
+            let y = page_h_pt - (sy + rect.height) * to_pt;
+            out.push_str(&pdf_color(*color));
+            out.push('\n');
+            out.push_str(&pdf_rect(
+                sx * to_pt,
+                y,
+                rect.width * to_pt,
+                rect.height * to_pt,
+            ));
+            out.push_str(" f\n");
+        }
+        feather_paint::PaintOp::TextRun {
+            x,
+            y,
+            text,
+            color,
+            font_size,
+            bold,
+        } => {
+            if text.is_empty() {
+                return;
+            }
+            let size = font_size.max(1.0);
+            let baseline = page_h_pt - (y - shift_y + size) * to_pt;
+            out.push_str("BT\n");
+            out.push_str(&pdf_color(*color));
+            out.push('\n');
+            out.push_str(&format!(
+                "/{} {} Tf {} {} Td ({}) Tj\n",
+                if *bold { "F2" } else { "F1" },
+                pdf_num(size * to_pt),
+                pdf_num(x * to_pt),
+                pdf_num(baseline),
+                pdf_escape(text)
+            ));
+            out.push_str("ET\n");
+        }
+        feather_paint::PaintOp::Transformed { affine, op } => {
+            // Wrapped op in local space: apply the affine to its rect/
+            // origin where the op is rect-based; text keeps its point
+            // mapped through the affine. Singular/non-finite affines
+            // degrade to the untransformed op (never panic).
+            let a = affine;
+            let finite = [a.a, a.b, a.c, a.d, a.e, a.f].iter().all(|v| v.is_finite());
+            if !finite {
+                pdf_emit_op(out, op, shift_y, page_h_pt, to_pt, background);
+                return;
+            }
+            match &**op {
+                feather_paint::PaintOp::FillRect { rect, color } => {
+                    let corners = [
+                        a.apply(rect.x, rect.y),
+                        a.apply(rect.x + rect.width, rect.y),
+                        a.apply(rect.x, rect.y + rect.height),
+                        a.apply(rect.x + rect.width, rect.y + rect.height),
+                    ];
+                    let minx = corners.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+                    let maxx = corners
+                        .iter()
+                        .map(|p| p.0)
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let miny = corners.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+                    let maxy = corners
+                        .iter()
+                        .map(|p| p.1)
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let wrapped = feather_paint::PaintOp::FillRect {
+                        rect: feather_layout::Rect {
+                            x: minx,
+                            y: miny,
+                            width: (maxx - minx).max(0.0),
+                            height: (maxy - miny).max(0.0),
+                        },
+                        color: *color,
+                    };
+                    pdf_emit_op(out, &wrapped, shift_y, page_h_pt, to_pt, background);
+                }
+                feather_paint::PaintOp::TextRun {
+                    x,
+                    y,
+                    text,
+                    color,
+                    font_size,
+                    bold,
+                } => {
+                    let (nx, ny) = a.apply(*x, *y);
+                    let wrapped = feather_paint::PaintOp::TextRun {
+                        x: nx,
+                        y: ny,
+                        text: text.clone(),
+                        color: *color,
+                        font_size: *font_size,
+                        bold: *bold,
+                    };
+                    pdf_emit_op(out, &wrapped, shift_y, page_h_pt, to_pt, background);
+                }
+                other => {
+                    // Borders/shadows/images under a transform: emit
+                    // the local op untransformed (axis-aligned
+                    // approximation) rather than dropping content.
+                    pdf_emit_op(out, other, shift_y, page_h_pt, to_pt, background);
+                }
+            }
+        }
+        // Raster images are not embedded in this leg (documented
+        // limitation): never panic, never emit a broken XObject ref.
+        feather_paint::PaintOp::Image { .. } => {}
+    }
+}
+
+/// Bounds (min y, max y) of a paint op in CSS px for pagination.
+fn pdf_op_bounds(op: &feather_paint::PaintOp) -> Option<(f32, f32)> {
+    match op {
+        feather_paint::PaintOp::FillRect { rect, .. } => Some((rect.y, rect.y + rect.height)),
+        feather_paint::PaintOp::Border { rect, .. } => Some((rect.y, rect.y + rect.height)),
+        feather_paint::PaintOp::BoxShadow { rect, offset_y, .. } => {
+            let y = rect.y + offset_y;
+            Some((y, y + rect.height))
+        }
+        feather_paint::PaintOp::TextRun { y, font_size, .. } => Some((*y, y + font_size.max(0.0))),
+        feather_paint::PaintOp::Transformed { affine, op } => {
+            let inner = pdf_op_bounds(op)?;
+            let a = affine;
+            if ![a.a, a.b, a.c, a.d, a.e, a.f].iter().all(|v| v.is_finite()) {
+                return Some(inner);
+            }
+            let ys = [a.apply(0.0, inner.0).1, a.apply(0.0, inner.1).1];
+            Some((ys[0].min(ys[1]), ys[0].max(ys[1])))
+        }
+        feather_paint::PaintOp::Image { rect, .. } => Some((rect.y, rect.y + rect.height)),
+    }
+}
+
 /// F2 capability sandbox policy (ADR-002 P4 gate, SECURITY §8).
 /// Default-deny: pages get no host bridges unless the embedder grants
 /// them. Single-process until the gate schedules multi-process (Z6).
@@ -1822,6 +2172,161 @@ impl WebView {
     /// Answer a [`WebViewEvent::CertError`] (blocked unless allowed once).
     pub fn respond_cert(&mut self, _id: u64, _allow_once: bool) {}
 
+    /// Print the current document to PDF bytes (A12, P3 leg).
+    ///
+    /// Lays out at the printable width (`opts.width − 2·margin`),
+    /// flows the paint list over as many pages as the content needs
+    /// (ops are assigned whole to the first page band they intersect;
+    /// ops taller than one page band are emitted on their page
+    /// clipped by the page box, never dropped or looped), and emits
+    /// a minimal PDF 1.4 document: base-14 Helvetica (`/F1`) and
+    /// Helvetica-Bold (`/F2`), fill rects, border strips, box-shadow
+    /// rects, and text runs. Zoom is honored (the paint list is
+    /// scaled, scroll offset is not — print starts at the top);
+    /// [`PdfOptions::background`] gates fills/borders/shadows.
+    ///
+    /// Limitations (bounded leg, never panics): raster `<img>` ops
+    /// are skipped (no XObject embedding yet); non-Latin-1 text is
+    /// lossily replaced with `?` in PDF strings; transformed ops use
+    /// their axis-aligned bounds (fills) or mapped origin (text).
+    /// A document with no loaded content still yields one valid
+    /// blank page.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Closed`] after [`WebView::close`], or
+    /// [`Error::Parse`] on invalid [`PdfOptions`] geometry.
+    pub fn print_to_pdf(&self, opts: &PdfOptions) -> Result<Vec<u8>, Error> {
+        self.ensure_open()?;
+        opts.validate()?;
+        let to_pt = 0.75f32; // 96 CSS px/in → 72 pt/in
+        let page_w_pt = opts.width * to_pt;
+        let page_h_pt = opts.height * to_pt;
+        let content_h = opts.content_height().max(1.0);
+        let content_w = opts.content_width().max(1.0);
+        let header = opts
+            .header_footer
+            .clone()
+            .or_else(|| self.title().map(str::to_owned))
+            .or_else(|| self.current_url().map(str::to_owned))
+            .unwrap_or_else(|| "Feather".to_string());
+
+        // Layout at printable width; print ignores scroll offset.
+        let paint = if self.document.node_count() > 1 {
+            let lay = feather_layout::layout(&self.document, &self.styles, content_w);
+            let paint = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
+            feather_paint::scaled(paint, self.zoom)
+        } else {
+            feather_paint::PaintList::default()
+        };
+
+        // Page bands: walk ops in paint order, starting a new page
+        // when an op's top falls in a later band. Ops straddling a
+        // boundary stay whole on the earlier page (clipped by the
+        // page box) so tall elements never vanish or loop forever.
+        let mut pages: Vec<Vec<&feather_paint::PaintOp>> = vec![Vec::new()];
+        let mut shift = 0.0f32;
+        for op in &paint.ops {
+            let (top, _bottom) = pdf_op_bounds(op).unwrap_or((shift, shift));
+            while top >= shift + content_h && content_h > 0.0 {
+                shift += content_h;
+                pages.push(Vec::new());
+            }
+            pages.last_mut().expect("page slot").push(op);
+        }
+
+        let n_pages = pages.len();
+        // Object map: 1 Catalog, 2 Pages, 3 Font F1, 4 Font F2,
+        // then per page: Page obj, Contents obj.
+        let mut objects: Vec<String> = Vec::with_capacity(4 + n_pages * 2);
+        objects.push(String::new()); // 1 catalog (filled below)
+        let kids: Vec<String> = (0..n_pages).map(|i| format!("{}", 5 + i * 2)).collect();
+        objects.push(format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            n_pages
+        ));
+        objects.push(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .to_string(),
+        );
+        objects.push(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+                .to_string(),
+        );
+
+        for (i, page_ops) in pages.iter().enumerate() {
+            let shift = i as f32 * content_h;
+            let mut content = String::new();
+            // Header/footer in the top margin (10pt Helvetica).
+            if opts.margin >= 20.0 {
+                let hy = page_h_pt - (opts.margin * 0.55) * to_pt;
+                content.push_str("BT\n/F1 10 Tf 0 0 0 rg ");
+                content.push_str(&format!(
+                    "{} {} Td ({}) Tj\n",
+                    pdf_num(opts.margin * to_pt),
+                    pdf_num(hy),
+                    pdf_escape(&header)
+                ));
+                content.push_str("ET\n");
+            }
+            // Margin clip: content painted inside the printable area.
+            content.push_str(&format!(
+                "{} {} {} {} re W n\n",
+                pdf_num(opts.margin * to_pt),
+                pdf_num(opts.margin * to_pt),
+                pdf_num(page_w_pt - 2.0 * opts.margin * to_pt),
+                pdf_num(page_h_pt - 2.0 * opts.margin * to_pt)
+            ));
+            content.push_str("q\n");
+            for op in page_ops {
+                pdf_emit_op(&mut content, op, shift, page_h_pt, to_pt, opts.background);
+            }
+            content.push_str("Q\n");
+
+            let page_obj = 5 + i * 2;
+            let contents_obj = page_obj + 1;
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Contents {} 0 R \
+                 /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>",
+                pdf_num(page_w_pt),
+                pdf_num(page_h_pt),
+                contents_obj
+            ));
+            objects.push(format!(
+                "<< /Length {} >>\nstream\n{}endstream",
+                content.len(),
+                content
+            ));
+        }
+        objects[0] = "<< /Type /Catalog /Pages 2 0 R >>".to_string();
+
+        // Assemble with a byte-exact xref table.
+        let mut pdf: Vec<u8> = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n%\x00\xff\xff\xff\n");
+        let mut offsets: Vec<usize> = Vec::with_capacity(objects.len());
+        for (idx, obj) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            let header = format!("{} 0 obj\n", idx + 1);
+            pdf.extend_from_slice(header.as_bytes());
+            pdf.extend_from_slice(obj.as_bytes());
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_start = pdf.len();
+        let trailer = format!(
+            "xref\n0 {}\n0000000000 65535 f \n{}trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            objects.len() + 1,
+            offsets
+                .iter()
+                .map(|o| format!("{o:010} 00000 n \n"))
+                .collect::<String>(),
+            objects.len() + 1,
+            xref_start
+        );
+        pdf.extend_from_slice(trailer.as_bytes());
+        Ok(pdf)
+    }
+
     /// Render offscreen, returning `(width, height, RGBA bytes)` (P0).
     ///
     /// Runs layout (A4/A5) + paint (A8) over the document from the last
@@ -2238,6 +2743,17 @@ impl HeadlessWebView {
     pub fn load_and_render(&mut self, html: &str) -> Result<(u32, u32, Vec<u8>), Error> {
         self.inner.load_html(html, None)?;
         Ok(self.inner.render_offscreen())
+    }
+
+    /// Load HTML and print it to PDF bytes (A12).
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`Error`] from [`WebView::load_html`] /
+    /// [`WebView::print_to_pdf`].
+    pub fn load_and_print_pdf(&mut self, html: &str, opts: &PdfOptions) -> Result<Vec<u8>, Error> {
+        self.inner.load_html(html, None)?;
+        self.inner.print_to_pdf(opts)
     }
 
     /// Shared access to the wrapped webview configuration.

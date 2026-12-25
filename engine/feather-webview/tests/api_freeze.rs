@@ -10,9 +10,9 @@
 use std::sync::{Arc, Mutex};
 
 use feather_webview::{
-    ColorScheme, Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission,
-    PermissionDecision, PermissionPolicy, SandboxPolicy, ThirdPartyCookiePolicy, WebView,
-    WebViewBuilder, WebViewEvent, Window,
+    ColorScheme, Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, PdfOptions,
+    Permission, PermissionDecision, PermissionPolicy, SandboxPolicy, ThirdPartyCookiePolicy,
+    WebView, WebViewBuilder, WebViewEvent, Window,
 };
 
 #[test]
@@ -132,6 +132,18 @@ fn freeze_method_signatures_and_stub_semantics() {
     let (w, h, rgba) = webview.render_offscreen();
     assert_eq!((w, h), webview.size());
     assert_eq!(rgba.len(), w as usize * h as usize * 4);
+    // A12 freeze lock: PDF export is a pure function of the loaded
+    // document + PdfOptions; no builder field added for it.
+    let opts = PdfOptions::default();
+    assert_eq!(
+        (opts.width, opts.height, opts.margin),
+        (816.0, 1056.0, 48.0)
+    );
+    assert!(opts.background);
+    assert_eq!(opts.header_footer, None);
+    opts.validate().expect("default pdf geometry valid");
+    let pdf = webview.print_to_pdf(&opts).expect("a12 print");
+    assert!(pdf.starts_with(b"%PDF-1.4"), "a12 pdf header");
     let _ = webview.run_event_loop_turn();
     let value: JsValue = serde_json::json!({"ok": true});
     assert!(webview.invoke_handler("freeze.ping", value).is_ok());
