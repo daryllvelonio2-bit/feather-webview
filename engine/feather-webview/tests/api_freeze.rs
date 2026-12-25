@@ -1,0 +1,169 @@
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+//! API 1.0 freeze lock (API-SPEC §6, ADR-012 PROPOSED).
+//!
+//! This test compiles against the frozen public surface: if any frozen
+//! item is removed, renamed, or re-signed pre-tag, CI fails here first.
+//! It also pins the frozen-as-is stub semantics (API-SPEC §6.2) and the
+//! unknown-element no-panic degradation for `<canvas>`/`<video>`/
+//! `<audio>` (ADR-010: A10/A11 waived for v1.0, no such API exists).
+
+use std::sync::{Arc, Mutex};
+
+use feather_webview::{
+    Error, ErrorKind, HeadlessWebView, JsValue, LoadHandle, LogLevel, Permission, WebView,
+    WebViewBuilder, WebViewEvent, Window,
+};
+
+#[test]
+fn freeze_builder_full_construction_and_fields() {
+    // Frozen: all six fields settable directly (clippy needless_update
+    // forbids a `..new()` spread when every field is named), and
+    // `new()` defaults (size 1280x800, javascript_enabled true) below.
+    let mut webview = WebViewBuilder {
+        window: Some(Window(7)),
+        size: (320, 200),
+        javascript_enabled: false,
+        user_agent: Some("FeatherFreeze/1.0".into()),
+        data_dir: None,
+        on_event: None,
+    }
+    .build()
+    .expect("build frozen builder");
+    assert_eq!(webview.size(), (320, 200));
+    assert!(!webview.javascript_enabled());
+    assert_eq!(webview.user_agent(), Some("FeatherFreeze/1.0"));
+    assert_eq!(webview.data_dir(), None);
+    assert!(matches!(webview.eval("1"), Err(Error::Js(_))));
+    let defaults = WebViewBuilder::new().build().expect("build defaults");
+    assert_eq!(defaults.size(), (1280, 800));
+    assert!(defaults.javascript_enabled());
+}
+
+#[test]
+fn freeze_method_signatures_and_stub_semantics() {
+    let mut webview = WebView::new().expect("build");
+    webview
+        .load_html("<title>Freeze</title><p>x</p>", Some("about:blank"))
+        .expect("load_html");
+    assert_eq!(webview.title(), Some("Freeze"));
+    assert_eq!(webview.current_url(), Some("about:blank"));
+    assert!(webview.document().node_count() > 1);
+    let _ = webview.computed_style(webview.document().document_node());
+    // Frozen-as-is stubs (API-SPEC §6.2): reload-only history, no-op zoom,
+    // stop, and permission/cert responders. Tightening is a major bump.
+    assert!(!webview.can_go_back());
+    assert!(!webview.can_go_forward());
+    webview.set_zoom(1.5);
+    webview.stop();
+    webview.respond_permission(1, false);
+    webview.respond_cert(1, false);
+    webview.go_back();
+    webview.go_forward();
+    webview.reload();
+    webview.set_paused(true);
+    assert!(webview.is_paused());
+    webview.set_paused(false);
+    webview.set_viewport(412, 3.0);
+    assert_eq!(webview.css_viewport_width(), 412.min(webview.size().0));
+    assert!(webview.touch_scroll(10.0) > 0.0);
+    let _ = webview.scroll_offset();
+    webview.ime_set_composition("hi");
+    assert_eq!(webview.ime_commit(), "hi");
+    let (w, h, rgba) = webview.render_offscreen();
+    assert_eq!((w, h), webview.size());
+    assert_eq!(rgba.len(), w as usize * h as usize * 4);
+    let _ = webview.run_event_loop_turn();
+    let value: JsValue = serde_json::json!({"ok": true});
+    assert!(webview.invoke_handler("freeze.ping", value).is_ok());
+    webview.close();
+    assert!(matches!(
+        webview.load_html("<p>x</p>", None),
+        Err(Error::Closed)
+    ));
+}
+
+#[test]
+fn freeze_load_url_handle_and_headless() {
+    let mut webview = WebView::new().expect("build");
+    let handle: LoadHandle = webview.load_url("about:blank").expect("load_url");
+    assert!(handle.id() >= 1);
+    let mut headless = HeadlessWebView::new((16, 16));
+    let (w, h, rgba) = headless
+        .load_and_render("<p>freeze</p>")
+        .expect("headless render");
+    assert_eq!((w, h), (16, 16));
+    assert_eq!(rgba.len(), 16 * 16 * 4);
+    let inner = headless.inner();
+    assert_eq!(inner.size(), (16, 16));
+    assert!(inner.title().is_none() || inner.current_url().is_some());
+}
+
+#[test]
+fn freeze_event_and_error_variant_names() {
+    // Frozen variant names: pattern-matching here fails to compile if any
+    // is removed/renamed. `#[non_exhaustive]` enums need the wildcard arm.
+    let seen: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let mut webview = WebViewBuilder {
+        on_event: Some(Box::new(move |event| {
+            let name = match event {
+                WebViewEvent::StartedLoading { .. } => "started",
+                WebViewEvent::FinishedLoading { .. } => "finished",
+                WebViewEvent::TitleChanged(_) => "title",
+                WebViewEvent::Console { .. } => "console",
+                WebViewEvent::NavigationRequested { .. } => "nav",
+                WebViewEvent::Ipc { .. } => "ipc",
+                WebViewEvent::Error { .. } => "error",
+                WebViewEvent::PermissionRequested { .. } => "permission",
+                WebViewEvent::CertError { .. } => "cert",
+                WebViewEvent::DownloadStarted { .. } => "download",
+                WebViewEvent::ResponseStarted { .. } => "response",
+                _ => "other",
+            };
+            sink.lock().expect("lock").push(name);
+        })),
+        ..WebViewBuilder::new()
+    }
+    .build()
+    .expect("build");
+    webview
+        .load_html("<title>T</title><p>x</p>", Some("about:blank"))
+        .expect("load");
+    let seen = seen.lock().expect("lock");
+    assert!(seen.contains(&"started"));
+    assert!(seen.contains(&"finished"));
+    assert!(seen.contains(&"title"));
+    // Frozen enum vocabularies (existence + Debug surface).
+    let _ = format!("{:?}", LogLevel::Log);
+    let _ = format!("{:?}", LogLevel::Info);
+    let _ = format!("{:?}", LogLevel::Warn);
+    let _ = format!("{:?}", LogLevel::Error);
+    let _ = format!("{:?}", ErrorKind::Load);
+    let _ = format!("{:?}", ErrorKind::Js);
+    let _ = format!("{:?}", ErrorKind::Net);
+    let _ = format!("{:?}", ErrorKind::Parse);
+    let _ = format!("{:?}", ErrorKind::Io);
+    let _ = format!("{:?}", Permission::Notifications);
+    let _ = format!("{:?}", Permission::Geolocation);
+    let _ = format!("{:?}", Permission::Camera);
+    let _ = format!("{:?}", Permission::Microphone);
+    let _ = format!("{}", Error::Closed);
+    let _ = format!("{}", Error::InvalidUrl("about:config".into()));
+    let _ = format!("{}", Error::Net("offline".into()));
+    let _ = format!("{}", Error::Js("boom".into()));
+    let _ = format!("{}", Error::Parse("bad".into()));
+}
+
+#[test]
+fn freeze_canvas_video_audio_unknown_elements_no_panic() {
+    // ADR-010: no Canvas/WebGL/media API in v1.0. Unknown elements degrade
+    // to generic inline containers (STANDARDS Compatibility Policy):
+    // load + render must succeed and never panic.
+    let html = "<p>before</p><canvas width=\"16\" height=\"16\">fallback</canvas>\
+                <video src=\"movie.mp4\" controls poster=\"p.png\"></video>\
+                <audio src=\"song.ogg\"></audio><p>after</p>";
+    let mut headless = HeadlessWebView::new((64, 48));
+    let (w, h, rgba) = headless.load_and_render(html).expect("render unknowns");
+    assert_eq!((w, h), (64, 48));
+    assert_eq!(rgba.len(), 64 * 48 * 4);
+}

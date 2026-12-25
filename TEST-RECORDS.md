@@ -44,12 +44,12 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-25 (P4 hardening leg feat/p4-hardening merged with records audit PR #20: dashboard NOT_STARTED corrected 38→40 on main, then 8 rows NOT_STARTED→IN_PROGRESS here (A9/D8/E6/F2/G2/G4/G5/X5, E-015) ⇒ NOT_STARTED 40→32, IN_PROGRESS 6→14; no PASS flipped)
+Last updated: 2026-12-25 (merge origin/main P5 prep into P4 hardening: both legs kept — P5 A10/A11/M3 → IN_PROGRESS (E-015, ADR-010/011/012 PROPOSED, no PASS/WAIVED flips until CI+review) and P4 A9/D8/E6/F2/G2/G4/G5/X5 → IN_PROGRESS (E-015, no PASS flipped) ⇒ NOT_STARTED 40→29, IN_PROGRESS 6→17; P1 JS #15 + P2 net #17 on main; M2/D1/D2/D3 IN_PROGRESS via E-014; M1/X3 IN_PROGRESS pending emulator proof)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 32 |
-| IN_PROGRESS | 14 |
+| NOT_STARTED | 29 |
+| IN_PROGRESS | 17 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 19 |
@@ -79,8 +79,8 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 | A7 | Images (PNG/JPEG/GIF/WebP/SVG), `<img>` sizing | S/P0 | FR-A6 | corpus + unit (decode) | PASS | E-008 | P0 leg PASS: png 0.17 + jpeg-decoder 0.3 RGBA8 decode (16M pixel cap), PaintOp::Image nearest blit with alpha/opacity, inline-block `<img>` layout, data-URI PNG/JPEG decode + intrinsic/attr/CSS sizing; GIF/WebP/SVG later per STANDARDS |
 | A8 | Painting: backgrounds, borders, shadows, opacity | M/P0 | FR-A3, FR-A7 | screenshot corpus | PASS | E-006 | feather-paint paint list + rasterizer: fills, per-side borders, outer box-shadow with blur, opacity propagation, visibility; corpus paint.html; CI green 51593979088 |
 | A9 | Transforms, animations/transitions | C/P4 | FR-A9 | corpus + unit (parse/sample) | IN_PROGRESS | E-015 | P4 leg: transform (translate/scale/rotate/skew/matrix %-of-box + origin) → paint affine (bounds translation; full affine raster later), transition/animation sampling w/ cubic-bezier, reduced-motion → base styles; @keyframes/font-size% anim transform caveat in FUNCTIONAL-SPEC; CI pending |
-| A10 | Canvas 2D / WebGL | C/P5 | TBD — write before PASS | unit + corpus | NOT_STARTED | — | P5 research |
-| A11 | Video/audio (`<video>`, `<audio>`) | C/P5 | TBD — write before PASS | unit + corpus | NOT_STARTED | — | P5 research |
+| A10 | Canvas 2D / WebGL | C/P5 | TBD — write before PASS | unit + corpus | IN_PROGRESS | E-015 | P5 prep: research gate (W-0310) → ADR-010 PROPOSED waive for v1.0 (no criteria/code/corpus today); WAIVED only on ADR merge; unknown-element no-panic locked by api_freeze.rs |
+| A11 | Video/audio (`<video>`, `<audio>`) | C/P5 | TBD — write before PASS | unit + corpus | IN_PROGRESS | E-015 | P5 prep: research gate (W-0338) → ADR-010 PROPOSED waive for v1.0 (no media decoder/control today); WAIVED only on ADR merge; unknown-element no-panic locked by api_freeze.rs |
 | A12 | Print + PDF export | S/P3 | TBD — write before PASS | integration (PDF bytes) | NOT_STARTED | — | `--print-pdf` CLI (API-SPEC §4) |
 | A13 | Dark mode (`prefers-color-scheme`) | S/P3 | TBD — write before PASS | corpus (both schemes) | NOT_STARTED | — | `@media` P0/P3 split (COMPONENTS) |
 
@@ -203,7 +203,7 @@ same topics, doc-level scope.
 |---|---|---|---|---|---|---|---|
 | M1 | Android engine host: surface, touch input, IME, lifecycle (pause/resume), density/viewport, app data dir | M/P0 | FR-M1 | CI emulator install + screenshot/integration (QA-PLAN §4) | IN_PROGRESS | — | Host-seam leg landed on feat/p0-m1-x3: form-factor viewport cap + density scale, touch scroll, IME composition/commit, pause/resume, data-dir (builder, unset=in-memory), Android-target CI build green; emulator install proof remains |
 | M2 | Android consumer shell: tabs/address bar/touch navigation/back gesture on public API only | M/P3 | FR-M2 | shell E2E on emulator + boundary check | IN_PROGRESS | E-014 | P3 minimal leg (feat/p3-android-shell): Kotlin `MainActivity` (plain `android.app.Activity`, no AppCompat) tabs/address bar/back/touch-scroll wired only through `feather-webview` public API via `mobile/feather-android` JNI (`nativeLoadUrl`/`nativeGoBack`/`nativeCanGoBack`/`nativeCurrentUrl`/`nativeTitle` added); CI APK-assemble leg green run 51644687934 (E-014), emulator E2E remains for PASS; desktop shell follows on same public API |
-| M3 | iOS engine host + consumer: surface, touch/IME/lifecycle, sandbox data dir | S/P5 | FR-M3 | CI macOS runner + simulator install proof | NOT_STARTED | — | P5 gate leg (PASS or WAIVED-with-ADR); no local-build evidence (AGENTS.md §2.2) |
+| M3 | iOS engine host + consumer: surface, touch/IME/lifecycle, sandbox data dir | S/P5 | FR-M3 | CI macOS runner + simulator install proof | IN_PROGRESS | E-015 | P5 prep: no iOS code/CI job exists on e2930b7 (W-1879…W-1900 open) → ADR-011 PROPOSED waive for v1.0 per ADR-006 PASS-or-WAIVED rule; PASS/WAIVED only with macOS CI evidence or ADR merge |
 
 ## §E. Evidence Log
 
@@ -323,6 +323,14 @@ INT-RECORDS C1/C2 flipped IN_PROGRESS→PASS (count NOT_STARTED 44→42, PASS 17
 - Result (code landed, unverified until CI): A9 transform/transition/animation parse+sample (bounds-translation paint leg), D8 reader extraction + shell `--reader`, E6 host-opt-in CDP subset + shell `--cdp` stdio, F2 deny-default capability gate (ADR-009: stay single-process, Z6 deferred), G2 neutral a11y tree + focus order, G4 direction/bidi-lite/grapheme-lite, G5 en/de/es fallback resolver, X5 automated subset (contrast/x5_checks/reduced-motion). New tests: `engine/feather-webview/tests/p4_hardening.rs` (8 tests), corpus `transform.html`, unit tests in feather-css/layout/text/paint/webview. Criteria written in FUNCTIONAL-SPEC (FR-A9/D8/E6/F2/G2/G4/G5/X5); dashboard NOT_STARTED 38→30, IN_PROGRESS 6→14.
 - NOT verified (honest): everything above until the CI run is green — clippy strictness, doc build, standalone engine, shell tests, and corpus pixel asserts are all CI-proven only. Platform a11y mapping (AT-SPI/Android), Orca smoke, keyboard-only manual pass, full affine rasterization, UAX#9/#29, Fluent file loading, and CDP WebSocket transport remain follow-ups. Rows stay IN_PROGRESS; no PASS claimed.
 - Follow-up: on green CI, flip rows per evidence (PASS requires the green run URL in this entry); then manual legs (Orca, keyboard pass, reader visual QA) before P4 gate W-1777.
+
+### E-015 — 2026-12-25 — A10/A11/M3 + API freeze — IN_PROGRESS (P5 prep; PROPOSED, not verified)
+
+- Branch: `feat/p5-release` from `origin/main` e2930b7 (PRs #18/#19 not depended on) · Runner: CI pending at commit time (run URL to be appended on green; **NOT verified**)
+- Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android); local `cargo fmt` only (AGENTS §2.2 — no local builds/tests).
+- Result: prep-only. ADR-010 PROPOSED (waive A10 canvas/WebGL + A11 media for v1.0), ADR-011 PROPOSED (waive M3 iOS for v1.0), ADR-012 PROPOSED (API 1.0.0 freeze table + SemVer rules); API-SPEC §6 rewritten to the shipped surface (§7 `Send` corrected to `!Send`); RELEASE §7 1.0 checklist added (no bump/tag/publish/signing); `api_freeze.rs` locks the frozen surface + stub semantics + `<canvas>`/`<video>`/`<audio>` no-panic degradation. Rows A10/A11/M3 set `NOT_STARTED → IN_PROGRESS` only — **no PASS, no WAIVED** (waive flips require ADR acceptance + merge; dashboard NOT_STARTED 40→37, IN_PROGRESS 6→9, total 74).
+- NOT verified: CI run for this branch, `api_freeze.rs` execution, canvas/media rendering (none exists — waive path), any iOS build/run (none exists), emulator/device proof for M1/M2, §F P0–P5 gates (all still `NOT_STARTED`), E2/E3 ledger reconciliation (rows still `NOT_STARTED` on main despite P1 code).
+- Follow-up: review + merge ADR-010/011/012 as Accepted (then flip A10/A11/M3 → WAIVED in that merge/update commit), poll CI to green, then W-1784 P5 gate pack; Cargo 1.0 bump + tags only at W-1790.
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a

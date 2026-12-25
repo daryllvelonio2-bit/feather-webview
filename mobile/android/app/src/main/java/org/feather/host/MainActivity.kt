@@ -1,13 +1,17 @@
 package org.feather.host
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.HorizontalScrollView
@@ -15,6 +19,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
 
 /**
  * P3 Android consumer shell (M2/D-rows, ADR-006) on the plain
@@ -53,6 +58,7 @@ class MainActivity : Activity() {
     private var addressField: EditText? = null
     private var backButton: Button? = null
     private var imageView: ImageView? = null
+    private var noticeView: TextView? = null
     private var lastTouchRawY: Float? = null
 
     private val activeTab: Tab?
@@ -85,9 +91,21 @@ class MainActivity : Activity() {
             hint = "Type a URL or search"
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_GO
-            setOnEditorActionListener { _, actionId, _ ->
+            setOnEditorActionListener { _, actionId, event ->
                 if (actionId == EditorInfo.IME_ACTION_GO ||
-                    actionId == EditorInfo.IME_ACTION_DONE
+                    actionId == EditorInfo.IME_ACTION_DONE ||
+                    actionId == EditorInfo.IME_ACTION_UNSPECIFIED &&
+                    event?.keyCode == KeyEvent.KEYCODE_ENTER
+                ) {
+                    submitAddressBar()
+                    true
+                } else {
+                    false
+                }
+            }
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == KeyEvent.KEYCODE_ENTER &&
+                    event.action == KeyEvent.ACTION_DOWN
                 ) {
                     submitAddressBar()
                     true
@@ -111,6 +129,19 @@ class MainActivity : Activity() {
         }
         root.addView(addressRow)
 
+        // Notice banner (FR-F3 + load errors): persistent until the next
+        // successful load or an explicit dismiss tap — never Toast-only,
+        // so a blocked/network failure is still visible on screenshot.
+        noticeView = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.parseColor("#B00020"))
+            setBackgroundColor(Color.parseColor("#FFEBEE"))
+            setPadding(16, 10, 16, 10)
+            visibility = View.GONE
+            setOnClickListener { hideNotice() }
+        }
+        root.addView(noticeView)
+
         // Page surface (M1): engine frames are blitted here.
         imageView = ImageView(this).apply {
             setOnTouchListener { _, event -> onPageTouch(event) }
@@ -124,6 +155,21 @@ class MainActivity : Activity() {
             ),
         )
         setContentView(root)
+
+        // System Back (D1/FR-C4): the framework predictive-back
+        // dispatcher (API 33+) is the modern path for this plain
+        // Activity host — AndroidX `OnBackPressedCallback`/
+        // `onBackPressedDispatcher` do not exist without AndroidX.
+        // dispatchKeyEvent + onBackPressed below cover the
+        // legacy/EMUI paths where the callback may not fire.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                OnBackInvokedCallback {
+                    if (!handleSystemBack()) finish()
+                },
+            )
+        }
 
         openTab()
     }
@@ -215,17 +261,35 @@ class MainActivity : Activity() {
     private fun submitAddressBar() {
         val tab = activeTab ?: return
         val raw = addressField?.text?.toString().orEmpty()
+        // Dismiss keyboard + focus first so the load is visible (and a
+        // stuck IME cannot swallow the submission on some keyboards).
+        addressField?.clearFocus()
+        val imm =
+            getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        addressField?.windowToken?.let { imm?.hideSoftInputFromWindow(it, 0) }
         val normalized = normalizeUrl(raw)
         if (normalized == null) {
             // FR-F3: dangerous schemes are blocked by default, visibly.
-            Toast.makeText(this, "Blocked dangerous URL", Toast.LENGTH_SHORT).show()
+            showNotice("Blocked dangerous URL — javascript:/vbscript: URLs are not loaded.")
             syncAddressBar()
             return
         }
-        if (normalized.isNotBlank() && normalized != tab.url) {
+        if (normalized.isNotBlank() && !normalized.equals(tab.url, ignoreCase = true)) {
             tab.history.add(tab.url)
         }
         loadIntoTab(tab, normalized)
+    }
+
+    private fun showNotice(message: String) {
+        noticeView?.text = message
+        noticeView?.visibility = View.VISIBLE
+        // Keep the Toast too for the pre-navigation moment; the banner
+        // is the durable signal.
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun hideNotice() {
+        noticeView?.visibility = View.GONE
     }
 
     /**
@@ -257,10 +321,31 @@ class MainActivity : Activity() {
         if (url.isEmpty()) return
         val rc = nativeLoadUrl(tab.handle, url)
         if (rc != 0) {
-            Toast.makeText(this, "Could not load URL", Toast.LENGTH_SHORT).show()
+            // Trust the typed/normalized URL so the address bar shows
+            // what was attempted (syncTab only adopts engine URLs).
+            tab.url = url
+            when (rc) {
+                RC_BLOCKED -> showNotice("Blocked dangerous URL — javascript:/vbscript: URLs are not loaded.")
+                RC_NET -> showNotice("Could not load $url — network error. Check the connection and try Go again.")
+                RC_INVALID -> showNotice("Could not load $url — invalid URL.")
+                else -> showNotice("Could not load $url.")
+            }
+            if (tab === activeTab) {
+                syncAddressBar()
+                updateBackButton()
+                rebuildTabStrip()
+                render()
+            }
             return
         }
+        hideNotice()
         syncTab(tab)
+        // Engine loads keep the requested URL as current_url before
+        // fetch on the http path; adopt the normalized target if the
+        // engine has not (e.g. immediate failure page).
+        if (tab.url.isBlank() || tab.url == HOME_URL) {
+            tab.url = url
+        }
         if (tab === activeTab) {
             syncAddressBar()
             updateBackButton()
@@ -284,12 +369,35 @@ class MainActivity : Activity() {
             // stack makes Back return to the previous entered URL.
             if (nativeLoadUrl(tab.handle, previous) == 0) {
                 syncTab(tab)
+            } else {
+                tab.url = previous
             }
         }
         syncAddressBar()
         updateBackButton()
         rebuildTabStrip()
         render()
+    }
+
+    /** Returns true when Back was consumed as in-page navigation. */
+    private fun handleSystemBack(): Boolean {
+        val tab = activeTab ?: return false
+        if (canGoBack(tab)) {
+            goBack()
+            return true
+        }
+        return false
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            event.keyCode == KeyEvent.KEYCODE_BACK
+        ) {
+            // IME-shown first press hides the keyboard and never reaches
+            // onBackPressed; consume the follow-up press here too.
+            if (handleSystemBack()) return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun canGoBack(tab: Tab): Boolean =
@@ -302,10 +410,7 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        val tab = activeTab
-        if (tab != null && canGoBack(tab)) {
-            goBack()
-        } else {
+        if (!handleSystemBack()) {
             super.onBackPressed()
         }
     }
@@ -396,6 +501,12 @@ class MainActivity : Activity() {
     private external fun nativeDestroy(handle: Long): Int
 
     companion object {
+        // nativeLoadUrl codes (mobile/feather-android): 0 ok,
+        // -6 blocked scheme, -7 network, -8 invalid URL, -3 other.
+        private const val RC_BLOCKED = -6
+        private const val RC_NET = -7
+        private const val RC_INVALID = -8
+
         private const val HOME_URL = "about:blank"
         private const val HOME_HTML =
             "<!doctype html><title>Feather Android</title>" +

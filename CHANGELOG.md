@@ -6,6 +6,15 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **P5 release prep (feat/p5-release, PROPOSED — pending CI + review):**
+  ADR-010 (waive A10 Canvas 2D/WebGL + A11 video/audio for v1.0), ADR-011
+  (waive M3 iOS host+consumer for v1.0), ADR-012 (API 1.0.0 freeze table +
+  SemVer rules); API-SPEC §6 rewritten to the shipped surface with §7
+  `Send` corrected to `!Send`; RELEASE §7 1.0 checklist (no version bump,
+  tag, publish, or signing in this PR); `api_freeze.rs` locks the frozen
+  surface, stub semantics, and `<canvas>`/`<video>`/`<audio>` no-panic
+  degradation. TEST-RECORDS A10/A11/M3 → IN_PROGRESS (E-015) — no PASS or
+  WAIVED flips until the ADRs merge; not verified until CI is green.
 - **P4 hardening leg (feat/p4-hardening, A9/D8/E6/F2/G2/G4/G5+X5):**
   transforms/transitions/animations (A9: paint-time affine via bounds
   translation, `@keyframes` sampling, reduced-motion base styles);
