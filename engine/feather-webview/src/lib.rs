@@ -401,6 +401,39 @@ fn storage_file_path(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("storage").join("local.json")
 }
 
+/// Forward queued bridge console messages (E3/H3, FR-E2) as
+/// [`WebViewEvent::Console`] in emission order via `on_event`.
+/// Free-standing over disjoint pieces (bridge handle + callback)
+/// so callers holding a live `&mut` borrow of `js_engine` (page
+/// load) can drain without a second `self` borrow (E0499).
+/// No-op without a callback — never panics.
+#[cfg(feature = "js")]
+fn drain_bridge_console(
+    bridge: Arc<std::sync::Mutex<feather_js::DomBridge>>,
+    on_event: &Option<Box<dyn Fn(WebViewEvent) + Send>>,
+) {
+    let Some(callback) = on_event else {
+        // Still drain so queued messages never linger into the
+        // next load/eval behind a sink installed later.
+        let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = guard.drain_console();
+        return;
+    };
+    let drained = {
+        let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+        guard.drain_console()
+    };
+    for (level, text) in drained {
+        let level = match level.as_str() {
+            "info" => LogLevel::Info,
+            "warn" => LogLevel::Warn,
+            "error" => LogLevel::Error,
+            _ => LogLevel::Log,
+        };
+        callback(WebViewEvent::Console { level, text });
+    }
+}
+
 /// Load `<data_dir>/storage/local.json`; missing/corrupt ⇒ empty
 /// (corrupt files are renamed `.bak` per DATA-MODEL §5, never a
 /// panic). Returns the in-memory local areas.
@@ -1697,27 +1730,20 @@ impl WebView {
 
     /// Drain the JS bridge console queue (E3/H3, FR-E2) and forward
     /// each queued `(level, text)` as [`WebViewEvent::Console`] in
-    /// emission order. Called after every script eval (page load,
-    /// host `eval`, event-loop turn) so host callbacks observe page
-    /// `console.*` on the main thread synchronously after the eval
-    /// that produced it (API-SPEC §1). No-op without the `js`
-    /// feature or before the engine exists — never panics.
+    /// emission order via `on_event`. Called after every script eval
+    /// (page load, host `eval`, event-loop turn) so host callbacks
+    /// observe page `console.*` on the main thread synchronously
+    /// after the eval that produced it (API-SPEC §1). No-op before
+    /// the engine exists — never panics. Takes disjoint pieces
+    /// (bridge handle + callback) rather than `&mut self` so the
+    /// load path can drain while a `&mut self.js_engine` borrow is
+    /// still live (run 51799753249 E0499).
     #[cfg(feature = "js")]
-    fn drain_console_events(&mut self) {
+    fn drain_console_events(&self) {
         let Some(engine) = self.js_engine.as_ref() else {
             return;
         };
-        let bridge = engine.bridge();
-        let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
-        for (level, text) in guard.drain_console() {
-            let level = match level.as_str() {
-                "info" => LogLevel::Info,
-                "warn" => LogLevel::Warn,
-                "error" => LogLevel::Error,
-                _ => LogLevel::Log,
-            };
-            self.emit(WebViewEvent::Console { level, text });
-        }
+        drain_bridge_console(engine.bridge(), &self.on_event);
     }
 
     /// Start loading `url`.
@@ -2046,7 +2072,10 @@ impl WebView {
                 // E3/H3: forward any page `console.*` queued during
                 // this load before the document is adopted, so the
                 // host observes console in document order (FR-E2).
-                self.drain_console_events();
+                // Drain via the already-borrowed `engine` handle:
+                // a second `self` borrow here would conflict with
+                // the live `&mut self.js_engine` borrow (E0499).
+                drain_bridge_console(engine.bridge(), &self.on_event);
                 // Adopt script-mutated document (FR-B2 round-trip).
                 let mutated = engine
                     .bridge()

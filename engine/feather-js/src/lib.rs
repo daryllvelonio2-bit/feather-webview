@@ -831,9 +831,16 @@ fn storage_length(
 /// Format JS args for one console call: each argument's `display()`
 /// joined with a single space (pages' `console.log("a", 1)` prints
 /// `a 1`). Symbols display safely (never a `to_string` error path).
+/// String args print UNQUOTED: Boa's `Display` for `JsString`
+/// renders with surrounding quotes (`"hello"`), which would leak
+/// into host-visible text (`"hello" 42`, run 51799753249 variant);
+/// unwrap strings first, mirroring `arg_dom_string`/`value_to_json`.
 fn console_text(args: &[JsValue]) -> String {
     args.iter()
-        .map(|value| value.display().to_string())
+        .map(|value| match value.as_string() {
+            Some(s) => s.to_std_string_escaped(),
+            None => value.display().to_string(),
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
