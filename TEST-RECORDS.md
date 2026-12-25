@@ -44,12 +44,12 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (P1 JS #15 + P2 net #17 landed on main; M2/D1/D2/D3 IN_PROGRESS via E-014 on feat/p3-android-shell; M1/X3 remain IN_PROGRESS pending emulator proof)
+Last updated: 2026-12-25 (P4 hardening leg feat/p4-hardening: A9/D8/E6/F2/G2/G4/G5/X5 criteria written, IN_PROGRESS pending CI — E-015)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 38 |
-| IN_PROGRESS | 6 |
+| NOT_STARTED | 30 |
+| IN_PROGRESS | 14 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 19 |
@@ -78,7 +78,7 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 | A6 | Text shaping/bidi (complex scripts), line breaking | S/P0/P4 | FR-A5 (partial) | unit (simple LTR) → corpus (bidi) P4 | PASS | E-007 | P0-LTR leg PASS: fontdue metrics + cached glyph masks from bundled Open Sans fallback (Apache-2.0), real glyph rasterization, line breaking; bidi/complex shaping remains P4 (R4) |
 | A7 | Images (PNG/JPEG/GIF/WebP/SVG), `<img>` sizing | S/P0 | FR-A6 | corpus + unit (decode) | PASS | E-008 | P0 leg PASS: png 0.17 + jpeg-decoder 0.3 RGBA8 decode (16M pixel cap), PaintOp::Image nearest blit with alpha/opacity, inline-block `<img>` layout, data-URI PNG/JPEG decode + intrinsic/attr/CSS sizing; GIF/WebP/SVG later per STANDARDS |
 | A8 | Painting: backgrounds, borders, shadows, opacity | M/P0 | FR-A3, FR-A7 | screenshot corpus | PASS | E-006 | feather-paint paint list + rasterizer: fills, per-side borders, outer box-shadow with blur, opacity propagation, visibility; corpus paint.html; CI green 51593979088 |
-| A9 | Transforms, animations/transitions | C/P4 | TBD — write before PASS | corpus | NOT_STARTED | — | P4 |
+| A9 | Transforms, animations/transitions | C/P4 | FR-A9 | corpus + unit (parse/sample) | IN_PROGRESS | E-015 | P4 leg: transform (translate/scale/rotate/skew/matrix %-of-box + origin) → paint affine (bounds translation; full affine raster later), transition/animation sampling w/ cubic-bezier, reduced-motion → base styles; @keyframes/font-size% anim transform caveat in FUNCTIONAL-SPEC; CI pending |
 | A10 | Canvas 2D / WebGL | C/P5 | TBD — write before PASS | unit + corpus | NOT_STARTED | — | P5 research |
 | A11 | Video/audio (`<video>`, `<audio>`) | C/P5 | TBD — write before PASS | unit + corpus | NOT_STARTED | — | P5 research |
 | A12 | Print + PDF export | S/P3 | TBD — write before PASS | integration (PDF bytes) | NOT_STARTED | — | `--print-pdf` CLI (API-SPEC §4) |
@@ -122,7 +122,7 @@ on shell E2E/manual QA — never by reaching into engine internals.
 | D5 | Find-in-page | S/P3 | FR-D3 | shell E2E | NOT_STARTED | — | engine text search + shell find bar (BOUNDARY §4) |
 | D6 | Zoom, fullscreen, new window | S/P3 | FR-D5 | shell E2E + manual | NOT_STARTED | — | zoom 25–500% |
 | D7 | Settings, profiles, themes | C/P3/P4 | TBD — write before PASS | shell E2E + manual | NOT_STARTED | — | themes P4 |
-| D8 | Reader mode / text-only mode | C/P4 | TBD — write before PASS | integration + manual | NOT_STARTED | — | P4 |
+| D8 | Reader mode / text-only mode | C/P4 | FR-D8 | integration + manual | IN_PROGRESS | E-015 | P4 leg: engine `reader_text()`/`reader_html()` (nav/script/style excluded, text escaped) + shell `--reader`; manual visual QA pending; CI pending |
 | D9 | Extensions (WebExtensions subset) | W/P5+ | TBD — write before PASS | — | DEFERRED | — | Won't-fix initially (FEATURE-LIST); revisit only via ADR; finish-line track Z2 |
 | D10 | Password manager / sync | W/— | — | — | DEFERRED | — | Won't-fix (FEATURE-LIST); no sync ever without ADR + PRIVACY.md change; finish-line track Z3 |
 
@@ -135,14 +135,14 @@ on shell E2E/manual QA — never by reaching into engine internals.
 | E3 | Lifecycle events (nav, load, title, console) | M/P1 | FR-E2 | integration (event capture) | NOT_STARTED | — | main-thread delivery (API-SPEC §1) |
 | E4 | Headless/offscreen rendering to pixels | S/P2 | FR-E3 | unit/integration (RGBA buffer) | NOT_STARTED | — | `HeadlessWebView` is Send (API-SPEC §6) |
 | E5 | Custom protocol handlers, resource interception | S/P2 | TBD — write before PASS | integration | NOT_STARTED | — | — |
-| E6 | DevTools protocol (CDP subset) / inspector | C/P4 | TBD — write before PASS | integration | NOT_STARTED | — | P4; H3 console is dev-build subset |
+| E6 | DevTools protocol (CDP subset) / inspector | C/P4 | FR-E6 | integration | IN_PROGRESS | E-015 | P4 leg: host-opt-in CDP subset (Runtime.evaluate, Page.*, DOM.* subset, -32601 unknown), default OFF; shell `--cdp` stdio loop; WS transport/inspector UI later; CI pending |
 
 ## F. Security & Privacy
 
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
 | F1 | Origin model, same-origin policy, CSP | M/P1/P2 | FR-F1, FR-F2 | security unit/integration (incl. clickjacking framing fixtures: X-Frame-Options/CSP frame-ancestors) | NOT_STARTED | — | origins partition DOM/storage/cookies/cache (SECURITY §4) |
-| F2 | Process/site isolation or capability sandbox | S/P4 | TBD — gate review (SECURITY §8) | security review + tests | NOT_STARTED | — | ADR-002: single-process until P4 gate decides; multi-process finish-line track Z6 |
+| F2 | Process/site isolation or capability sandbox | S/P4 | FR-F2 (ADR-009 gate) | security review + tests | IN_PROGRESS | E-015 | P4 gate DONE (ADR-009: stay single-process, Z6 deferred); deny-default `SandboxPolicy` + `invoke_from_page` gate + tests shipped; row stays IN_PROGRESS until CI green + pack close (review ≠ PASS) |
 | F3 | Cookie controls, third-party cookie blocking | S/P3 | FR-C3 | integration + manual | NOT_STARTED | — | default blocked (SECURITY §6) |
 | F4 | HTTPS-only mode, mixed-content blocking | S/P2/P3 | FR-C1 (TLS leg), FR-F4 (host-FS denial leg) | integration (mixed-content + file-access fixtures) | NOT_STARTED | — | mixed content blocked always; HTTPS-only toggle P3; pages cannot read host FS except via explicit embed APIs/host grants (FR-F4) |
 | F5 | Permissions API (camera/mic/geo — deny by default) | S/P3 | TBD — write before PASS | integration (deny default) + manual prompt | NOT_STARTED | — | `PermissionRequested` hook (API-SPEC §2) |
@@ -153,10 +153,10 @@ on shell E2E/manual QA — never by reaching into engine internals.
 | ID | Feature | Pri/Phase | Criteria | Test type | Status | Evidence | Notes |
 |---|---|---|---|---|---|---|---|
 | G1 | Keyboard navigation, focus ring, tab order | M/P3 | TBD — write before PASS (ACCESSIBILITY §1) | manual keyboard pass + automated focus checks | NOT_STARTED | — | WCAG 2.2 AA shell target |
-| G2 | Screen-reader tree (a11y API) | S/P4 | TBD — write before PASS (ACCESSIBILITY §3) | manual (Orca smoke) + unit | NOT_STARTED | — | AT-SPI/NSAccessibility/UIA P4 |
+| G2 | Screen-reader tree (a11y API) | S/P4 | FR-G2 (ACCESSIBILITY §3) | manual (Orca smoke) + unit | IN_PROGRESS | E-015 | P4 leg: platform-neutral `accessibility_tree()` (roles/names/levels/live, decorative excluded) + `focusable_nodes()`; AT-SPI/Android mapping + Orca/TalkBack smoke remain (no SR claim yet); CI pending |
 | G3 | Zoom/text scaling, high contrast | S/P3 | FR-D5 | shell E2E + manual | NOT_STARTED | — | text zoom 100–200%, page zoom 25–500% |
-| G4 | RTL layout, Unicode/emoji, IME input | S/P4 | TBD — write before PASS | corpus + manual | NOT_STARTED | — | depends on A6 shaping work |
-| G5 | Localized UI strings (i18n framework) | C/P4 | TBD — write before PASS | unit (string externalization) | NOT_STARTED | — | Fluent/gettext-style from P3 (ACCESSIBILITY §5) |
+| G4 | RTL layout, Unicode/emoji, IME input | S/P4 | FR-G4 | corpus + manual | IN_PROGRESS | E-015 | P4-lite leg: `direction` inheritance + start/end alignment flip, bidi-lite runs/visual order, grapheme-lite clusters; full UAX#9/#29, logical props, color emoji, IME-composition rendering remain; CI pending |
+| G5 | Localized UI strings (i18n framework) | C/P4 | FR-G5 | unit (string externalization) | IN_PROGRESS | E-015 | P4 leg: `builtin_strings(locale)` en/de/es + en fallback chain (unknown locale/key rules); Fluent/gettext file loader = shell follow-up; CI pending |
 
 ## H. Developer Experience
 
@@ -175,7 +175,7 @@ on shell E2E/manual QA — never by reaching into engine internals.
 | X2 | No panics across API/FFI; no silent failures; user errors = message + details + retry | FR-E1 + Error Handling | unit/review + fuzz | PASS | E-009 | `#![forbid(unsafe_code)]` all crates; public API returns `Result`/`Error` (closed/invalid-url/io/parse cases tested); hostile-input no-panic corpora green in CI |
 | X3 | Performance budgets: ≤3 MB engine idle RSS (static), 0% idle CPU, <100 ms cold start, binary-size caps, **heavy-page ≤20 MB settled (§1.1) with fidelity legs F1–F6 (§1.1a)**; traceability sub-criteria: **FR-X1** pixels within screenshot tolerance at all viewports/zooms (PERF §1.1a F1), **FR-X2** behavior/layout/script results unchanged by optimization (F2), **FR-X3** no UA-spoofing/content-stripping/default-blocking hacks (F4), **FR-X4** exact restore on tab activation with explicit user-visible degradation only (F5/F6) | PRD §5 / PERFORMANCE §1,§7 + §1.1/§1.1a; FUNCTIONAL-SPEC FR-X1–X4 | bench + idle-CPU smoke + size CI + heavy-page + fidelity gates (§4) | IN_PROGRESS | — | size CI green; X3 smoke leg added on feat/p0-m1-x3 (headless cold-start wall + peak RSS recorded per run, 32 MB sanity cap gated); idle-RSS/cold-start/heavy-page formal numbers remain nightly (PERFORMANCE §3/§4) |
 | X4 | Fuzz gate: html/css/url parsers never panic/OOM on hostile input; crashers become regression corpus | SECURITY §4 / TEST-STRATEGY §4 | cargo-fuzz (nightly) | PASS | E-009 | P0 leg PASS: hostile-input no-panic unit corpora (html/css/url/data-URI/image decode) green in CI; cargo-fuzz nightly workflow scheduled (`engine/fuzz/`) |
-| X5 | Accessibility baseline: keyboard-only operability, visible focus, contrast ≥4.5:1, reduced-motion, pointer targets ≥24px, minimum font size (ACCESSIBILITY §1–2) | ACCESSIBILITY / UX-UI §7 | manual pass per release + automated checks (ACCESSIBILITY §5 list) | NOT_STARTED | — | P3 shell gate |
+| X5 | Accessibility baseline: keyboard-only operability, visible focus, contrast ≥4.5:1, reduced-motion, pointer targets ≥24px, minimum font size (ACCESSIBILITY §1–2) | ACCESSIBILITY / UX-UI §7 | manual pass per release + automated checks (ACCESSIBILITY §5 list) | IN_PROGRESS | E-015 | P4 automated subset shipped (`contrast_ratio`, `x5_checks`, reduced-motion sampling, focusable order); keyboard-only manual pass + Orca smoke + 24px-target audit remain release-gate legs; CI pending |
 | X6 | CI gates green: fmt, clippy `-D warnings`, standalone+boundary, tests, size, audit/deny, docs | CI-CD §1 | CI on every PR | PASS | E-009 | all 10 CI jobs green run 51605033091 (fmt, clippy, docs, audit, boundary, engine-standalone, tests, size, heavy-fidelity, android) |
 | X7 | Supply-chain: Cargo.lock pinned, `cargo audit`+`cargo deny` (licenses/advisories) clean | SECURITY §4 / LEGAL §2 | CI every PR | PASS | E-009 | `audit` job (cargo audit + cargo deny) green on run 51605033091; Cargo.lock committed |
 
@@ -316,6 +316,13 @@ er-side APK artifact; emulator install + corpus goldens remain. M1 stays IN_PROG
 
 INT-RECORDS C1/C2 flipped IN_PROGRESS→PASS (count NOT_STARTED 44→42, PASS 17→19) and E1 gains the http(s) leg note in the same commit; docs/examples in the PR (ADR-008, COMPONENTS, FUNCTIONAL-SPEC, CHANGELOG).
 - Follow-up (does not block PASS): live bad-cert TLS fixture for C2's integration row; disk-cache/jar persistence + third-party cookie policy = P3/F3 legs.
+
+### E-015 — 2026-12-25 — A9/D8/E6/F2/G2/G4/G5/X5 — IN_PROGRESS (P4 hardening leg; CI pending)
+- Commit: feat/p4-hardening @ e2930b7 + P4 commits (this PR) · Runner: CI run PENDING (watcher started at PR open; URL recorded in PR body on green)
+- Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android) — **not yet observed green at commit time; no local build/test run (AGENTS.md §2.2, cargo fmt only locally)**
+- Result (code landed, unverified until CI): A9 transform/transition/animation parse+sample (bounds-translation paint leg), D8 reader extraction + shell `--reader`, E6 host-opt-in CDP subset + shell `--cdp` stdio, F2 deny-default capability gate (ADR-009: stay single-process, Z6 deferred), G2 neutral a11y tree + focus order, G4 direction/bidi-lite/grapheme-lite, G5 en/de/es fallback resolver, X5 automated subset (contrast/x5_checks/reduced-motion). New tests: `engine/feather-webview/tests/p4_hardening.rs` (8 tests), corpus `transform.html`, unit tests in feather-css/layout/text/paint/webview. Criteria written in FUNCTIONAL-SPEC (FR-A9/D8/E6/F2/G2/G4/G5/X5); dashboard NOT_STARTED 38→30, IN_PROGRESS 6→14.
+- NOT verified (honest): everything above until the CI run is green — clippy strictness, doc build, standalone engine, shell tests, and corpus pixel asserts are all CI-proven only. Platform a11y mapping (AT-SPI/Android), Orca smoke, keyboard-only manual pass, full affine rasterization, UAX#9/#29, Fluent file loading, and CDP WebSocket transport remain follow-ups. Rows stay IN_PROGRESS; no PASS claimed.
+- Follow-up: on green CI, flip rows per evidence (PASS requires the green run URL in this entry); then manual legs (Orca, keyboard pass, reader visual QA) before P4 gate W-1777.
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a

@@ -93,6 +93,13 @@ pub struct LayoutBox {
     pub visible: bool,
     /// Inherited text-align value for inline runs.
     pub text_align: String,
+    /// Resolved `transform` affine (A9); identity = none. Applied at
+    /// paint as bounds translation, not layout.
+    pub transform: feather_css::Affine2,
+    /// `transform-origin` fractions (A9).
+    pub transform_origin: (f32, f32),
+    /// Resolved `direction` (G4).
+    pub direction: feather_css::Direction,
 }
 
 /// Laid-out page: root box + total content height.
@@ -381,10 +388,43 @@ pub fn layout(
     let root_style = styles.get(&html).cloned().unwrap_or_default();
     let mut root = layout_block(doc, styles, html, &root_style, 0.0, 0.0, vw, vw, vw);
     apply_relative_offsets(&mut root, styles, doc, vw, vw);
+    apply_transforms(&mut root, styles, 16.0);
     Layout {
         root,
         viewport_width: vw,
     }
+}
+
+/// A9: resolve each box's `transform` (with origin) to an affine stored
+/// on the box. Layout geometry is unchanged (transforms are paint-time);
+/// paint uses the translation component for bounds. Percent translates
+/// resolve against the box's own border-box size.
+fn apply_transforms(b: &mut LayoutBox, styles: &HashMap<NodeId, ComputedStyle>, _font_size: f32) {
+    if matches!(doc_is_element(b), true) {
+        if let Some(style) = styles.get(&b.node) {
+            if !style.transform.is_none() {
+                let bw = b.rect.width;
+                let bh = b.rect.height;
+                let m = style.transform.to_affine(style.font_size, bw, bh);
+                // Origin sandwich: T(origin) * m * T(-origin).
+                let ox = b.rect.x + style.transform_origin.0 * bw;
+                let oy = b.rect.y + style.transform_origin.1 * bh;
+                let full = feather_css::Affine2::translate(ox, oy)
+                    .mul(m)
+                    .mul(feather_css::Affine2::translate(-ox, -oy));
+                b.transform = full;
+                b.transform_origin = style.transform_origin;
+            }
+        }
+    }
+    for child in &mut b.children {
+        apply_transforms(child, styles, _font_size);
+    }
+}
+
+fn doc_is_element(b: &LayoutBox) -> bool {
+    // Text boxes carry identity transforms; only container boxes resolve.
+    b.kind != BoxKind::Text
 }
 
 fn translate_box(b: &mut LayoutBox, dx: f32, dy: f32) {
@@ -572,6 +612,9 @@ fn layout_block_ctx(
         box_shadow: style.box_shadow,
         visible: style.visibility != "hidden",
         text_align: style.text_align.clone(),
+        transform: feather_css::Affine2::IDENTITY,
+        transform_origin: style.transform_origin,
+        direction: style.direction,
     }
 }
 
@@ -720,6 +763,18 @@ fn layout_block_children(
             let rest = &remaining[consumed..];
             let align = if parent_style.text_align == "justify" {
                 "left"
+            } else if parent_style.text_align == "start" {
+                if parent_style.direction == feather_css::Direction::Rtl {
+                    "right"
+                } else {
+                    "left"
+                }
+            } else if parent_style.text_align == "end" {
+                if parent_style.direction == feather_css::Direction::Rtl {
+                    "left"
+                } else {
+                    "right"
+                }
             } else {
                 parent_style.text_align.as_str()
             };
@@ -757,6 +812,9 @@ fn layout_block_children(
                 box_shadow: None,
                 visible: parent_style.visibility != "hidden",
                 text_align: parent_style.text_align.clone(),
+                transform: feather_css::Affine2::IDENTITY,
+                transform_origin: (0.5, 0.5),
+                direction: parent_style.direction,
             });
             ly += line_h;
             wrote_line = true;
@@ -1612,5 +1670,36 @@ mod tests {
         );
         let a = find(&lay.root, "div", &doc).expect("a");
         assert!(a.rect.x >= 20.0);
+    }
+
+    #[test]
+    fn a9_transform_resolves_to_affine_paint_translation_only() {
+        let (doc, lay) = build(
+            "<div class=t>x</div><p>y</p>",
+            ".t { transform: translate(30px, 5px); width: 40px; height: 20px; }",
+        );
+        let t = find(&lay.root, "div", &doc).expect("t");
+        // Layout flow unchanged; affine carries the translation.
+        assert!((t.transform.e - 30.0).abs() < 0.01, "tx {}", t.transform.e);
+        assert!((t.transform.f - 5.0).abs() < 0.01, "ty {}", t.transform.f);
+        assert!((t.transform.a - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn g4_rtl_text_align_start_resolves_right() {
+        // G4-lite: direction rtl flips text-align:start to right alignment.
+        let (doc, lay) = build(
+            "<div class=r><p>hi</p></div>",
+            ".r { direction: rtl; text-align: start; width: 200px; } p { margin: 0; }",
+        );
+        let p = find(&lay.root, "p", &doc).expect("p");
+        assert_eq!(p.direction, feather_css::Direction::Rtl);
+        let text = p.children.first().expect("text");
+        // Right-aligned: text starts well right of the container's content x.
+        assert!(
+            text.rect.x > 50.0,
+            "rtl start should right-align, x={}",
+            text.rect.x
+        );
     }
 }

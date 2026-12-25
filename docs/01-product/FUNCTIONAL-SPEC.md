@@ -34,6 +34,38 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-D3 Find-in-page: highlight all, count, next/prev, case-insensitive.
 - FR-D4 Downloads: progress, pause/cancel, open-when-done, save-dialog.
 - FR-D5 Zoom 25–500%, per-origin memory optional.
+- FR-D8 Reader mode (P4): `WebView::reader_text()`/`reader_html()` extract
+  title + heading/paragraph/list/quote blocks, excluding script/style/
+  nav/header/footer/form chrome; shell `--reader` prints plain text.
+  HTML output escapes all extracted text (no markup injection).
+
+## Hardening (P4)
+- FR-A9 Transforms: `transform` (translate/scale/rotate/skew/matrix,
+  percent-of-box translates, `transform-origin`) resolves to a paint-time
+  affine; layout geometry unchanged. `transition`/`animation` parse and
+  sample (`sample_animations`, timing functions incl. cubic-bezier);
+  `prefers-reduced-motion` returns base styles. Scale/rotate rasterize
+  as bounds translation in this leg (full affine rasterization later).
+- FR-E6 DevTools (CDP subset): host-opt-in only (`devtools_enabled`,
+  default off); `Runtime.evaluate`, `Page.navigate/reload/getTitle`,
+  `DOM.getDocument/querySelector/getOuterHTML`, `*.enable` no-ops;
+  unknown methods → -32601. Shell `--cdp` serves stdio JSON-lines.
+- FR-F2 Sandbox gate (ADR-009): single-process + capability model stays;
+  multi-process remains Z6 DEFERRED. `SandboxPolicy` is deny-default;
+  JS→host invokes require explicit host grants (`invoke_from_page`).
+- FR-G2 A11y tree: `WebView::accessibility_tree()` yields role/name/
+  level/live from DOM semantics (aria-label > alt > placeholder > text);
+  decorative images + display:none excluded. Platform API mapping
+  (AT-SPI/NSAcc/UIA/Android) is host work — no screen-reader claim yet.
+- FR-G4 RTL lite: `direction` inherits; `text-align: start/end` flips
+  under rtl. Bidi-lite (first-strong, runs, visual order) + grapheme-lite
+  clusters in `feather-text`. Full UAX#9/#29 + logical props later.
+- FR-G5 i18n: `builtin_strings(locale)` — en fallback merged under
+  de/es; unknown locale → en; unknown key → key. Fluent loader plugs in
+  at the shell (ACCESSIBILITY §5).
+- FR-X5 baseline (automated subset): `contrast_ratio` (WCAG ≥4.5:1
+  check), font-size floor check, reduced-motion honoring; keyboard-only
+  + Orca manual legs remain release-gate follow-ups.
 
 ## Embed API (P0–P2) — the Engine deliverable (`engine/feather-webview`)
 - FR-E0 Engine independence: engine builds/tests/publishes with `browser/`

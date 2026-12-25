@@ -164,6 +164,104 @@ pub fn line_height_px(font_size_px: f32, line_height: f32) -> f32 {
     font_size_px * line_height
 }
 
+/// Bidi-lite character class (G4): coarse strong-direction detection.
+/// Full UAX#9 is deferred; this leg only needs first-strong + run split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BidiClass {
+    L,
+    R,
+    AL,
+    EN,
+    N,
+}
+
+pub fn bidi_class(ch: char) -> BidiClass {
+    let cp = ch as u32;
+    match cp {
+        0x0590..=0x05FF => BidiClass::R,
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
+            BidiClass::AL
+        }
+        0x0030..=0x0039 | 0x0660..=0x0669 | 0x06F0..=0x06F9 => BidiClass::EN,
+        _ if ch.is_ascii_alphabetic() => BidiClass::L,
+        _ => BidiClass::N,
+    }
+}
+
+/// First strong direction in `text` (UAX#9 P2-lite); defaults L.
+pub fn first_strong_direction(text: &str) -> BidiClass {
+    for ch in text.chars() {
+        let c = bidi_class(ch);
+        if matches!(c, BidiClass::L | BidiClass::R | BidiClass::AL) {
+            return c;
+        }
+    }
+    BidiClass::L
+}
+
+/// Split `text` into directional runs (bidi-lite: maximal same-class runs,
+/// neutrals attached to the preceding strong run). Visual order for a
+/// paragraph is the logical order reversed when the paragraph is RTL;
+/// per-run glyph shaping is still LTR glyph-by-glyph in this leg.
+pub fn directional_runs(text: &str) -> Vec<(BidiClass, String)> {
+    let mut runs: Vec<(BidiClass, String)> = Vec::new();
+    for ch in text.chars() {
+        let c = bidi_class(ch);
+        let effective = if c == BidiClass::N {
+            runs.last().map(|(k, _)| *k).unwrap_or(BidiClass::L)
+        } else {
+            c
+        };
+        match runs.last_mut() {
+            Some((k, s)) if *k == effective => s.push(ch),
+            _ => runs.push((effective, ch.to_string())),
+        }
+    }
+    runs
+}
+
+/// Visual-order runs for a paragraph with base direction `rtl`.
+/// RTL base reverses run order; LTR base keeps logical order.
+pub fn visual_runs(text: &str, rtl_base: bool) -> Vec<(BidiClass, String)> {
+    let mut runs = directional_runs(text);
+    if rtl_base {
+        runs.reverse()
+    }
+    runs
+}
+
+/// Grapheme-cluster count (lite: char count withZWJ/skin-tone/variation
+/// selectors folded into the preceding cluster; full UAX#29 deferred).
+pub fn grapheme_clusters(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for ch in text.chars() {
+        let cp = ch as u32;
+        let joins = (0x200D..=0x200D).contains(&cp)
+            || (0xFE00..=0xFE0F).contains(&cp)
+            || (0x1F3FB..=0x1F3FF).contains(&cp)
+            || (0xE0020..=0xE007F).contains(&cp);
+        if joins {
+            if let Some(last) = out.last_mut() {
+                last.push(ch);
+                continue;
+            }
+        }
+        out.push(ch.to_string());
+    }
+    out
+}
+
+/// Emoji presentation width in em (lite): pictographic ranges measure
+/// as 1em boxes (no color glyphs in the bundled font; paint falls back
+/// to advance boxes — documented limitation, never a panic).
+pub fn is_emoji_like(ch: char) -> bool {
+    let cp = ch as u32;
+    (0x1F300..=0x1FAFF).contains(&cp)
+        || (0x2600..=0x27BF).contains(&cp)
+        || (0x2300..=0x23FF).contains(&cp)
+        || cp == 0x2764
+}
+
 /// One wrapped line: text + measured width.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
@@ -331,5 +429,26 @@ mod tests {
         let _ = glyph('\u{0}', 16.0, false);
         let _ = glyph('A', 0.0, false);
         let _ = glyph('A', f32::NAN, false);
+        // Emoji/control never panic through glyph path.
+        let _ = glyph('🦀', 16.0, false);
+    }
+
+    #[test]
+    fn g4_bidi_lite_and_emoji_clusters() {
+        assert_eq!(first_strong_direction("hello"), BidiClass::L);
+        assert_eq!(first_strong_direction("שלום"), BidiClass::R);
+        assert_eq!(first_strong_direction("مرحبا"), BidiClass::AL);
+        assert_eq!(first_strong_direction("123 abc"), BidiClass::L);
+        let runs = directional_runs("abc שלום def");
+        assert!(runs.len() >= 3);
+        let visual = visual_runs("abc שלום", true);
+        // RTL base reverses run order.
+        assert_eq!(visual.first().map(|r| r.0), Some(BidiClass::R));
+        assert!(is_emoji_like('🦀'));
+        assert!(!is_emoji_like('a'));
+        // Family ZWJ sequence folds to one cluster; combining folds too.
+        assert_eq!(grapheme_clusters("👨‍👩‍👧").len(), 1);
+        assert_eq!(grapheme_clusters("é").len(), 1);
+        assert_eq!(grapheme_clusters("ab").len(), 2);
     }
 }

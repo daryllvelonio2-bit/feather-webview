@@ -106,6 +106,8 @@ pub struct CssRule {
 pub struct Stylesheet {
     /// Rules in source order.
     pub rules: Vec<CssRule>,
+    /// `@keyframes` rules by name (A9; empty pre-P4).
+    pub keyframes: Vec<Keyframes>,
 }
 
 /// RGBA color (8-bit channels).
@@ -259,6 +261,371 @@ pub enum AlignSelf {
     FlexStart,
     FlexEnd,
     Center,
+}
+
+/// 2D affine matrix `[a c e; b d f]` (CSS Transforms).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Affine2 {
+    /// a
+    pub a: f32,
+    /// b
+    pub b: f32,
+    /// c
+    pub c: f32,
+    /// d
+    pub d: f32,
+    /// e (tx)
+    pub e: f32,
+    /// f (ty)
+    pub f: f32,
+}
+
+impl Affine2 {
+    pub const IDENTITY: Self = Self {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 0.0,
+        f: 0.0,
+    };
+    /// self * other (apply other first, then self).
+    pub fn mul(self, o: Self) -> Self {
+        Self {
+            a: self.a * o.a + self.c * o.b,
+            b: self.b * o.a + self.d * o.b,
+            c: self.a * o.c + self.c * o.d,
+            d: self.b * o.c + self.d * o.d,
+            e: self.a * o.e + self.c * o.f + self.e,
+            f: self.b * o.e + self.d * o.f + self.f,
+        }
+    }
+    pub fn translate(tx: f32, ty: f32) -> Self {
+        Self {
+            e: tx,
+            f: ty,
+            ..Self::IDENTITY
+        }
+    }
+    pub fn scale(sx: f32, sy: f32) -> Self {
+        Self {
+            a: sx,
+            d: sy,
+            ..Self::IDENTITY
+        }
+    }
+    pub fn rotate_deg(deg: f32) -> Self {
+        let r = deg.to_radians();
+        let (s, c) = r.sin_cos();
+        Self {
+            a: c,
+            b: s,
+            c: -s,
+            d: c,
+            e: 0.0,
+            f: 0.0,
+        }
+    }
+    pub fn skew_x_deg(deg: f32) -> Self {
+        Self {
+            c: deg.to_radians().tan(),
+            ..Self::IDENTITY
+        }
+    }
+    pub fn skew_y_deg(deg: f32) -> Self {
+        Self {
+            b: deg.to_radians().tan(),
+            ..Self::IDENTITY
+        }
+    }
+    pub fn is_identity(&self) -> bool {
+        *self == Self::IDENTITY
+    }
+    pub fn apply(&self, x: f32, y: f32) -> (f32, f32) {
+        (
+            self.a * x + self.c * y + self.e,
+            self.b * x + self.d * y + self.f,
+        )
+    }
+}
+
+impl Default for Affine2 {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// One parsed transform function (CSS Transforms 1 subset, A9).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TransformFn {
+    Matrix(Affine2),
+    Translate(Length, Length),
+    TranslateX(Length),
+    TranslateY(Length),
+    Scale(f32, f32),
+    ScaleX(f32),
+    ScaleY(f32),
+    Rotate(f32),
+    SkewX(f32),
+    SkewY(f32),
+}
+
+impl TransformFn {
+    fn to_affine(&self, font_size: f32, bw: f32, bh: f32) -> Option<Affine2> {
+        let px = |l: Length, base: f32| -> f32 {
+            match l {
+                Length::Percent(p) => base * p / 100.0,
+                _ => l.value_px(font_size, 0.0, 0.0).unwrap_or(0.0),
+            }
+        };
+        Some(match self {
+            TransformFn::Matrix(m) => *m,
+            TransformFn::Translate(x, y) => Affine2::translate(px(*x, bw), px(*y, bh)),
+            TransformFn::TranslateX(x) => Affine2::translate(px(*x, bw), 0.0),
+            TransformFn::TranslateY(y) => Affine2::translate(0.0, px(*y, bh)),
+            TransformFn::Scale(sx, sy) => Affine2::scale(*sx, *sy),
+            TransformFn::ScaleX(sx) => Affine2::scale(*sx, 1.0),
+            TransformFn::ScaleY(sy) => Affine2::scale(1.0, *sy),
+            TransformFn::Rotate(d) => Affine2::rotate_deg(*d),
+            TransformFn::SkewX(d) => Affine2::skew_x_deg(*d),
+            TransformFn::SkewY(d) => Affine2::skew_y_deg(*d),
+        })
+    }
+}
+
+/// Ordered transform-function list; compose with `to_affine`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TransformList(pub Vec<TransformFn>);
+
+impl TransformList {
+    pub fn is_none(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// Compose left-to-right: `f g` means apply g then f (CSS order).
+    pub fn to_affine(&self, font_size: f32, bw: f32, bh: f32) -> Affine2 {
+        let mut m = Affine2::IDENTITY;
+        for f in &self.0 {
+            if let Some(a) = f.to_affine(font_size, bw, bh) {
+                m = m.mul(a);
+            }
+        }
+        m
+    }
+    /// Interpolate two lists component-wise; lengths mismatch => snap to `to` at t>=0.5 else `from`.
+    pub fn interpolate(
+        from: &Self,
+        to: &Self,
+        t: f32,
+        font_size: f32,
+        bw: f32,
+        bh: f32,
+    ) -> Affine2 {
+        let t = t.clamp(0.0, 1.0);
+        if from.0.len() != to.0.len() {
+            return if t < 0.5 {
+                from.to_affine(font_size, bw, bh)
+            } else {
+                to.to_affine(font_size, bw, bh)
+            };
+        }
+        let lerped = |a: f32, b: f32| a + (b - a) * t;
+        let mut m = Affine2::IDENTITY;
+        for (x, y) in from.0.iter().zip(to.0.iter()) {
+            let step = match (x, y) {
+                (TransformFn::Matrix(a), TransformFn::Matrix(b)) => Affine2 {
+                    a: lerped(a.a, b.a),
+                    b: lerped(a.b, b.b),
+                    c: lerped(a.c, b.c),
+                    d: lerped(a.d, b.d),
+                    e: lerped(a.e, b.e),
+                    f: lerped(a.f, b.f),
+                },
+                (TransformFn::Translate(ax, ay), TransformFn::Translate(bx, by)) => {
+                    let p = |u: Length, v: Length, base: f32| {
+                        let r = |l: Length| match l {
+                            Length::Percent(p) => base * p / 100.0,
+                            _ => l.value_px(font_size, 0.0, 0.0).unwrap_or(0.0),
+                        };
+                        lerped(r(u), r(v))
+                    };
+                    Affine2::translate(p(*ax, *bx, bw), p(*ay, *by, bh))
+                }
+                (TransformFn::TranslateX(ax), TransformFn::TranslateX(bx)) => {
+                    let r = |l: Length| match l {
+                        Length::Percent(p) => bw * p / 100.0,
+                        _ => l.value_px(font_size, 0.0, 0.0).unwrap_or(0.0),
+                    };
+                    Affine2::translate(lerped(r(*ax), r(*bx)), 0.0)
+                }
+                (TransformFn::TranslateY(ay), TransformFn::TranslateY(by)) => {
+                    let r = |l: Length| match l {
+                        Length::Percent(p) => bh * p / 100.0,
+                        _ => l.value_px(font_size, 0.0, 0.0).unwrap_or(0.0),
+                    };
+                    Affine2::translate(0.0, lerped(r(*ay), r(*by)))
+                }
+                (TransformFn::Scale(ax, ay), TransformFn::Scale(bx, by)) => {
+                    Affine2::scale(lerped(*ax, *bx), lerped(*ay, *by))
+                }
+                (TransformFn::ScaleX(ax), TransformFn::ScaleX(bx)) => {
+                    Affine2::scale(lerped(*ax, *bx), 1.0)
+                }
+                (TransformFn::ScaleY(ay), TransformFn::ScaleY(by)) => {
+                    Affine2::scale(1.0, lerped(*ay, *by))
+                }
+                (TransformFn::Rotate(a), TransformFn::Rotate(b)) => {
+                    Affine2::rotate_deg(lerped(*a, *b))
+                }
+                (TransformFn::SkewX(a), TransformFn::SkewX(b)) => {
+                    Affine2::skew_x_deg(lerped(*a, *b))
+                }
+                (TransformFn::SkewY(a), TransformFn::SkewY(b)) => {
+                    Affine2::skew_y_deg(lerped(*a, *b))
+                }
+                _ => {
+                    return if t < 0.5 {
+                        from.to_affine(font_size, bw, bh)
+                    } else {
+                        to.to_affine(font_size, bw, bh)
+                    }
+                }
+            };
+            m = m.mul(step);
+        }
+        m
+    }
+}
+
+/// Timing function (A9 subset; cubic-bezier).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TimingFunction {
+    Linear,
+    Ease,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    CubicBezier(f32, f32, f32, f32),
+}
+
+impl Default for TimingFunction {
+    fn default() -> Self {
+        Self::Ease
+    }
+}
+
+impl TimingFunction {
+    pub fn parse(v: &str) -> Option<Self> {
+        let s = v.trim().to_ascii_lowercase();
+        Some(match s.as_str() {
+            "linear" => Self::Linear,
+            "ease" => Self::Ease,
+            "ease-in" => Self::EaseIn,
+            "ease-out" => Self::EaseOut,
+            "ease-in-out" => Self::EaseInOut,
+            _ => {
+                let inner = s.strip_prefix("cubic-bezier(")?.strip_suffix(')')?;
+                let mut it = inner
+                    .split(',')
+                    .filter_map(|p| p.trim().parse::<f32>().ok());
+                Self::CubicBezier(it.next()?, it.next()?, it.next()?, it.next()?)
+            }
+        })
+    }
+    fn points(&self) -> Option<(f32, f32, f32, f32)> {
+        Some(match self {
+            TimingFunction::Linear => return None,
+            TimingFunction::Ease => (0.25, 0.1, 0.25, 1.0),
+            TimingFunction::EaseIn => (0.42, 0.0, 1.0, 1.0),
+            TimingFunction::EaseOut => (0.0, 0.0, 0.58, 1.0),
+            TimingFunction::EaseInOut => (0.42, 0.0, 0.58, 1.0),
+            TimingFunction::CubicBezier(a, b, c, d) => (*a, *b, *c, *d),
+        })
+    }
+    /// Eased progress for linear progress `t` in [0,1].
+    pub fn apply(&self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        let Some((x1, y1, x2, y2)) = self.points() else {
+            return t;
+        };
+        // Newton solve x(u)=t, 24 iterations, then return y(u).
+        let bx = |u: f32| {
+            3.0 * (1.0 - u) * (1.0 - u) * u * x1 + 3.0 * (1.0 - u) * u * u * x2 + u * u * u
+        };
+        let by = |u: f32| {
+            3.0 * (1.0 - u) * (1.0 - u) * u * y1 + 3.0 * (1.0 - u) * u * u * y2 + u * u * u
+        };
+        let dbx = |u: f32| {
+            3.0 * (1.0 - u) * (1.0 - u) * x1
+                + 6.0 * (1.0 - u) * u * (x2 - x1)
+                + 3.0 * u * u * (1.0 - x2)
+        };
+        let mut u = t;
+        for _ in 0..24 {
+            let err = bx(u) - t;
+            if err.abs() < 1e-6 {
+                break;
+            }
+            let d = dbx(u);
+            if d.abs() < 1e-9 {
+                break;
+            }
+            u = (u - err / d).clamp(0.0, 1.0);
+        }
+        by(u).clamp(0.0, 1.0)
+    }
+}
+
+/// One `transition` component (A9 subset).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transition {
+    pub property: String,
+    pub duration_ms: f32,
+    pub delay_ms: f32,
+    pub timing: TimingFunction,
+}
+
+/// Keyframe stop (opacity + transform only, A9 subset).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyframeStop {
+    pub offset: f32,
+    pub opacity: Option<f32>,
+    pub transform: Option<TransformList>,
+}
+
+/// Named `@keyframes` rule (A9 subset).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keyframes {
+    pub name: String,
+    pub stops: Vec<KeyframeStop>,
+}
+
+/// `animation` shorthand value (A9 subset).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimationSpec {
+    pub name: String,
+    pub duration_ms: f32,
+    pub delay_ms: f32,
+    pub timing: TimingFunction,
+    pub iteration_count: f32,
+    pub fill_mode: String,
+}
+
+/// `direction` (G4): ltr/rtl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Direction {
+    #[default]
+    Ltr,
+    Rtl,
+}
+
+impl Direction {
+    fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "rtl" => Some(Self::Rtl),
+            "ltr" => Some(Self::Ltr),
+            _ => None,
+        }
+    }
 }
 
 /// `border-style` subset.
@@ -477,6 +844,18 @@ pub struct ComputedStyle {
     pub opacity: f32,
     /// `box-shadow` (outer, single shadow P0).
     pub box_shadow: Option<BoxShadow>,
+    /// `transform` list (A9); empty = none.
+    pub transform: TransformList,
+    /// `transform-origin` fractions (default 0.5,0.5).
+    pub transform_origin: (f32, f32),
+    /// `transition` list (A9).
+    pub transitions: Vec<Transition>,
+    /// `animation` (A9).
+    pub animation: Option<AnimationSpec>,
+    /// `direction` (G4, inherited).
+    pub direction: Direction,
+    /// `unicode-bidi` raw (G4-lite; stored, bidi-lite only).
+    pub unicode_bidi: String,
 }
 
 /// Default UA display per tag (very small P0 table).
@@ -539,6 +918,12 @@ impl Default for ComputedStyle {
             border_color: [None; 4],
             opacity: 1.0,
             box_shadow: None,
+            transform: TransformList::default(),
+            transform_origin: (0.5, 0.5),
+            transitions: Vec::new(),
+            animation: None,
+            direction: Direction::Ltr,
+            unicode_bidi: "normal".to_string(),
         }
     }
 }
@@ -1352,6 +1737,7 @@ pub fn parse_stylesheet(css: &str, viewport_width: u32) -> Stylesheet {
     let css = strip_comments(css);
     let chars: Vec<char> = css.chars().collect();
     let mut rules = Vec::new();
+    let mut keyframes: Vec<Keyframes> = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         // Skip whitespace.
@@ -1393,6 +1779,15 @@ pub fn parse_stylesheet(css: &str, viewport_width: u32) -> Stylesheet {
             {
                 let inner = parse_stylesheet(&block, viewport_width);
                 rules.extend(inner.rules);
+                keyframes.extend(inner.keyframes);
+            } else if prelude_lower.starts_with("@keyframes") {
+                let name = prelude_lower["@keyframes".len()..]
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .to_string();
+                if !name.is_empty() {
+                    keyframes.push(parse_keyframes_block(&name, &block));
+                }
             }
             continue;
         }
@@ -1437,7 +1832,7 @@ pub fn parse_stylesheet(css: &str, viewport_width: u32) -> Stylesheet {
             declarations,
         });
     }
-    Stylesheet { rules }
+    Stylesheet { rules, keyframes }
 }
 
 fn media_matches(prelude: &str, viewport_width: u32) -> bool {
@@ -1630,6 +2025,7 @@ const INHERITED: &[&str] = &[
     "line-height",
     "text-align",
     "visibility",
+    "direction",
 ];
 
 /// Apply one cascaded declaration to a computed style (typed subset;
@@ -1686,7 +2082,10 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_
         }
         "text-align" => {
             let v = decl.value.trim().to_ascii_lowercase();
-            if matches!(v.as_str(), "left" | "right" | "center" | "justify") {
+            if matches!(
+                v.as_str(),
+                "left" | "right" | "center" | "justify" | "start" | "end"
+            ) {
                 style.text_align = v;
             }
         }
@@ -1857,6 +2256,36 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_
                 }
             }
         }
+        "transform" => {
+            if let Some(list) = parse_transform(&decl.value) {
+                style.transform = list;
+            }
+        }
+        "transform-origin" => {
+            if let Some(o) = parse_transform_origin(&decl.value) {
+                style.transform_origin = o;
+            }
+        }
+        "transition" => {
+            style.transitions = parse_transitions(&decl.value);
+        }
+        "animation" => {
+            style.animation = parse_animation(&decl.value);
+        }
+        "direction" => {
+            if let Some(d) = Direction::parse(&decl.value) {
+                style.direction = d;
+            }
+        }
+        "unicode-bidi" => {
+            let v = decl.value.trim().to_ascii_lowercase();
+            if matches!(
+                v.as_str(),
+                "normal" | "embed" | "bidi-override" | "isolate" | "isolate-override" | "plaintext"
+            ) {
+                style.unicode_bidi = v;
+            }
+        }
         "box-shadow" => {
             let v = decl.value.trim().to_ascii_lowercase();
             if v == "none" {
@@ -1911,6 +2340,439 @@ fn border_side_index(property: &str) -> usize {
     } else {
         3
     }
+}
+
+// ---- A9 parse helpers (tolerant; bad input => None/empty, never panic) ----
+
+fn split_top_level_commas(v: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    for ch in v.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch)
+            }
+            ')' => {
+                depth = (depth - 1).max(0);
+                cur.push(ch)
+            }
+            ',' if depth == 0 => {
+                out.push(cur.trim().to_string());
+                cur.clear()
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string())
+    }
+    out
+}
+
+fn tokenize_ws_paren(v: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    for ch in v.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch)
+            }
+            ')' => {
+                depth = (depth - 1).max(0);
+                cur.push(ch)
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur)
+    }
+    out
+}
+
+fn parse_angle(v: &str) -> Option<f32> {
+    let s = v.trim().to_ascii_lowercase();
+    if let Some(n) = s.strip_suffix("deg") {
+        return n.trim().parse().ok();
+    }
+    if let Some(n) = s.strip_suffix("rad") {
+        return n
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .map(|r| r * 180.0 / std::f32::consts::PI);
+    }
+    if let Some(n) = s.strip_suffix("turn") {
+        return n.trim().parse::<f32>().ok().map(|t| t * 360.0);
+    }
+    None
+}
+
+fn parse_time_ms(v: &str) -> Option<f32> {
+    let s = v.trim().to_ascii_lowercase();
+    if let Some(n) = s.strip_suffix("ms") {
+        return n.trim().parse().ok();
+    }
+    if let Some(n) = s.strip_suffix('s') {
+        return n.trim().parse::<f32>().ok().map(|s2| s2 * 1000.0);
+    }
+    None
+}
+
+fn parse_transform(value: &str) -> Option<TransformList> {
+    let v = value.trim();
+    if v.eq_ignore_ascii_case("none") || v.is_empty() {
+        return Some(TransformList::default());
+    }
+    let mut fns = Vec::new();
+    let mut rest = v;
+    while !rest.trim().is_empty() {
+        let rest = rest.trim();
+        let Some(open) = rest.find('(') else {
+            return None;
+        };
+        let name = rest[..open].trim().to_ascii_lowercase();
+        let Some(close_rel) = rest[open..].find(')') else {
+            return None;
+        };
+        let close = open + close_rel;
+        let args_str = &rest[open + 1..close];
+        let args: Vec<String> = split_top_level_commas(args_str);
+        let len_arg = |i: usize| -> Option<Length> { args.get(i).and_then(|a| parse_length(a)) };
+        let num_arg = |i: usize| -> Option<f32> { args.get(i).and_then(|a| a.trim().parse().ok()) };
+        let ang_arg = |i: usize| -> Option<f32> { args.get(i).and_then(|a| parse_angle(a)) };
+        let f = match name.as_str() {
+            "matrix" => {
+                let a = Affine2 {
+                    a: num_arg(0)?,
+                    b: num_arg(1)?,
+                    c: num_arg(2)?,
+                    d: num_arg(3)?,
+                    e: num_arg(4)?,
+                    f: num_arg(5)?,
+                };
+                TransformFn::Matrix(a)
+            }
+            "translate" => TransformFn::Translate(
+                len_arg(0)?,
+                args.get(1)
+                    .and_then(|a| parse_length(a))
+                    .unwrap_or(Length::Px(0.0)),
+            ),
+            "translatex" => TransformFn::TranslateX(len_arg(0)?),
+            "translatey" => TransformFn::TranslateY(len_arg(0)?),
+            "scale" => {
+                let sx = num_arg(0)?;
+                let sy = if args.len() > 1 { num_arg(1)? } else { sx };
+                TransformFn::Scale(sx, sy)
+            }
+            "scalex" => TransformFn::ScaleX(num_arg(0)?),
+            "scaley" => TransformFn::ScaleY(num_arg(0)?),
+            "rotate" => TransformFn::Rotate(ang_arg(0)?),
+            "skewx" => TransformFn::SkewX(ang_arg(0)?),
+            "skewy" => TransformFn::SkewY(ang_arg(0)?),
+            _ => return None,
+        };
+        fns.push(f);
+        rest = &rest[close + 1..];
+    }
+    Some(TransformList(fns))
+}
+
+fn parse_transform_origin(value: &str) -> Option<(f32, f32)> {
+    let toks: Vec<String> = tokenize_ws_paren(value);
+    if toks.is_empty() {
+        return None;
+    }
+    let frac = |t: &str| -> Option<f32> {
+        match t.to_ascii_lowercase().as_str() {
+            "left" | "top" => Some(0.0),
+            "center" => Some(0.5),
+            "right" | "bottom" => Some(1.0),
+            _ => t
+                .trim_end_matches('%')
+                .parse::<f32>()
+                .ok()
+                .map(|p| p / 100.0),
+        }
+    };
+    let x = frac(&toks[0]).unwrap_or(0.5);
+    let y = if toks.len() > 1 {
+        frac(&toks[1]).unwrap_or(0.5)
+    } else {
+        0.5
+    };
+    Some((x, y))
+}
+
+fn parse_transitions(value: &str) -> Vec<Transition> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for part in split_top_level_commas(value) {
+        let mut property = "all".to_string();
+        let mut duration_ms = 0.0f32;
+        let mut delay_ms = 0.0f32;
+        let mut timing = TimingFunction::Ease;
+        let mut times = 0usize;
+        for tok in tokenize_ws_paren(&part) {
+            if let Some(t) = parse_time_ms(&tok) {
+                if times == 0 {
+                    duration_ms = t.max(0.0)
+                } else {
+                    delay_ms = t
+                }
+                times += 1;
+            } else if let Some(tf) = TimingFunction::parse(&tok) {
+                timing = tf;
+            } else if property == "all" && !tok.eq_ignore_ascii_case("all") {
+                property = tok.to_ascii_lowercase();
+            }
+        }
+        out.push(Transition {
+            property,
+            duration_ms,
+            delay_ms,
+            timing,
+        });
+    }
+    out
+}
+
+fn parse_animation(value: &str) -> Option<AnimationSpec> {
+    if value.trim().eq_ignore_ascii_case("none") || value.trim().is_empty() {
+        return None;
+    }
+    let mut name: Option<String> = None;
+    let mut duration_ms = 0.0f32;
+    let mut delay_ms = 0.0f32;
+    let mut timing = TimingFunction::Ease;
+    let mut iteration_count = 1.0f32;
+    let mut fill_mode = "none".to_string();
+    let mut times = 0usize;
+    for tok in tokenize_ws_paren(value) {
+        let low = tok.to_ascii_lowercase();
+        if let Some(t) = parse_time_ms(&tok) {
+            if times == 0 {
+                duration_ms = t.max(0.0)
+            } else {
+                delay_ms = t
+            }
+            times += 1;
+        } else if let Some(tf) = TimingFunction::parse(&tok) {
+            timing = tf;
+        } else if low == "infinite" {
+            iteration_count = f32::INFINITY;
+        } else if matches!(low.as_str(), "none" | "forwards" | "backwards" | "both") {
+            fill_mode = low;
+        } else if low.parse::<f32>().is_ok() {
+            iteration_count = low.parse().unwrap_or(1.0);
+        } else if name.is_none() {
+            name = Some(tok.trim_matches(|c| c == '"' || c == '\'').to_string());
+        }
+    }
+    Some(AnimationSpec {
+        name: name?,
+        duration_ms,
+        delay_ms,
+        timing,
+        iteration_count,
+        fill_mode,
+    })
+}
+
+/// Keyframe percentage / from / to -> offset 0..1.
+fn keyframe_offset(sel: &str) -> Option<f32> {
+    let s = sel.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "from" => Some(0.0),
+        "to" => Some(1.0),
+        _ => s
+            .strip_suffix('%')
+            .and_then(|n| n.trim().parse::<f32>().ok())
+            .map(|p| (p / 100.0).clamp(0.0, 1.0)),
+    }
+}
+
+fn parse_keyframes_block(name: &str, block: &str) -> Keyframes {
+    let mut stops: Vec<KeyframeStop> = Vec::new();
+    let chars: Vec<char> = block.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1
+        }
+        if i >= chars.len() {
+            break;
+        }
+        let sel_start = i;
+        while i < chars.len() && chars[i] != '{' && chars[i] != '}' {
+            i += 1
+        }
+        if i >= chars.len() || chars[i] == '}' {
+            break;
+        }
+        let sel_text: String = chars[sel_start..i].iter().collect();
+        i += 1;
+        let decl_start = i;
+        let mut depth = 1i32;
+        while i < chars.len() && depth > 0 {
+            if chars[i] == '{' {
+                depth += 1
+            } else if chars[i] == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            i += 1;
+        }
+        let decl_block: String = chars[decl_start..i.min(chars.len())].iter().collect();
+        if i < chars.len() && chars[i] == '}' {
+            i += 1
+        }
+        let mut opacity = None;
+        let mut transform = None;
+        for d in parse_declarations(&decl_block) {
+            match d.property.as_str() {
+                "opacity" => {
+                    opacity = d
+                        .value
+                        .trim()
+                        .parse::<f32>()
+                        .ok()
+                        .map(|v| v.clamp(0.0, 1.0));
+                }
+                "transform" => {
+                    transform = parse_transform(&d.value);
+                }
+                _ => {}
+            }
+        }
+        for sel in sel_text.split(',') {
+            if let Some(off) = keyframe_offset(sel) {
+                stops.push(KeyframeStop {
+                    offset: off,
+                    opacity,
+                    transform: transform.clone(),
+                });
+            }
+        }
+    }
+    stops.sort_by(|a, b| {
+        a.offset
+            .partial_cmp(&b.offset)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Keyframes {
+        name: name.to_string(),
+        stops,
+    }
+}
+
+/// Sampled animation state at `elapsed_ms` (A9): (opacity, transform affine).
+/// Returns `None` when there is no active animation value.
+pub fn sample_animation(
+    spec: &AnimationSpec,
+    kf: &Keyframes,
+    base_opacity: f32,
+    elapsed_ms: f32,
+) -> Option<(f32, Affine2)> {
+    if kf.stops.is_empty() || spec.duration_ms <= 0.0 || !elapsed_ms.is_finite() {
+        return None;
+    }
+    let local = elapsed_ms - spec.delay_ms;
+    if local < 0.0 {
+        if spec.fill_mode == "backwards" || spec.fill_mode == "both" {
+            let s = &kf.stops[0];
+            return Some((s.opacity.unwrap_or(base_opacity), Affine2::IDENTITY));
+        }
+        return None;
+    }
+    let total = spec.duration_ms * spec.iteration_count;
+    if local > total && spec.iteration_count.is_finite() {
+        if spec.fill_mode == "forwards" || spec.fill_mode == "both" {
+            let s = kf.stops.last()?;
+            return Some((s.opacity.unwrap_or(base_opacity), Affine2::IDENTITY));
+        }
+        return None;
+    }
+    let progress = if spec.iteration_count.is_infinite() {
+        (local % spec.duration_ms) / spec.duration_ms
+    } else if local >= total {
+        1.0
+    } else {
+        (local % spec.duration_ms) / spec.duration_ms
+    };
+    let eased = spec.timing.apply(progress);
+    // Find bracketing stops.
+    let mut lo = &kf.stops[0];
+    let mut hi = kf.stops.last()?;
+    for w in kf.stops.windows(2) {
+        if eased >= w[0].offset && eased <= w[1].offset {
+            lo = &w[0];
+            hi = &w[1];
+            break;
+        }
+    }
+    if eased <= kf.stops[0].offset {
+        lo = &kf.stops[0];
+        hi = &kf.stops[0]
+    }
+    if eased >= kf.stops.last().map(|s| s.offset).unwrap_or(1.0) {
+        lo = kf.stops.last()?;
+        hi = lo
+    }
+    let span = hi.offset - lo.offset;
+    let t = if span > 1e-9 {
+        ((eased - lo.offset) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let o0 = lo.opacity.unwrap_or(base_opacity);
+    let o1 = hi.opacity.unwrap_or(base_opacity);
+    let opacity = o0 + (o1 - o0) * t;
+    let affine = match (&lo.transform, &hi.transform) {
+        (Some(a), Some(b)) => TransformList::interpolate(a, b, t, 16.0, 0.0, 0.0),
+        (Some(a), None) => a.to_affine(16.0, 0.0, 0.0),
+        (None, Some(b)) => b.to_affine(16.0, 0.0, 0.0),
+        (None, None) => Affine2::IDENTITY,
+    };
+    Some((opacity, affine))
+}
+
+/// Transition progress for `property` at `elapsed_ms` (A9).
+/// Returns eased t in [0,1], or 1.0 when no transition applies.
+pub fn transition_progress(style: &ComputedStyle, property: &str, elapsed_ms: f32) -> f32 {
+    if !elapsed_ms.is_finite() || elapsed_ms <= 0.0 {
+        return 0.0;
+    }
+    for tr in &style.transitions {
+        if tr.property == "all" || tr.property.eq_ignore_ascii_case(property) {
+            if tr.duration_ms <= 0.0 {
+                return 1.0;
+            }
+            let local = elapsed_ms - tr.delay_ms;
+            if local <= 0.0 {
+                return 0.0;
+            }
+            if local >= tr.duration_ms {
+                return 1.0;
+            }
+            return tr.timing.apply(local / tr.duration_ms);
+        }
+    }
+    1.0
 }
 
 /// One winning declaration in the cascade for an element/property.
@@ -2090,6 +2952,15 @@ pub fn compute_styles(
                         value: parent.visibility.clone(),
                         important: false,
                     }),
+                    "direction" => Some(Declaration {
+                        property: (*prop).to_string(),
+                        value: if parent.direction == Direction::Rtl {
+                            "rtl".to_string()
+                        } else {
+                            "ltr".to_string()
+                        },
+                        important: false,
+                    }),
                     _ => None,
                 };
                 if let Some(d) = inherit_decl {
@@ -2245,5 +3116,47 @@ mod tests {
         assert_eq!(parse_color("rgb(1, 2, 3)"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(parse_length("2em"), Some(Length::Em(2.0)));
         assert_eq!(parse_length("50%"), Some(Length::Percent(50.0)));
+    }
+
+    #[test]
+    fn a9_transform_transition_animation_parse_and_sample() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let css = parse_stylesheet(
+            "div { transform: translate(10px, 20px) scale(2); transition: opacity 200ms linear; animation: pulse 1s linear infinite; } @keyframes pulse { from { opacity: 0; transform: translateX(0px); } to { opacity: 1; transform: translateX(100px); } }",
+            1280,
+        );
+        assert_eq!(css.keyframes.len(), 1);
+        assert_eq!(css.keyframes[0].name, "pulse");
+        assert_eq!(css.keyframes[0].stops.len(), 2);
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.transform.0.len(), 2);
+        assert_eq!(st.transitions.len(), 1);
+        assert_eq!(st.transitions[0].property, "opacity");
+        assert_eq!(st.transitions[0].duration_ms, 200.0);
+        let anim = st.animation.clone().expect("animation");
+        assert_eq!(anim.name, "pulse");
+        // Sampling: midpoint.
+        let (op, m) = sample_animation(&anim, &css.keyframes[0], 1.0, 500.0).expect("sample");
+        assert!((op - 0.5).abs() < 0.01, "opacity {op}");
+        assert!((m.e - 50.0).abs() < 1.0, "tx {}", m.e);
+        // Transition progress: linear mid.
+        assert!((transition_progress(st, "opacity", 100.0) - 0.5).abs() < 0.01);
+        assert_eq!(transition_progress(st, "color", 1000.0), 1.0);
+        // Bad transform degrades to none, never panics.
+        let css2 = parse_stylesheet("div { transform: wobble(3); }", 1280);
+        let cs2 = compute_styles(&doc, &css2, 1280);
+        assert!(cs2.get(&div).expect("div").transform.is_none());
+    }
+
+    #[test]
+    fn g4_direction_inherits_and_defaults_ltr() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let css = parse_stylesheet("body { direction: rtl; }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        assert_eq!(cs.get(&div).expect("div").direction, Direction::Rtl);
+        let css2 = parse_stylesheet("", 1280);
+        let cs2 = compute_styles(&doc, &css2, 1280);
+        assert_eq!(cs2.get(&div).expect("div").direction, Direction::Ltr);
     }
 }
