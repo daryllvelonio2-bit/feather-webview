@@ -706,7 +706,6 @@ fn map_ureq_error(err: ureq::Error) -> Error {
 #[derive(Debug, Clone)]
 struct CacheEntry {
     response: Response,
-    vary_headers: Vec<String>,
     vary_values: Vec<(String, String)>,
     fresh_until: SystemTime,
     last_used: u64,
@@ -934,7 +933,6 @@ impl HttpCache {
         let stored = response.clone();
         self.entries.push(CacheEntry {
             response: stored,
-            vary_headers,
             vary_values,
             fresh_until,
             last_used: tick,
@@ -1046,7 +1044,8 @@ fn cache_control_directives(value: &str) -> impl Iterator<Item = &str> {
 fn cc_directive_value<'a>(directives: &'a [&'a str], name: &str) -> Option<&'a str> {
     directives.iter().find_map(|d| {
         let (n, v) = d.split_once('=')?;
-        n.eq_ignore_ascii_case(name)
+        n.trim()
+            .eq_ignore_ascii_case(name)
             .then_some(v.trim().trim_matches('"'))
     })
 }
@@ -1531,8 +1530,12 @@ fn parse_http_date(input: &str) -> Option<SystemTime> {
         (y, m, d, h, mi, s)
     } else if body
         .split_whitespace()
-        .nth(1)
-        .is_some_and(|m| month_number(m).is_some())
+        .next()
+        .is_some_and(|first| month_number(first).is_none())
+        && body
+            .split_whitespace()
+            .nth(1)
+            .is_some_and(|m| month_number(m).is_some())
     {
         // asctime: Sun Nov  6 08:49:37 1994 (weekday token first,
         // month second). Borrowed iterator reads only (speedup lane
@@ -2066,7 +2069,6 @@ mod tests {
         let resp = stored_response(Some("\"v1\""));
         let entry = CacheEntry {
             response: resp,
-            vary_headers: vec!["accept-language".into()],
             vary_values: vec![("accept-language".into(), "en".into())],
             fresh_until: SystemTime::now() + Duration::from_secs(60),
             last_used: 0,
