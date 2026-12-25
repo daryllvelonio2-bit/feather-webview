@@ -1,3 +1,12 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::type_complexity
+    )
+)]
 //! E2 JS↔host IPC leg (API-SPEC §3/§4): page `window.feather.invoke`
 //! drains to the host as gated `WebViewEvent::Ipc`, host answers via
 //! `respond_ipc` resolve/reject the page Promise; host→JS pushes

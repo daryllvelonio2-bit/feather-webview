@@ -621,7 +621,7 @@ impl BoaEngine {
         });
         self.eval_deadline = None;
         match result {
-            Ok(value) => Ok(value_to_json(&value)),
+            Ok(value) => Ok(value_to_json(&value, context)),
             Err(err) => {
                 if self
                     .eval_deadline
@@ -651,7 +651,7 @@ impl JsEngine for BoaEngine {
     }
 }
 
-fn value_to_json(value: &boa_engine::JsValue) -> String {
+fn value_to_json(value: &boa_engine::JsValue, ctx: &mut Context) -> String {
     // Completion values cross the trait as JSON text; primitives
     // serialize directly, objects/arrays via JSON.stringify.
     if let Some(s) = value.as_string() {
@@ -674,9 +674,20 @@ fn value_to_json(value: &boa_engine::JsValue) -> String {
     if value.is_null() || value.is_undefined() {
         return "null".to_owned();
     }
-    // Objects/arrays/functions degrade to null at this P1 leg;
-    // JSON.stringify round-trip lands with the typed value bridge.
-    "null".to_owned()
+    // Objects/arrays serialize via JSON.stringify (E2 read-back of
+    // `globalThis.__v`); functions/symbols degrade to null. Mirrors
+    // `js_value_to_json_text` for bridge natives.
+    match value.to_string(ctx) {
+        Ok(text) => {
+            let text = text.to_std_string_escaped();
+            if text == "undefined" || text.is_empty() {
+                "null".to_owned()
+            } else {
+                text
+            }
+        }
+        Err(_) => "null".to_owned(),
+    }
 }
 
 /// Install `document` + timer globals on a fresh context.
@@ -762,8 +773,23 @@ fn install_dom(context: &mut boa_engine::Context) {
         .build();
     let _ = context.register_global_property(
         js_string!("feather"),
-        JsValue::from(feather_obj),
+        JsValue::from(feather_obj.clone()),
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
+    // `window` global alias (browsers expose the global object as
+    // `window`): page scripts call `window.feather.*` per API-SPEC
+    // §3. `window` is the global object itself.
+    let global = context.global_object().clone();
+    let _ = context.register_global_property(
+        js_string!("window"),
+        JsValue::from(global.clone()),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
+    let _ = global.set(
+        js_string!("feather"),
+        JsValue::from(feather_obj),
+        true,
+        context,
     );
 }
 
@@ -802,7 +828,7 @@ fn js_value_to_json_text(value: &JsValue, ctx: &mut Context) -> String {
         }
         return "null".to_owned();
     }
-    value_to_json(value)
+    value_to_json(value, ctx)
 }
 
 /// `window.feather.invoke(method, args)` (E2, API-SPEC §3): queues

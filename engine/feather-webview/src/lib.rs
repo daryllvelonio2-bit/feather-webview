@@ -168,6 +168,13 @@ pub enum WebViewEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoadHandle(u64);
 
+/// IPC wire cap in bytes (API-SPEC §4): args/results over 16 MB are
+/// rejected (-32600) instead of forwarded. Mirrors
+/// `feather_js::MAX_IPC_BYTES` so the host-side gates in
+/// `respond_ipc`/`invoke_from_page` compile in no-JS builds too
+/// (the size job's `--no-default-features` build).
+pub const MAX_IPC_BYTES: usize = 16 * 1024 * 1024;
+
 /// F2 capability sandbox policy (ADR-002 P4 gate, SECURITY §8).
 /// Default-deny: pages get no host bridges unless the embedder grants
 /// them. Single-process until the gate schedules multi-process (Z6).
@@ -2246,7 +2253,7 @@ impl WebView {
                 true,
             ),
         };
-        if text.len() > feather_js::MAX_IPC_BYTES {
+        if text.len() > MAX_IPC_BYTES {
             let capped = serde_json::json!({
                 "code": -32600,
                 "message": "invalid request: result exceeds 16 MB cap",
@@ -2347,6 +2354,9 @@ impl WebView {
         }
     }
 
+    #[cfg(not(feature = "js"))]
+    fn drain_ipc_invokes(&mut self) {}
+
     /// JS→host invoke gated by the F2 capability policy (default-deny).
     /// Returns `Err(Error::Js)` when the method is not granted.
     /// (Direct Rust callers; page `window.feather.invoke` goes
@@ -2359,12 +2369,12 @@ impl WebView {
         // E2: same 16 MB wire cap as the page-invoke drain —
         // oversize args are refused, never forwarded (API-SPEC §4).
         // The cap applies with or without the `js` feature (the
-        // constant lives in `feather-js`, linked unconditionally).
+        // local `MAX_IPC_BYTES` const mirrors feather-js's).
         let size = serde_json::to_string(&args).map_or(usize::MAX, |s| s.len());
-        if size > feather_js::MAX_IPC_BYTES {
+        if size > MAX_IPC_BYTES {
             return Err(Error::Js(format!(
                 "ipc args too large: {size} > {} bytes",
-                feather_js::MAX_IPC_BYTES
+                MAX_IPC_BYTES
             )));
         }
         self.emit(WebViewEvent::Ipc {
