@@ -177,12 +177,14 @@ pub enum BidiClass {
 
 pub fn bidi_class(ch: char) -> BidiClass {
     let cp = ch as u32;
+    // Arabic-Indic digits (0660..0669, 06F0..06F9) are EN but fall inside
+    // the AL blocks below; check EN ranges first so they are not shadowed.
     match cp {
+        0x0030..=0x0039 | 0x0660..=0x0669 | 0x06F0..=0x06F9 => BidiClass::EN,
         0x0590..=0x05FF => BidiClass::R,
         0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
             BidiClass::AL
         }
-        0x0030..=0x0039 | 0x0660..=0x0669 | 0x06F0..=0x06F9 => BidiClass::EN,
         _ if ch.is_ascii_alphabetic() => BidiClass::L,
         _ => BidiClass::N,
     }

@@ -2436,7 +2436,7 @@ fn parse_transform(value: &str) -> Option<TransformList> {
     let mut fns = Vec::new();
     let mut rest = v;
     while !rest.trim().is_empty() {
-        let rest = rest.trim();
+        rest = rest.trim();
         let Some(open) = rest.find('(') else {
             return None;
         };
