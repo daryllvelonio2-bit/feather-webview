@@ -2498,8 +2498,7 @@ impl WebView {
         let size = serde_json::to_string(&args).map_or(usize::MAX, |s| s.len());
         if size > MAX_IPC_BYTES {
             return Err(Error::Js(format!(
-                "ipc args too large: {size} > {} bytes",
-                MAX_IPC_BYTES
+                "ipc args too large: {size} > {MAX_IPC_BYTES} bytes"
             )));
         }
         self.emit(WebViewEvent::Ipc {
