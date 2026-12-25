@@ -90,7 +90,8 @@ class MainActivity : Activity() {
         addressField = EditText(this).apply {
             hint = "Type a URL or search"
             isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_GO
+            imeOptions = EditorInfo.IME_ACTION_GO or
+                EditorInfo.IME_FLAG_NO_ENTER_ACTION
             setOnEditorActionListener { _, actionId, event ->
                 if (actionId == EditorInfo.IME_ACTION_GO ||
                     actionId == EditorInfo.IME_ACTION_DONE ||
@@ -420,11 +421,18 @@ class MainActivity : Activity() {
     private fun onPageTouch(event: MotionEvent): Boolean {
         val tab = activeTab ?: return false
         when (event.actionMasked) {
+            // Claim DOWN so the framework keeps routing MOVE/UP to this
+            // listener; returning false here drops the whole gesture.
+            MotionEvent.ACTION_DOWN -> {
+                lastTouchRawY = event.rawY
+                return true
+            }
             MotionEvent.ACTION_MOVE -> {
                 val last = lastTouchRawY
                 lastTouchRawY = event.rawY
                 if (last != null) {
-                    nativeTouchScroll(tab.handle, (event.rawY - last).toInt())
+                    // Finger up = content up: negated raw delta.
+                    nativeTouchScroll(tab.handle, (last - event.rawY).toInt())
                     render()
                 }
                 return true

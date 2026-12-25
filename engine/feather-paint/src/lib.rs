@@ -142,17 +142,29 @@ pub fn build_paint_list_with_images(
         images: &HashMap<u32, Arc<ImageData>>,
         list: &mut PaintList,
         inherited_opacity: f32,
+        inherited_tx: f32,
+        inherited_ty: f32,
     ) {
         let opacity = inherited_opacity * b.opacity.clamp(0.0, 1.0);
+        // A9: translation-only paint application (scale/rotate stored on
+        // the box but rasterized as bounds translation in this leg).
+        let tx = inherited_tx + b.transform.e;
+        let ty = inherited_ty + b.transform.f;
+        let prect = Rect {
+            x: b.rect.x + tx,
+            y: b.rect.y + ty,
+            width: b.rect.width,
+            height: b.rect.height,
+        };
         if b.visible {
             if let Some(shadow) = b.box_shadow {
                 let color = with_opacity(shadow.color, opacity);
                 if color.a > 0 {
                     let shadow_rect = Rect {
-                        x: b.rect.x + shadow.offset_x - shadow.spread_radius,
-                        y: b.rect.y + shadow.offset_y - shadow.spread_radius,
-                        width: (b.rect.width + shadow.spread_radius * 2.0).max(0.0),
-                        height: (b.rect.height + shadow.spread_radius * 2.0).max(0.0),
+                        x: prect.x + shadow.offset_x - shadow.spread_radius,
+                        y: prect.y + shadow.offset_y - shadow.spread_radius,
+                        width: (prect.width + shadow.spread_radius * 2.0).max(0.0),
+                        height: (prect.height + shadow.spread_radius * 2.0).max(0.0),
                     };
                     let blur = shadow.blur_radius.max(0.0);
                     let damage_rect = Rect {
@@ -163,7 +175,7 @@ pub fn build_paint_list_with_images(
                     };
                     list.damage = union_rect(list.damage, damage_rect);
                     list.ops.push(PaintOp::BoxShadow {
-                        rect: b.rect,
+                        rect: prect,
                         offset_x: shadow.offset_x,
                         offset_y: shadow.offset_y,
                         blur_radius: blur,
@@ -175,11 +187,8 @@ pub fn build_paint_list_with_images(
             if b.background.a > 0 {
                 let color = with_opacity(b.background, opacity);
                 if color.a > 0 {
-                    list.damage = union_rect(list.damage, b.rect);
-                    list.ops.push(PaintOp::FillRect {
-                        rect: b.rect,
-                        color,
-                    });
+                    list.damage = union_rect(list.damage, prect);
+                    list.ops.push(PaintOp::FillRect { rect: prect, color });
                 }
             }
             let any_border =
@@ -191,18 +200,18 @@ pub fn build_paint_list_with_images(
                     with_opacity(b.border_color.2, opacity),
                     with_opacity(b.border_color.3, opacity),
                 );
-                list.damage = union_rect(list.damage, b.rect);
+                list.damage = union_rect(list.damage, prect);
                 list.ops.push(PaintOp::Border {
-                    rect: b.rect,
+                    rect: prect,
                     widths: b.border,
                     colors,
                 });
             }
             if matches!(b.kind, BoxKind::Block | BoxKind::Flex) {
                 if let Some(src) = images.get(&b.node) {
-                    list.damage = union_rect(list.damage, b.rect);
+                    list.damage = union_rect(list.damage, prect);
                     list.ops.push(PaintOp::Image {
-                        rect: b.rect,
+                        rect: prect,
                         src: Arc::clone(src),
                         opacity,
                     });
@@ -212,25 +221,97 @@ pub fn build_paint_list_with_images(
                 let color = with_opacity(b.color, opacity);
                 if color.a > 0 {
                     list.ops.push(PaintOp::TextRun {
-                        x: b.rect.x,
-                        y: b.rect.y,
+                        x: prect.x,
+                        y: prect.y,
                         text: b.text.clone(),
                         color,
                         font_size: b.font_size,
                         bold: b.bold,
                     });
-                    list.damage = union_rect(list.damage, b.rect);
+                    list.damage = union_rect(list.damage, prect);
                 }
             }
         }
         if b.kind != BoxKind::Text {
             for child in &b.children {
-                walk(child, images, list, opacity);
+                walk(child, images, list, opacity, tx, ty);
             }
         }
     }
-    walk(root, images, &mut list, 1.0);
+    walk(root, images, &mut list, 1.0, 0.0, 0.0);
     list
+}
+
+/// Shift every op (and the damage rect) by `(dx, dy)`: hosts call this
+/// with `(0, -scroll_y)` so touch scroll moves the painted page.
+pub fn translated(list: PaintList, dx: f32, dy: f32) -> PaintList {
+    if dx == 0.0 && dy == 0.0 {
+        return list;
+    }
+    fn shift(rect: Rect, dx: f32, dy: f32) -> Rect {
+        Rect {
+            x: rect.x + dx,
+            y: rect.y + dy,
+            ..rect
+        }
+    }
+    let mut ops = Vec::with_capacity(list.ops.len());
+    for op in list.ops {
+        ops.push(match op {
+            PaintOp::FillRect { rect, color } => PaintOp::FillRect {
+                rect: shift(rect, dx, dy),
+                color,
+            },
+            PaintOp::Border {
+                rect,
+                widths,
+                colors,
+            } => PaintOp::Border {
+                rect: shift(rect, dx, dy),
+                widths,
+                colors,
+            },
+            PaintOp::BoxShadow {
+                rect,
+                offset_x,
+                offset_y,
+                blur_radius,
+                spread_radius,
+                color,
+            } => PaintOp::BoxShadow {
+                rect: shift(rect, dx, dy),
+                offset_x,
+                offset_y,
+                blur_radius,
+                spread_radius,
+                color,
+            },
+            PaintOp::Image { rect, src, opacity } => PaintOp::Image {
+                rect: shift(rect, dx, dy),
+                src,
+                opacity,
+            },
+            PaintOp::TextRun {
+                x,
+                y,
+                text,
+                color,
+                font_size,
+                bold,
+            } => PaintOp::TextRun {
+                x: x + dx,
+                y: y + dy,
+                text,
+                color,
+                font_size,
+                bold,
+            },
+        });
+    }
+    PaintList {
+        ops,
+        damage: shift(list.damage, dx, dy),
+    }
 }
 
 /// Pack a color into u32 RGBA (0xRRGGBBAA).
@@ -738,6 +819,41 @@ mod tests {
     }
 
     #[test]
+    fn translated_shifts_ops_and_damage() {
+        let list = PaintList {
+            ops: vec![
+                PaintOp::FillRect {
+                    rect: Rect {
+                        x: 1.0,
+                        y: 2.0,
+                        width: 3.0,
+                        height: 4.0,
+                    },
+                    color: Color::rgb(255, 0, 0),
+                },
+                PaintOp::TextRun {
+                    x: 5.0,
+                    y: 6.0,
+                    text: "Hi".into(),
+                    color: Color::rgb(0, 0, 0),
+                    font_size: 16.0,
+                    bold: true,
+                },
+            ],
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+        };
+        let moved = translated(list, 0.0, -2.0);
+        assert!(matches!(moved.ops[0], PaintOp::FillRect { rect, .. } if rect.y == 0.0));
+        assert!(matches!(moved.ops[1], PaintOp::TextRun { y, .. } if y == 4.0));
+        assert_eq!(moved.damage.y, -2.0);
+    }
+
+    #[test]
     fn blend_alpha_over_white() {
         let got = blend_over(
             pack_rgba(Color::rgb(255, 255, 255)),
@@ -791,5 +907,88 @@ mod tests {
             &rgba[bottom_left_idx..bottom_left_idx + 4],
             &[0, 0, 255, 255]
         );
+    }
+
+    #[test]
+    fn a9_transformed_box_paints_at_translated_bounds() {
+        // LayoutBox literal needs the full field set (A9 fields included).
+        let mut child = LayoutBox {
+            kind: BoxKind::Block,
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+            children: Vec::new(),
+            node: 7,
+            text: String::new(),
+            margin: (0.0, 0.0, 0.0, 0.0),
+            padding: (0.0, 0.0, 0.0, 0.0),
+            border: (0.0, 0.0, 0.0, 0.0),
+            border_color: (
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+            ),
+            background: Color::rgb(255, 0, 0),
+            color: Color::rgb(0, 0, 0),
+            font_size: 16.0,
+            bold: false,
+            opacity: 1.0,
+            box_shadow: None,
+            visible: true,
+            text_align: "left".to_string(),
+            transform: feather_css::Affine2::translate(5.0, 3.0),
+            transform_origin: (0.5, 0.5),
+            direction: feather_css::Direction::Ltr,
+        };
+        child.kind = BoxKind::Block;
+        let root = LayoutBox {
+            kind: BoxKind::Block,
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 30.0,
+                height: 30.0,
+            },
+            children: vec![child],
+            node: 1,
+            text: String::new(),
+            margin: (0.0, 0.0, 0.0, 0.0),
+            padding: (0.0, 0.0, 0.0, 0.0),
+            border: (0.0, 0.0, 0.0, 0.0),
+            border_color: (
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+            ),
+            background: Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+            color: Color::rgb(0, 0, 0),
+            font_size: 16.0,
+            bold: false,
+            opacity: 1.0,
+            box_shadow: None,
+            visible: true,
+            text_align: "left".to_string(),
+            transform: feather_css::Affine2::IDENTITY,
+            transform_origin: (0.5, 0.5),
+            direction: feather_css::Direction::Ltr,
+        };
+        let list = build_paint_list(&root);
+        let rgba = rasterize_with_background(&list, 30, 30, Color::rgb(255, 255, 255));
+        let at = |x: usize, y: usize| {
+            let i = (y * 30 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        assert_eq!(at(6, 4), [255, 0, 0, 255]);
+        assert_eq!(at(1, 1), [255, 255, 255, 255]);
     }
 }
