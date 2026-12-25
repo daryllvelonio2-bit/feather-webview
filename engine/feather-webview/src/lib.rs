@@ -1067,6 +1067,8 @@ pub struct WebView {
     devtools_enabled: bool,
     sandbox_policy: SandboxPolicy,
     locale: String,
+    /// Page zoom scale (D6, FR-D5): 1.0 = 100%, clamped 0.25–5.0.
+    zoom: f32,
     third_party_cookies: ThirdPartyCookiePolicy,
     stylesheet_snapshot: feather_css::Stylesheet,
 }
@@ -1108,6 +1110,7 @@ impl WebView {
             devtools_enabled: builder.devtools_enabled,
             sandbox_policy: builder.sandbox_policy.unwrap_or_default(),
             locale: builder.locale.unwrap_or_else(|| "en".to_string()),
+            zoom: 1.0,
             third_party_cookies: builder.third_party_cookies.unwrap_or_default(),
             stylesheet_snapshot: feather_css::Stylesheet::default(),
         }
@@ -1507,9 +1510,23 @@ impl WebView {
         Ok(JsValue::Null)
     }
 
-    /// Set the zoom scale (1.0 = 100%).
+    /// Set the zoom scale (1.0 = 100%). D6 leg (FR-D5): clamped to
+    /// 25%–500%; non-finite/zero input leaves the scale unchanged.
+    /// Zoomed-out pages lay out in a wider CSS viewport (zoom 0.5 on
+    /// a 200px surface lays out at 400 CSS px) and zoomed-in pages in
+    /// a narrower one, mirroring desktop-browser viewport behavior;
+    /// the paint list is then scaled by the zoom factor so content
+    /// renders at the zoomed size. Per-origin zoom memory is the
+    /// shell's job (FR-D5 "per-origin memory optional").
     pub fn set_zoom(&mut self, scale: f32) {
-        let _ = scale;
+        if scale.is_finite() && scale > 0.0 {
+            self.zoom = scale.clamp(0.25, 5.0);
+        }
+    }
+
+    /// Current zoom scale (1.0 = 100%, D6/FR-D5).
+    pub fn zoom(&self) -> f32 {
+        self.zoom
     }
 
     /// Reload the current page.
@@ -1587,7 +1604,11 @@ impl WebView {
         let layout_w = self.css_viewport_width() as f32;
         let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
         let paint = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
-        let paint = feather_paint::translated(paint, 0.0, -self.scroll_y);
+        // D6 zoom: scale the whole paint list (and re-anchor the
+        // scroll translation in zoomed space) so zoomed content
+        // re-rasterizes at the zoomed size, not a stretched buffer.
+        let paint = feather_paint::scaled(paint, self.zoom);
+        let paint = feather_paint::translated(paint, 0.0, -self.scroll_y * self.zoom);
         let rgba = feather_paint::rasterize_with_background(
             &paint,
             width,
@@ -1615,12 +1636,21 @@ impl WebView {
     }
 
     /// Effective CSS layout width: physical width capped by the
-    /// form-factor maximum (never wider than the surface).
+    /// form-factor maximum (never wider than the zoom-adjusted
+    /// surface; see [`WebView::set_zoom`]).
     pub fn css_viewport_width(&self) -> u32 {
-        if self.max_viewport_css_w == 0 {
-            self.size.0
+        // Zoomed-out shrinks the surface before viewport caps, so
+        // 0.5x on a 200px surface lays out + scrolls like ~400 CSS px.
+        let zoomed_width = (self.size.0 as f32 / self.zoom).round();
+        let surface_css_w = if zoomed_width.is_finite() && zoomed_width >= 1.0 {
+            zoomed_width as u32
         } else {
-            self.size.0.min(self.max_viewport_css_w)
+            self.size.0
+        };
+        if self.max_viewport_css_w == 0 {
+            surface_css_w
+        } else {
+            surface_css_w.min(self.max_viewport_css_w)
         }
     }
 
