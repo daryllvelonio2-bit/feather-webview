@@ -18,6 +18,32 @@ RELEASE.md.
   registered) instead of the emit+`Null` stub. Shell `--ipc`
   grants + registers `host.echo` (public API only). E2 stays
   IN_PROGRESS — no PASS claimed.
+- **A9 P4 follow-up: two-arg `skew()` + `grad` angles (feat/p4-a9-skew-grad-nextleg19):**
+  `feather-css` now parses `skew(ax [, ay])` (CSS Transforms 1; `ay`
+  defaults to 0, i.e. `skewX`). The combined form resolves to ONE spec
+  affine (`a=d=1, c=tan(ax), b=tan(ay)`) instead of composing
+  `skewX * skewY`, which would also shear `d` — so `skew(30deg, 15deg)`
+  and `skewX(30deg) skewY(15deg)` now paint differently, per spec.
+  Transform interpolation lerps both skew angles. Angles also accept
+  the CSS `grad` unit (400grad = 360deg) alongside `deg`/`rad`/`turn`,
+  so `rotate`/`skew*` in grads parse instead of dropping the whole
+  declaration. A9 stays IN_PROGRESS — no PASS claimed; full FR-A9
+  corpus, device/pixel legs and 3D transforms remain open. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt` only).
+- **G4 logical box properties leg (feat/p4-g4-logical-nextleg20):**
+  `margin`/`padding` `-inline-start`/`-inline-end`/`-block-start`/
+  `-block-end` longhands + `margin-inline`/`margin-block`/
+  `padding-inline`/`padding-block` shorthands in `feather-css`
+  (FR-G4 follow-up): logical sides resolve against the element's final
+  cascaded `direction` (LTR default; RTL flips inline sides, block
+  sides stay top/bottom in the horizontal writing mode this engine
+  lays out), keeping cascade position so later physical longhands
+  still win their side; bad values dropped, never panic; layout
+  consumes the existing physical fields unchanged. `inset-inline`/
+  border logical props, vertical writing modes, full UAX#9/#29 and
+  corpus/manual QA remain follow-ups. G4 stays IN_PROGRESS — no PASS
+  claimed. CI-only verification (no local builds per AGENTS.md §2.2;
+  `cargo fmt` only).
 - **D7 Settings shell leg (feat/p3-nextleg15-d7-settings):**
   shell-owned `<profile>/settings.json` (schema 1, atomic tmp+rename;
   corrupt → `.bak` + defaults; no profile ⇒ defaults, nothing
@@ -30,6 +56,20 @@ RELEASE.md.
   multi-profile/per-origin UI and shell E2E/manual QA remain
   follow-ups. D7 stays IN_PROGRESS — no PASS claimed. CI-only
   verification (no local builds per AGENTS.md §2.2; `cargo fmt` only).
+- **G3 high-contrast (`prefers-contrast`) engine + shell follow-up leg (feat/p3-nextleg16-highcontrast; G3 stays IN_PROGRESS — no PASS claimed; rebased onto origin/main a200c8b (#47 D7)):**
+  host `ContrastPreference` (`no-preference` default / `more` /
+  `custom`, ACCESSIBILITY §2, Media Queries 5) in `feather-css` +
+  `feather-webview` (`WebViewBuilder::contrast_preference` /
+  `contrast_preference()` / `set_contrast_preference()`, host-only),
+  driving `@media (prefers-contrast: more|no-preference)` matching
+  on every load; runtime switch re-parses the retained author CSS
+  without refetch, independent of the A13 color scheme and the G3
+  text scale/floor (both preserved). `custom` (UA-adjusted) matches
+  neither the `more` nor `no-preference` rules; unknown/`forced:`/
+  `less:` values match nothing (no panic). Shell `--contrast=`.
+  NOT verified until CI is green (code-only leg; `cargo fmt` only
+  locally). Shell E2E, manual QA, `x5_checks` manual legs, and the
+  FR-X1 both-schemes corpus remain follow-ups — G3 IN_PROGRESS only.
 - **C3 in-memory HTTP cache engine + shell leg (feat/p3-nextleg10-c3-cache, IN_PROGRESS — pending CI, E-028 renumbered after E-026 G3 + E-027 B7 on origin/main d57ad88):**
   bounded RFC 9111-subset `HttpCache` in `feather-net` — only final GET
   responses with explicit freshness (`max-age`/`s-maxage`, future

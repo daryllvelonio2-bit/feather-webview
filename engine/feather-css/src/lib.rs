@@ -42,6 +42,55 @@ impl ColorScheme {
     }
 }
 
+/// Preferred contrast reported by `prefers-contrast` media queries
+/// (G3 follow-up, ACCESSIBILITY §2, Media Queries 5). Host-owned: a
+/// page can observe the preference through `@media` matching but can
+/// never set it. Mirrors [`ColorScheme`] (A13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContrastPreference {
+    /// No preference (`prefers-contrast: no-preference`). Default.
+    #[default]
+    NoPreference,
+    /// High contrast (`prefers-contrast: more`): the user asked the
+    /// host/browser for stronger contrast.
+    More,
+    /// The UA is applying its own contrast adjustments
+    /// (`prefers-contrast: custom`).
+    Custom,
+}
+
+impl ContrastPreference {
+    /// The preference for an explicit host value (`"no-preference"` /
+    /// `"more"` / `"custom"`, ASCII case-insensitive, surrounding
+    /// whitespace ignored). Unknown/empty values resolve to
+    /// [`ContrastPreference::NoPreference`].
+    pub fn from_host_value(value: &str) -> Self {
+        if value.trim().eq_ignore_ascii_case("more") {
+            Self::More
+        } else if value.trim().eq_ignore_ascii_case("custom") {
+            Self::Custom
+        } else {
+            Self::NoPreference
+        }
+    }
+
+    /// The media-query keyword for this preference.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoPreference => "no-preference",
+            Self::More => "more",
+            Self::Custom => "custom",
+        }
+    }
+
+    /// Whether the host reports a contrast increase
+    /// (`prefers-contrast: more` matches; `no-preference`/`custom` do
+    /// not — `custom` means the UA adjusts contrast itself).
+    pub fn is_more(self) -> bool {
+        matches!(self, Self::More)
+    }
+}
+
 /// Errors returned by the CSS parser (parsing never fails hard; this is
 /// kept for API symmetry and future strict modes).
 #[derive(Debug, thiserror::Error)]
@@ -372,6 +421,18 @@ impl Affine2 {
             ..Self::IDENTITY
         }
     }
+    /// Combined `skew(ax, ay)` (CSS Transforms 1): one matrix with both
+    /// shear terms, `a=1, d=1, c=tan(ax), b=tan(ay)`. This is NOT
+    /// `skewX(ax) * skewY(ay)`: composing the two single-axis matrices
+    /// would also set `d = 1 - tan(ax)*tan(ay)`, which the spec matrix
+    /// does not. `ay` omitted means 0 (identical to `skewX(ax)`).
+    pub fn skew_deg(ax_deg: f32, ay_deg: f32) -> Self {
+        Self {
+            b: ay_deg.to_radians().tan(),
+            c: ax_deg.to_radians().tan(),
+            ..Self::IDENTITY
+        }
+    }
     pub fn is_identity(&self) -> bool {
         *self == Self::IDENTITY
     }
@@ -424,6 +485,10 @@ pub enum TransformFn {
     Rotate(f32),
     SkewX(f32),
     SkewY(f32),
+    /// `skew(ax, ay)`; `ay` defaults to 0 when omitted (CSS Transforms 1).
+    /// Kept distinct from `SkewX`/`SkewY` so the composed matrix matches
+    /// the spec (`d` stays 1) instead of `skewX * skewY` (`d` sheared).
+    Skew(f32, f32),
 }
 
 impl TransformFn {
@@ -445,6 +510,7 @@ impl TransformFn {
             TransformFn::Rotate(d) => Affine2::rotate_deg(*d),
             TransformFn::SkewX(d) => Affine2::skew_x_deg(*d),
             TransformFn::SkewY(d) => Affine2::skew_y_deg(*d),
+            TransformFn::Skew(ax, ay) => Affine2::skew_deg(*ax, *ay),
         })
     }
 }
@@ -537,6 +603,9 @@ impl TransformList {
                 }
                 (TransformFn::SkewY(a), TransformFn::SkewY(b)) => {
                     Affine2::skew_y_deg(lerped(*a, *b))
+                }
+                (TransformFn::Skew(ax, ay), TransformFn::Skew(bx, by)) => {
+                    Affine2::skew_deg(lerped(*ax, *bx), lerped(*ay, *by))
                 }
                 _ => {
                     return if t < 0.5 {
@@ -1208,6 +1277,81 @@ pub fn expand_box_shorthand(property: &str, value: &str, important: bool) -> Vec
     ]
 }
 
+/// Expand a logical box shorthand (`margin-inline`, `padding-block`, …)
+/// into its two longhands (`-start`/`-end`); 1 value sets both, 2 values
+/// set start then end. Anything else expands to nothing (bad decl dropped).
+pub fn expand_logical_box_shorthand(
+    property: &str,
+    value: &str,
+    important: bool,
+) -> Vec<Declaration> {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    let vals: Vec<Length> = parts.iter().filter_map(|p| parse_length(p)).collect();
+    if vals.len() != parts.len() || vals.is_empty() || vals.len() > 2 {
+        return Vec::new();
+    }
+    let (start, end) = if vals.len() == 1 {
+        (vals[0], vals[0])
+    } else {
+        (vals[0], vals[1])
+    };
+    vec![
+        Declaration {
+            property: format!("{property}-start"),
+            value: format_length(start),
+            important,
+        },
+        Declaration {
+            property: format!("{property}-end"),
+            value: format_length(end),
+            important,
+        },
+    ]
+}
+
+/// Physical `(box, side)` a logical longhand maps to under `direction`
+/// (horizontal writing mode, the only mode this engine lays out):
+/// `inline-start` is left under ltr / right under rtl, `inline-end` the
+/// opposite; `block-start`/`block-end` are top/bottom regardless.
+/// Returns `None` for non-logical properties or unsupported boxes.
+fn logical_physical(property: &str, direction: Direction) -> Option<(&'static str, &'static str)> {
+    let (prefix, logical) = if let Some(p) = property.strip_suffix("-inline-start") {
+        (p, "inline-start")
+    } else if let Some(p) = property.strip_suffix("-inline-end") {
+        (p, "inline-end")
+    } else if let Some(p) = property.strip_suffix("-block-start") {
+        (p, "block-start")
+    } else if let Some(p) = property.strip_suffix("-block-end") {
+        (p, "block-end")
+    } else {
+        return None;
+    };
+    let prefix: &'static str = match prefix {
+        "margin" => "margin",
+        "padding" => "padding",
+        _ => return None,
+    };
+    let side: &'static str = match logical {
+        "block-start" => "top",
+        "block-end" => "bottom",
+        "inline-start" => {
+            if direction == Direction::Rtl {
+                "right"
+            } else {
+                "left"
+            }
+        }
+        _ => {
+            if direction == Direction::Rtl {
+                "left"
+            } else {
+                "right"
+            }
+        }
+    };
+    Some((prefix, side))
+}
+
 /// Strip CSS comments `/* ... */` (unterminated → drop to EOF).
 fn strip_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
@@ -1253,6 +1397,9 @@ pub fn parse_declarations(block: &str) -> Vec<Declaration> {
         match property.as_str() {
             "margin" | "padding" => {
                 out.extend(expand_box_shorthand(&property, &value, important));
+            }
+            "margin-inline" | "margin-block" | "padding-inline" | "padding-block" => {
+                out.extend(expand_logical_box_shorthand(&property, &value, important));
             }
             "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
                 out.extend(expand_border_shorthand(&property, &value, important));
@@ -1802,6 +1949,29 @@ pub fn parse_stylesheet_with_scheme(
     viewport_width: u32,
     scheme: ColorScheme,
 ) -> Stylesheet {
+    parse_stylesheet_with_scheme_and_contrast(
+        css,
+        viewport_width,
+        scheme,
+        ContrastPreference::NoPreference,
+    )
+}
+
+/// Parse a stylesheet into rules, evaluating `@media` against
+/// `viewport_width`, the host [`ColorScheme`] (A13 leg) and the host
+/// [`ContrastPreference`] (G3 high-contrast follow-up):
+/// `(prefers-color-scheme: light|dark)` matches the active scheme;
+/// `(prefers-contrast: more)` matches only [`ContrastPreference::More`]
+/// and `(prefers-contrast: no-preference)` matches only
+/// [`ContrastPreference::NoPreference`]; unknown values match
+/// neither. Media Queries 5 `forced:`/`less:` values are a follow-up
+/// leg and match nothing here.
+pub fn parse_stylesheet_with_scheme_and_contrast(
+    css: &str,
+    viewport_width: u32,
+    scheme: ColorScheme,
+    contrast: ContrastPreference,
+) -> Stylesheet {
     let css = strip_comments(css);
     let chars: Vec<char> = css.chars().collect();
     let mut rules = Vec::new();
@@ -1844,9 +2014,14 @@ pub fn parse_stylesheet_with_scheme(
             let block: String = chars[block_start..i.saturating_sub(1)].iter().collect();
             let prelude_lower = prelude.to_ascii_lowercase();
             if prelude_lower.starts_with("@media")
-                && media_matches(&prelude_lower, viewport_width, scheme)
+                && media_matches(&prelude_lower, viewport_width, scheme, contrast)
             {
-                let inner = parse_stylesheet_with_scheme(&block, viewport_width, scheme);
+                let inner = parse_stylesheet_with_scheme_and_contrast(
+                    &block,
+                    viewport_width,
+                    scheme,
+                    contrast,
+                );
                 rules.extend(inner.rules);
                 keyframes.extend(inner.keyframes);
             } else if let Some(stripped) = prelude_lower.strip_prefix("@keyframes") {
@@ -1904,9 +2079,17 @@ pub fn parse_stylesheet_with_scheme(
     Stylesheet { rules, keyframes }
 }
 
-fn media_matches(prelude: &str, viewport_width: u32, scheme: ColorScheme) -> bool {
-    // Supports `(min-width: Npx)` / `(max-width: Npx)` conjunctions and
-    // `(prefers-color-scheme: light|dark)` against the host scheme (A13).
+fn media_matches(
+    prelude: &str,
+    viewport_width: u32,
+    scheme: ColorScheme,
+    contrast: ContrastPreference,
+) -> bool {
+    // Supports `(min-width: Npx)` / `(max-width: Npx)` conjunctions,
+    // `(prefers-color-scheme: light|dark)` against the host scheme
+    // (A13) and `(prefers-contrast: more|no-preference)` against the
+    // host contrast preference (G3 high-contrast follow-up). Unknown
+    // features/values never match (returns false).
     let mut ok = true;
     let mut rest = prelude;
     loop {
@@ -1920,6 +2103,17 @@ fn media_matches(prelude: &str, viewport_width: u32, scheme: ColorScheme) -> boo
             let value = value.trim();
             if feature == "prefers-color-scheme" {
                 ok = ok && scheme.as_str() == value;
+            } else if feature == "prefers-contrast" {
+                // `more` matches only the host More preference;
+                // `no-preference` matches only NoPreference;
+                // `custom` (UA-adjusted) matches neither host
+                // setting, and `forced:`/`less:` (Media Queries 5)
+                // match nothing in this leg. Unknown values match
+                // neither (no panic).
+                ok = ok
+                    && ((value == "more" && contrast == ContrastPreference::More)
+                        || (value == "no-preference"
+                            && contrast == ContrastPreference::NoPreference));
             } else {
                 let px: f32 = value
                     .trim_end_matches("px")
@@ -2479,6 +2673,12 @@ fn parse_angle(v: &str) -> Option<f32> {
     if let Some(n) = s.strip_suffix("deg") {
         return n.trim().parse().ok();
     }
+    // `grad` must precede `rad`: "100grad" also ends in "rad", and
+    // stripping that first would leave "100g" unparseable.
+    if let Some(n) = s.strip_suffix("grad") {
+        // CSS grad: 400grad = 360deg (CSS Values 4 angle unit).
+        return n.trim().parse::<f32>().ok().map(|g| g * 0.9);
+    }
     if let Some(n) = s.strip_suffix("rad") {
         return n
             .trim()
@@ -2551,6 +2751,18 @@ fn parse_transform(value: &str) -> Option<TransformList> {
             "rotate" => TransformFn::Rotate(ang_arg(0)?),
             "skewx" => TransformFn::SkewX(ang_arg(0)?),
             "skewy" => TransformFn::SkewY(ang_arg(0)?),
+            // CSS Transforms 1: skew(ax [, ay]); ay defaults to 0.
+            // `parse_angle` returns `Option` (not `Result`), so there is
+            // no `.transpose()`; distinguish absent arg (default 0) from
+            // present-but-invalid (drop the declaration via `?`).
+            "skew" => {
+                let ax = ang_arg(0)?;
+                let ay = match args.get(1) {
+                    Some(a) => parse_angle(a)?,
+                    None => 0.0,
+                };
+                TransformFn::Skew(ax, ay)
+            }
             _ => return None,
         };
         fns.push(f);
@@ -2882,6 +3094,22 @@ fn consider(
     }
 }
 
+/// Map a logical longhand to its physical property under the element's
+/// computed `direction` (resolved from the cascade before mapping);
+/// physical and all other declarations pass through unchanged. Logical
+/// longhands from shorthands keep their cascade position, so source
+/// order against physical longhands still decides who wins each side.
+fn mapped_declaration(direction: Direction, decl: &Declaration) -> Declaration {
+    match logical_physical(&decl.property, direction) {
+        Some((prefix, side)) => Declaration {
+            property: format!("{prefix}-{side}"),
+            value: decl.value.clone(),
+            important: decl.important,
+        },
+        None => decl.clone(),
+    }
+}
+
 /// Built-in UA stylesheet (P0 subset, origin tier `UserAgent`).
 pub const UA_STYLESHEET: &str = "\
 html { display: block; } \
@@ -3039,8 +3267,17 @@ pub fn compute_styles(
                 }
             }
         }
+        // Logical longhands map against the element's final cascaded
+        // direction, wherever `direction` sits in source order.
+        let eff_direction = winners
+            .iter()
+            .rev()
+            .find(|w| w.decl.property == "direction")
+            .and_then(|w| Direction::parse(&w.decl.value))
+            .unwrap_or(style.direction);
         for winner in winners {
-            apply_declaration(&mut style, &winner.decl, parent_font_size);
+            let decl = mapped_declaration(eff_direction, &winner.decl);
+            apply_declaration(&mut style, &decl, parent_font_size);
         }
         computed.insert(id, style);
     }
@@ -3245,6 +3482,138 @@ mod tests {
     }
 
     #[test]
+    fn prefers_contrast_matches_active_preference_only() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let sheet = "@media (prefers-contrast: more) { div { color: red; } } \
+                     @media (prefers-contrast: no-preference) { div { color: blue; } }";
+        // more matches only the More host preference.
+        let more = parse_stylesheet_with_scheme_and_contrast(
+            sheet,
+            1280,
+            ColorScheme::Light,
+            ContrastPreference::More,
+        );
+        assert_eq!(
+            compute_styles(&doc, &more, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            parse_color("red").expect("red")
+        );
+        // no-preference matches only the NoPreference host preference;
+        // the legacy light entry point is NoPreference (back-compat).
+        let legacy = parse_stylesheet(sheet, 1280);
+        assert_eq!(
+            compute_styles(&doc, &legacy, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            parse_color("blue").expect("blue")
+        );
+        let none = parse_stylesheet_with_scheme_and_contrast(
+            sheet,
+            1280,
+            ColorScheme::Light,
+            ContrastPreference::NoPreference,
+        );
+        assert_eq!(
+            compute_styles(&doc, &none, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            parse_color("blue").expect("blue")
+        );
+        // Custom matches neither `more` nor `no-preference` rules.
+        let custom = parse_stylesheet_with_scheme_and_contrast(
+            sheet,
+            1280,
+            ColorScheme::Light,
+            ContrastPreference::Custom,
+        );
+        assert_eq!(
+            compute_styles(&doc, &custom, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            Color::rgb(0, 0, 0)
+        );
+        // Contrast and scheme/width conditions conjoin.
+        let conj = "@media (prefers-contrast: more) and (prefers-color-scheme: dark) \
+                    and (min-width: 100px) { div { color: red; } }";
+        assert_eq!(
+            compute_styles(
+                &doc,
+                &parse_stylesheet_with_scheme_and_contrast(
+                    conj,
+                    1280,
+                    ColorScheme::Dark,
+                    ContrastPreference::More
+                ),
+                1280
+            )
+            .get(&div)
+            .expect("div")
+            .color,
+            parse_color("red").expect("red")
+        );
+        assert_eq!(
+            compute_styles(
+                &doc,
+                &parse_stylesheet_with_scheme_and_contrast(
+                    conj,
+                    50,
+                    ColorScheme::Dark,
+                    ContrastPreference::More
+                ),
+                50
+            )
+            .get(&div)
+            .expect("div")
+            .color,
+            Color::rgb(0, 0, 0)
+        );
+        // Unknown / MQ5 forced/less values match neither (no panic).
+        let unknown = "@media (prefers-contrast: forced) { div { color: red; } }";
+        for contrast in [
+            ContrastPreference::NoPreference,
+            ContrastPreference::More,
+            ContrastPreference::Custom,
+        ] {
+            assert_eq!(
+                compute_styles(
+                    &doc,
+                    &parse_stylesheet_with_scheme_and_contrast(
+                        unknown,
+                        1280,
+                        ColorScheme::Light,
+                        contrast
+                    ),
+                    1280
+                )
+                .get(&div)
+                .expect("div")
+                .color,
+                Color::rgb(0, 0, 0)
+            );
+        }
+        assert_eq!(
+            ContrastPreference::from_host_value(" MORE "),
+            ContrastPreference::More
+        );
+        assert_eq!(
+            ContrastPreference::from_host_value("no-preference"),
+            ContrastPreference::NoPreference
+        );
+        assert_eq!(
+            ContrastPreference::from_host_value("sepia"),
+            ContrastPreference::NoPreference
+        );
+        assert_eq!(ContrastPreference::More.as_str(), "more");
+        assert!(ContrastPreference::More.is_more());
+        assert!(!ContrastPreference::NoPreference.is_more());
+    }
+
+    #[test]
     fn bad_css_never_panics() {
         let _ = parse_stylesheet("{{{ div { color: } }} @media (", 1280);
         let _ = parse_declarations(":::;;;");
@@ -3305,6 +3674,108 @@ mod tests {
         let css2 = parse_stylesheet("", 1280);
         let cs2 = compute_styles(&doc, &css2, 1280);
         assert_eq!(cs2.get(&div).expect("div").direction, Direction::Ltr);
+    }
+
+    #[test]
+    fn a9_skew_two_arg_and_grad_angle_parse() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        // `skew(ax, ay)` resolves to ONE spec matrix (d stays 1), which is
+        // distinct from composing skewX * skewY (d = 1 - tan(ax)*tan(ay)).
+        let css = parse_stylesheet("div { transform: skew(30deg, 15deg); }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.transform.0, vec![TransformFn::Skew(30.0, 15.0)]);
+        let m = st.transform.to_affine(16.0, 0.0, 0.0);
+        assert_eq!(m, Affine2::skew_deg(30.0, 15.0));
+        assert_eq!(m.d, 1.0);
+        let composed = Affine2::skew_x_deg(30.0).mul(Affine2::skew_y_deg(15.0));
+        assert_ne!(m, composed);
+        // One-arg `skew(ax)` is skewX(ax): ay defaults to 0.
+        let css1 = parse_stylesheet("div { transform: skew(30deg); }", 1280);
+        let cs1 = compute_styles(&doc, &css1, 1280);
+        let st1 = cs1.get(&div).expect("div");
+        assert_eq!(st1.transform.0, vec![TransformFn::Skew(30.0, 0.0)]);
+        assert_eq!(
+            st1.transform.to_affine(16.0, 0.0, 0.0),
+            Affine2::skew_x_deg(30.0)
+        );
+        // `grad`: 400grad = 360deg, so 100grad == 90deg.
+        let css2 = parse_stylesheet("div { transform: rotate(100grad); }", 1280);
+        let cs2 = compute_styles(&doc, &css2, 1280);
+        let st2 = cs2.get(&div).expect("div");
+        assert_eq!(
+            st2.transform.to_affine(16.0, 0.0, 0.0),
+            Affine2::rotate_deg(90.0)
+        );
+        // Bad second skew angle drops the whole declaration (never panics).
+        let css3 = parse_stylesheet("div { transform: skew(10deg, nope); }", 1280);
+        let cs3 = compute_styles(&doc, &css3, 1280);
+        assert!(cs3.get(&div).expect("div").transform.is_none());
+        // Interpolation: skew lists lerp both angles.
+        let from = TransformList(vec![TransformFn::Skew(0.0, 0.0)]);
+        let to = TransformList(vec![TransformFn::Skew(30.0, 60.0)]);
+        assert_eq!(
+            TransformList::interpolate(&from, &to, 0.5, 16.0, 0.0, 0.0),
+            Affine2::skew_deg(15.0, 30.0)
+        );
+    }
+
+    #[test]
+    fn g4_logical_box_props_map_by_direction() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        // LTR (default): inline-start=left, inline-end=right;
+        // block-start=top, block-end=bottom.
+        let css = parse_stylesheet(
+            "div { margin-inline-start: 10px; margin-inline-end: 20px; \
+             padding-block-start: 3px; padding-block-end: 4px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_left, Length::Px(10.0));
+        assert_eq!(st.margin_right, Length::Px(20.0));
+        assert_eq!(st.padding_top, Length::Px(3.0));
+        assert_eq!(st.padding_bottom, Length::Px(4.0));
+        // RTL: inline sides flip; block sides do not.
+        let css = parse_stylesheet(
+            "body { direction: rtl; } div { margin-inline-start: 10px; \
+             margin-inline-end: 20px; padding-block-start: 3px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_right, Length::Px(10.0));
+        assert_eq!(st.margin_left, Length::Px(20.0));
+        assert_eq!(st.padding_top, Length::Px(3.0));
+        // Shorthands: 1 value = both, 2 values = start end.
+        let css = parse_stylesheet(
+            "div { direction: rtl; margin-inline: 5px 6px; padding-block: 7px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_right, Length::Px(5.0));
+        assert_eq!(st.margin_left, Length::Px(6.0));
+        assert_eq!(st.padding_top, Length::Px(7.0));
+        assert_eq!(st.padding_bottom, Length::Px(7.0));
+        // Later physical longhand wins its side over the logical one
+        // (same origin/specificity, source order decides).
+        let css = parse_stylesheet(
+            "div { margin-inline-start: 10px; margin-left: 30px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_left, Length::Px(30.0));
+        // Bad logical values are dropped, never panic, sides stay 0.
+        let css = parse_stylesheet(
+            "div { margin-inline-start: nope; margin-inline: 1px 2px 3px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_left, Length::Px(0.0));
+        assert_eq!(st.margin_right, Length::Px(0.0));
     }
 
     #[test]
