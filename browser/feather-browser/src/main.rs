@@ -31,6 +31,7 @@ Options:
   --zoom=F                 page zoom factor 0.25-5.0, e.g. 1.5 (D6)
   --permissions=LIST       comma list of permissions to grant to the origin, e.g. geolocation,camera (F5, deny-by-default)
   --https-only             HTTPS-only mode: upgrade http loads, block http subresources (F4)
+  --no-cache                 clear the HTTP cache before loading (C3)
   --no-js                  run with JavaScript disabled (static viewer)
   --reduced-motion         honor prefers-reduced-motion (X5)
   --locale=TAG             UI locale tag, e.g. de (G5)
@@ -60,6 +61,7 @@ struct Options {
     zoom: Option<f32>,
     permissions: Vec<feather_webview::Permission>,
     https_only: bool,
+    no_cache: bool,
     no_js: bool,
     reduced_motion: bool,
     locale: Option<String>,
@@ -109,6 +111,8 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             }
         } else if arg == "--https-only" {
             opts.https_only = true;
+        } else if arg == "--no-cache" {
+            opts.no_cache = true;
         } else if arg == "--no-js" {
             opts.no_js = true;
         } else if arg == "--reduced-motion" {
@@ -193,6 +197,12 @@ fn main() -> ExitCode {
     // D6 zoom leg (shell): CLI --zoom maps to the engine zoom scale.
     if let Some(scale) = opts.zoom {
         webview.set_zoom(scale);
+    }
+
+    // C3 cache leg (shell): --no-cache clears the engine HTTP cache
+    // before loading (manual reload semantics).
+    if opts.no_cache {
+        webview.clear_cache();
     }
 
     // F5 permissions leg (shell): grant the CLI-requested
@@ -389,5 +399,13 @@ mod tests {
         assert!(opts.focus_order);
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(!plain.focus_order);
+    }
+
+    #[test]
+    fn parses_c3_no_cache_flag() {
+        let opts = parse_args(&["--no-cache".into(), "https://example.org".into()]).expect("parse");
+        assert!(opts.no_cache);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.no_cache);
     }
 }

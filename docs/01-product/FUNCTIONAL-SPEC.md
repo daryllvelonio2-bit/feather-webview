@@ -25,6 +25,22 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-C3 Cookies set/read per RFC 6265; third-party policy configurable. (P2 leg: RFC 6265 subset jar — Domain/Path/Max-Age/Expires/Secure/HttpOnly, host-only vs domain cookies, expiry/deletion; third-party blocking policy is the P3/F3 leg.)
 - FR-C4 Back/forward restores page state: **reload-only for v1.0** (no bfcache — deferred; bfcache = back/forward page-cache retention, not in v1.0 scope).
 - FR-C5 `file://` relative resources resolve; `data:` URLs render.
+- FR-C3 (cache leg, C3): in-memory HTTP cache (RFC 9111 subset) in
+  `feather-net` — only final GET responses with explicit freshness
+  (`Cache-Control: max-age`/`s-maxage`, future `Expires`, or the RFC
+  9111 heuristic `Last-Modified` lifetime) and a storable status
+  (200/301/404/410) are stored; `no-store`/`no-cache`/`private`
+  responses and requests, `Authorization` requests, and `Vary: *`
+  are never stored or served; `Vary` secondary request headers
+  partition entries; `Set-Cookie` is stripped from stored copies;
+  eviction is LRU by entry count + total bytes (defaults 256 /
+  16 MiB, `0` disables); stale entries are refetched (no revalidation
+  — `ETag`/conditional requests are a later leg). Hits skip the
+  network and mark `Response::from_cache`; `WebView`
+  builder/setter `cache_max_entries` + `clear_cache()` are host-only
+  (shell `--no-cache` clears before load). HTTP/2 (ureq is HTTP/1.1)
+  and disk cache remain later C3 legs — cache hits are not PASS
+  evidence for the full C3 row.
 
 ## Shell (P3) — `browser/` app only; implemented via engine public API (FR-E/§1.1)
 > Shell acceptance criteria apply to the `feather-browser` app, never to engine

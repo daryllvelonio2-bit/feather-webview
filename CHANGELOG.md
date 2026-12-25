@@ -6,6 +6,20 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **C3 in-memory HTTP cache engine + shell leg (feat/p3-nextleg10-c3-cache, IN_PROGRESS — pending CI):**
+  bounded RFC 9111-subset `HttpCache` in `feather-net` — only final GET
+  responses with explicit freshness (`max-age`/`s-maxage`, future
+  `Expires`, heuristic `Last-Modified`) and a storable status
+  (200/301/404/410) are stored; `no-store`/`no-cache`/`private`
+  responses/requests, `Authorization`, and `Vary: *` are never stored
+  or served; `Vary` secondary headers partition entries; `Set-Cookie`
+  is stripped from stored copies; LRU eviction by count (256) + bytes
+  (16 MiB), `0` disables; stale entries refetch (no revalidation yet);
+  hits mark `Response::from_cache`. `WebViewBuilder::cache_max_entries`/
+  `cache_max_bytes` + `cache_max_entries()`/`set_cache_max_entries()`/
+  `clear_cache()` (host-only); shell `--no-cache` clears before load.
+  C3 → IN_PROGRESS only (E-026) — no PASS claimed; HTTP/2, disk cache,
+  revalidation, and bench numbers remain follow-ups.
 - **F5 Permissions engine + shell leg (feat/p3-nextleg4-f5-permissions):**
   `PermissionPolicy`/`PermissionDecision` (Prompt/Granted/Denied,
   deny-by-default with prompt, SECURITY §6) keyed by

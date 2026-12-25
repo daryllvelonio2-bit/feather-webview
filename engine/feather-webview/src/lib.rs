@@ -1175,6 +1175,12 @@ pub struct WebViewBuilder {
     /// `false` (mixed content on https pages is still blocked
     /// regardless). Host-only; pages can never set this.
     pub https_only: bool,
+    /// C3 HTTP cache (RFC 9111 subset): `None` = defaults (256
+    /// entries / 16 MiB); `Some(0)` entries disables the cache.
+    /// Host-only; pages can never set this. Requires `net`.
+    pub cache_max_entries: Option<usize>,
+    /// C3 HTTP cache byte cap (see `cache_max_entries`).
+    pub cache_max_bytes: Option<u64>,
 }
 
 impl WebViewBuilder {
@@ -1208,6 +1214,8 @@ impl fmt::Debug for WebViewBuilder {
             .field("on_event", &self.on_event.as_ref().map(|_| "<callback>"))
             .field("permission_policy", &self.permission_policy.is_some())
             .field("https_only", &self.https_only)
+            .field("cache_max_entries", &self.cache_max_entries)
+            .field("cache_max_bytes", &self.cache_max_bytes)
             .field("color_scheme", &self.color_scheme)
             .finish()
     }
@@ -1327,6 +1335,12 @@ impl WebView {
                     .third_party_cookies
                     .unwrap_or_default()
                     .to_net_policy(),
+                cache_max_entries: builder
+                    .cache_max_entries
+                    .unwrap_or(feather_net::DEFAULT_CACHE_MAX_ENTRIES),
+                cache_max_bytes: builder
+                    .cache_max_bytes
+                    .unwrap_or(feather_net::DEFAULT_CACHE_MAX_BYTES),
                 ..feather_net::ClientOptions::default()
             })),
             ime_text: String::new(),
@@ -2132,6 +2146,39 @@ impl WebView {
     /// Applies to subsequent loads/subresource fetches.
     pub fn set_https_only(&mut self, on: bool) {
         self.https_only = on;
+    }
+
+    /// C3 HTTP cache size in entries (host-only). `0` disables.
+    /// Without the `net` feature this is recorded-only (always
+    /// enabled-by-default `false`); the loader owns the store.
+    pub fn cache_max_entries(&self) -> usize {
+        #[cfg(feature = "net")]
+        if let Some(loader) = &self.loader {
+            return loader.options().cache_max_entries;
+        }
+        #[allow(unreachable_code)]
+        feather_net::DEFAULT_CACHE_MAX_ENTRIES
+    }
+
+    /// Set the C3 HTTP cache entry cap (host-only); resizes the
+    /// loader cache LRU-first. `0` disables storing/serving.
+    pub fn set_cache_max_entries(&mut self, max_entries: usize) {
+        #[cfg(feature = "net")]
+        if let Some(loader) = self.loader.as_mut() {
+            loader.options_mut().cache_max_entries = max_entries;
+            let max_bytes = loader.options().cache_max_bytes;
+            loader.cache_mut().set_limits(max_entries, max_bytes);
+        }
+    }
+
+    /// Drop every C3 cached response (host invalidation, e.g.
+    /// manual reload / private teardown). Cookies untouched.
+    /// No-op without the `net` feature.
+    pub fn clear_cache(&mut self) {
+        #[cfg(feature = "net")]
+        if let Some(loader) = self.loader.as_mut() {
+            loader.clear_cache();
+        }
     }
 
     /// UI locale tag (G5).
