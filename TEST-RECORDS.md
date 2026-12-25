@@ -44,11 +44,11 @@ blocked, and deferred features remain visible rows until then.
 
 ## Dashboard
 
-Last updated: 2026-12-24 (P1 JS #15 + P2 net #17 landed on main; M2/D1/D2/D3 IN_PROGRESS via E-014 on feat/p3-android-shell; M1/X3 remain IN_PROGRESS pending emulator proof)
+Last updated: 2026-12-25 (records audit docs/records-tick: dashboard NOT_STARTED corrected 38→40 to match the 74 rows; no PASS flipped — PRs #14/#15 merged code has no §E PASS entry on main, so X3 and B1–B4/B6 stay as recorded below with reasons)
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 38 |
+| NOT_STARTED | 40 |
 | IN_PROGRESS | 6 |
 | FAIL | 0 |
 | BLOCKED | 0 |
@@ -321,6 +321,24 @@ INT-RECORDS C1/C2 flipped IN_PROGRESS→PASS (count NOT_STARTED 44→42, PASS 17
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
 leg (e.g. "F1 SOP leg", "E1 load_url") only that leg must be PASS at that
 phase — the row flips fully PASS when its latest leg passes.
+
+**Records audit 2026-12-25 (docs/records-tick) — dashboard correction only,
+no PASS flipped, no E-016 invented:** recount of the 74 rows on origin/main
+gives NOT_STARTED 40 · IN_PROGRESS 6 · PASS 19 · WAIVED 1 · DEFERRED 8;
+the dashboard previously said NOT_STARTED 38 (total still 74 by arithmetic
+error), so NOT_STARTED is corrected to 40. No §E entry on main justifies
+flipping B1–B4/B6 (PR #15 merged Boa code + green CI run 51674539752, but
+its squash commit ac68caf touched no TEST-RECORDS.md and no E-entry was
+added — rows stay NOT_STARTED here until a follow-up records E-evidence
+with commit + observed results per criteria), X3 (PR #14 merged the
+honest idle-RSS harness + green run 51643740147, but no new RSS number is
+recorded in §E or benches/results/ — X3 stays IN_PROGRESS per E-010/E-011),
+M1/M2/D1–D3 (E-012/E-014 APK-assemble legs only; emulator proof still
+pending), or the P4 rows on open PR #19 (E-015 exists only on
+feat/p4-hardening, CI red at audit time — not on main). PR #18 (open,
+nav fix) and PR #12 (open, emulator smoke) likewise add no main evidence.
+Phase gates P0–P5 therefore stay NOT_STARTED (see §F below); WORKFLOW-TODO
+packs W-1749..W-1784 stay unticked for the same reasons.
 
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
