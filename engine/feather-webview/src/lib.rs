@@ -38,6 +38,15 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Web Storage area (B7): string→string map at one origin. Aliased
+/// to `feather_js::StorageArea` in JS builds so host and bridge
+/// share one type; standalone alias in no-JS builds (the on-disk
+/// JSON format is identical either way).
+#[cfg(feature = "js")]
+pub type StorageArea = feather_js::StorageArea;
+#[cfg(not(feature = "js"))]
+pub type StorageArea = std::collections::BTreeMap<String, String>;
+
 /// JSON value exchanged with JavaScript (API-SPEC §1/§4).
 pub type JsValue = serde_json::Value;
 
@@ -312,6 +321,88 @@ fn permission_origin(url: &str) -> String {
         return format!("{scheme}://{host_port}");
     }
     trimmed.to_owned()
+}
+
+/// B7 Web Storage origin key (SOP partition): `scheme://host[:port]`
+/// (userinfo stripped), or the verbatim string for
+/// non-hierarchical URLs (`about:blank`, `data:…`). Delegates to
+/// `feather_js::storage_origin` so the JS bridge partitions by
+/// exactly the key this host persists under.
+fn storage_origin_key(url: &str) -> String {
+    #[cfg(feature = "js")]
+    {
+        feather_js::storage_origin(url)
+    }
+    #[cfg(not(feature = "js"))]
+    {
+        permission_origin(url)
+    }
+}
+
+/// Persisted local-storage document (`<data_dir>/storage/local.json`,
+/// DATA-MODEL §5: per-origin JSON + `schema: 1`). Session areas are
+/// never written.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct LocalStorageFile {
+    schema: u32,
+    #[serde(default)]
+    origins: std::collections::BTreeMap<String, StorageArea>,
+}
+
+fn storage_file_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("storage").join("local.json")
+}
+
+/// Load `<data_dir>/storage/local.json`; missing/corrupt ⇒ empty
+/// (corrupt files are renamed `.bak` per DATA-MODEL §5, never a
+/// panic). Returns the in-memory local areas.
+fn load_local_storage(
+    data_dir: Option<&std::path::Path>,
+) -> std::collections::BTreeMap<String, StorageArea> {
+    let Some(dir) = data_dir else {
+        return std::collections::BTreeMap::new();
+    };
+    let path = storage_file_path(dir);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return std::collections::BTreeMap::new();
+    };
+    match serde_json::from_str::<LocalStorageFile>(&text) {
+        Ok(file) if file.schema == 1 => file.origins,
+        _ => {
+            let bak = path.with_extension("json.bak");
+            let _ = std::fs::rename(&path, &bak);
+            tracing::warn!(target: "feather_webview", "corrupt local storage renamed to .bak; starting fresh");
+            std::collections::BTreeMap::new()
+        }
+    }
+}
+
+/// Persist local areas atomically (tmp + rename, DATA-MODEL §5).
+/// Failures are logged, never surfaced to the page (FR-B1).
+fn persist_local_storage(
+    data_dir: Option<&std::path::Path>,
+    local: &std::collections::BTreeMap<String, StorageArea>,
+) {
+    let Some(dir) = data_dir else { return };
+    let path = storage_file_path(dir);
+    if let Some(parent) = path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            tracing::warn!(target: "feather_webview", "storage dir create failed: {e}");
+            return;
+        }
+    }
+    let file = LocalStorageFile {
+        schema: 1,
+        origins: local.clone(),
+    };
+    let Ok(text) = serde_json::to_string(&file) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, text).is_err() {
+        return;
+    }
+    let _ = std::fs::rename(&tmp, &path);
 }
 /// Preferred color scheme (A13, FR-A13): re-exported from
 /// `feather-css` so embedders name one type. Host-owned — set via
@@ -1299,6 +1390,13 @@ pub struct WebView {
     /// unfocused instead of pointing at a vanished node.
     focused_node_id: Option<feather_dom::NodeId>,
     stylesheet_snapshot: feather_css::Stylesheet,
+    /// B7 Web Storage (WHATWG): origin-partitioned local/session
+    /// areas. Local areas mirror `<data_dir>/storage/local.json`
+    /// (loaded at construction, persisted on load/eval/close when
+    /// a `data_dir` is set); session areas live here only. Seeded
+    /// into the JS bridge per load under the page origin.
+    #[cfg(feature = "js")]
+    web_storage: feather_js::WebStorage,
 }
 
 impl WebView {
@@ -1348,6 +1446,11 @@ impl WebView {
             https_only: builder.https_only,
             focused_node_id: None,
             stylesheet_snapshot: feather_css::Stylesheet::default(),
+            #[cfg(feature = "js")]
+            web_storage: feather_js::WebStorage {
+                local: load_local_storage(builder.data_dir.as_deref()),
+                session: std::collections::BTreeMap::new(),
+            },
         }
     }
 
@@ -1648,16 +1751,34 @@ impl WebView {
                 let engine = self
                     .js_engine
                     .get_or_insert_with(feather_js::BoaEngine::new);
+                // B7: partition storage by the page origin and seed
+                // the bridge before any page script runs (SOP).
                 engine
                     .bridge()
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .set_document(bridge_doc);
+                    .set_document(bridge_doc.clone());
+                engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_page_origin_and_storage(
+                        storage_origin_key(&url),
+                        self.web_storage.clone(),
+                    );
                 for script in &self.page_scripts {
                     if let Err(e) = engine.eval(script) {
                         tracing::warn!(target: "feather_webview", "page script failed: {e}");
                     }
                 }
+                // B7: adopt script storage mutations, then persist
+                // local areas (never session) when a data_dir is set.
+                self.web_storage = engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .storage_snapshot();
+                persist_local_storage(self.data_dir.as_deref(), &self.web_storage.local);
                 // Adopt script-mutated document (FR-B2 round-trip).
                 let mutated = engine
                     .bridge()
@@ -1730,7 +1851,27 @@ impl WebView {
             let engine = self
                 .js_engine
                 .get_or_insert_with(feather_js::BoaEngine::new);
-            match engine.eval(script) {
+            // B7: seed the bridge partition before host eval so
+            // `localStorage` in eval scripts sees the loaded page's
+            // origin (not whatever a previous page left behind).
+            if let Some(url) = self.current_url.clone() {
+                let origin = storage_origin_key(&url);
+                let bridge = engine.bridge();
+                let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.page_origin() != origin {
+                    guard.set_page_origin_and_storage(origin, self.web_storage.clone());
+                }
+            }
+            let result = engine.eval(script);
+            // B7: adopt mutations (eval is host-driven JS too) and
+            // persist local areas when a data_dir is set.
+            self.web_storage = engine
+                .bridge()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .storage_snapshot();
+            persist_local_storage(self.data_dir.as_deref(), &self.web_storage.local);
+            match result {
                 Ok(json) => {
                     let value: JsValue = serde_json::from_str(&json).unwrap_or(JsValue::Null);
                     Ok(value)
@@ -2034,7 +2175,18 @@ impl WebView {
 
     /// Close the webview; subsequent loads/evals fail with [`Error::Closed`].
     /// Pending F5 permission requests are dropped (denied, never granted).
+    /// B7: flushes local storage to `data_dir` before closing.
     pub fn close(&mut self) {
+        #[cfg(feature = "js")]
+        if let Some(engine) = self.js_engine.as_mut() {
+            self.web_storage = engine
+                .bridge()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .storage_snapshot();
+        }
+        #[cfg(feature = "js")]
+        persist_local_storage(self.data_dir.as_deref(), &self.web_storage.local);
         self.closed = true;
         self.pending_permissions.clear();
         self.focused_node_id = None;
@@ -2085,6 +2237,34 @@ impl WebView {
     /// Current F3 third-party cookie policy (default blocked).
     pub fn third_party_cookies(&self) -> ThirdPartyCookiePolicy {
         self.third_party_cookies
+    }
+
+    /// B7 host view of one local-storage area (origin-keyed, `None`
+    /// in no-JS builds). Hosts/tests inspect or preset storage;
+    /// pages mutate it only through `localStorage` in scripts.
+    pub fn local_storage(&self, origin: &str) -> Option<&StorageArea> {
+        #[cfg(feature = "js")]
+        {
+            self.web_storage.local.get(&storage_origin_key(origin))
+        }
+        #[cfg(not(feature = "js"))]
+        {
+            let _ = origin;
+            None
+        }
+    }
+
+    /// B7 host view of one session-storage area (origin-keyed).
+    pub fn session_storage(&self, origin: &str) -> Option<&StorageArea> {
+        #[cfg(feature = "js")]
+        {
+            self.web_storage.session.get(&storage_origin_key(origin))
+        }
+        #[cfg(not(feature = "js"))]
+        {
+            let _ = origin;
+            None
+        }
     }
 
     /// Set the F3 third-party cookie policy (host-only; pages

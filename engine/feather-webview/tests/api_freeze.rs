@@ -139,6 +139,21 @@ fn freeze_method_signatures_and_stub_semantics() {
     webview.clear_focus();
     assert_eq!(webview.focused_node(), None);
     assert!(webview.move_focus(true).is_some());
+    // B7 freeze lock: storage views exist, start empty, and the
+    // host views read the same partition the page sees. (Detailed
+    // B7 coverage in web_storage.rs.)
+    assert!(webview.local_storage("about:blank").is_none());
+    webview
+        .eval("localStorage.setItem('freeze', '1')")
+        .expect("b7 eval");
+    assert_eq!(
+        webview
+            .local_storage("about:blank")
+            .and_then(|a| a.get("freeze"))
+            .map(String::as_str),
+        Some("1")
+    );
+    assert!(webview.session_storage("about:blank").is_none());
     webview.set_paused(true);
     assert!(webview.is_paused());
     webview.set_paused(false);

@@ -18,6 +18,19 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-B3 Events bubble; `preventDefault` stops navigation/default action.
 - FR-B4 Timers/promises run on event loop without blocking input >16 ms/frame budget.
 - FR-B5 JS disabled setting: scripts don't run; noscript content shown.
+- FR-B7 Web Storage (engine leg): `window.localStorage`/`window.sessionStorage`
+  are origin-partitioned WHATWG Storage views (`getItem`/`setItem`/
+  `removeItem`/`clear`/`key`/`length`, WebIDL DOMString coercion:
+  `undefined`→`"undefined"`, `null`→`"null"`, numbers/booleans via
+  `String()`). Local areas persist per origin under
+  `<data_dir>/storage/local.json` (`schema: 1`, atomic tmp+rename;
+  corrupt file → `.bak` + fresh start) when the host sets `data_dir`;
+  session areas stay in memory for the webview's life. Quota:
+  5M chars/area, 25M chars total local — overflow throws
+  `QuotaExceededError` and leaves the prior value intact. Host views:
+  `WebView::local_storage(origin)`/`session_storage(origin)`. The
+  `storage` event, quota eviction UX, and file-backed sessions
+  remain follow-ups — B7 stays IN_PROGRESS, no PASS claim.
 
 ## Networking (P2)
 - FR-C1 GET https URL with TLS verify; invalid cert → block page with override flow. (P2 leg on `feat/p2-net`: ureq+rustls verify-always in `feather-net`, cert failures block as `Error::Cert` → `CertError` event + interstitial in `feather-webview`; host override UX remains shell policy.)
