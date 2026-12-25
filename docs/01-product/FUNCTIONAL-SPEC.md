@@ -18,6 +18,19 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-B3 Events bubble; `preventDefault` stops navigation/default action.
 - FR-B4 Timers/promises run on event loop without blocking input >16 ms/frame budget.
 - FR-B5 JS disabled setting: scripts don't run; noscript content shown.
+- FR-B7 Web Storage (engine leg): `window.localStorage`/`window.sessionStorage`
+  are origin-partitioned WHATWG Storage views (`getItem`/`setItem`/
+  `removeItem`/`clear`/`key`/`length`, WebIDL DOMString coercion:
+  `undefined`→`"undefined"`, `null`→`"null"`, numbers/booleans via
+  `String()`). Local areas persist per origin under
+  `<data_dir>/storage/local.json` (`schema: 1`, atomic tmp+rename;
+  corrupt file → `.bak` + fresh start) when the host sets `data_dir`;
+  session areas stay in memory for the webview's life. Quota:
+  5M chars/area, 25M chars total local — overflow throws
+  `QuotaExceededError` and leaves the prior value intact. Host views:
+  `WebView::local_storage(origin)`/`session_storage(origin)`. The
+  `storage` event, quota eviction UX, and file-backed sessions
+  remain follow-ups — B7 stays IN_PROGRESS, no PASS claim.
 
 ## Networking (P2)
 - FR-C1 GET https URL with TLS verify; invalid cert → block page with override flow. (P2 leg on `feat/p2-net`: ureq+rustls verify-always in `feather-net`, cert failures block as `Error::Cert` → `CertError` event + interstitial in `feather-webview`; host override UX remains shell policy.)
@@ -50,6 +63,15 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-D3 Find-in-page: highlight all, count, next/prev, case-insensitive.
 - FR-D4 Downloads: progress, pause/cancel, open-when-done, save-dialog.
 - FR-D5 Zoom 25–500%, per-origin memory optional.
+- FR-G3 Text scaling (G3 leg): host `text_scale` (builder +
+  `set_text_scale`, clamped 100–200% per ACCESSIBILITY §2) scales
+  every computed `font-size` on load and at runtime (recompute from
+  retained CSS, no refetch; `em`/line-height follow), with a
+  `min_font_size` floor (default 12px, 0 = off). Independent of
+  page zoom (FR-D5): text scale never moves the CSS viewport width
+  or the paint-list scale. Shell `--text-scale=`/`--min-font-size=`.
+  High-contrast theme leg, shell E2E and manual QA remain
+  follow-ups — G3 stays IN_PROGRESS, no PASS claim.
 - FR-A13 Dark mode (`prefers-color-scheme`): host scheme (light default,
   builder `color_scheme` / `set_color_scheme`) drives `@media
   (prefers-color-scheme: light|dark)` matching on every load; runtime

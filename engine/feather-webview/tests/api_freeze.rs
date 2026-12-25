@@ -17,18 +17,20 @@ use feather_webview::{
 
 #[test]
 fn freeze_builder_full_construction_and_fields() {
-    // Frozen: all nineteen fields settable directly (clippy
+    // Frozen: all twenty-one fields settable directly (clippy
     // needless_update forbids a `..new()` spread when every field is
     // named), and `new()` defaults (size 1280x800,
     // javascript_enabled true) below.
     // P4 fields (reduced_motion/devtools_enabled/sandbox_policy/locale),
     // the F3 field (third_party_cookies), the F4 field (https_only),
     // the F5 field (permission_policy), the A13 field
-    // (color_scheme), the C6 field (proxy), and the C3 cache caps
-    // (cache_max_entries/cache_max_bytes) pinned here so adding a
-    // field breaks this freeze lock first. G1 adds no builder field
+    // (color_scheme), the C6 field (proxy), the C3 cache caps
+    // (cache_max_entries/cache_max_bytes), and G3 text_scale +
+    // min_font_size (ACCESSIBILITY §2) pinned here so adding a field
+    // breaks this freeze lock first. G1 adds no builder field
     // (focus order is derived from the document, cursor starts
-    // unfocused).
+    // unfocused). B7 adds no builder field (host storage views).
+
     let mut webview = WebViewBuilder {
         window: Some(Window(7)),
         size: (320, 200),
@@ -49,6 +51,8 @@ fn freeze_builder_full_construction_and_fields() {
         https_only: true,
         cache_max_entries: Some(0),
         cache_max_bytes: Some(0),
+        text_scale: 1.5,
+        min_font_size: 14.0,
         proxy: Some(ProxyConfig::new("http://user:secret@127.0.0.1:8080").expect("valid proxy")),
     }
     .build()
@@ -68,6 +72,12 @@ fn freeze_builder_full_construction_and_fields() {
     assert_eq!(webview.color_scheme(), ColorScheme::Dark);
     assert!(webview.https_only(), "F4 builder flag round-trips");
     assert_eq!(webview.cache_max_entries(), 0, "C3 builder cap round-trips");
+    assert_eq!(webview.text_scale(), 1.5, "G3 builder scale round-trips");
+    assert_eq!(
+        webview.min_font_size(),
+        14.0,
+        "G3 builder floor round-trips"
+    );
     // C6 freeze lock: builder proxy round-trips; redacted form drops creds.
     assert_eq!(
         webview.proxy().map(|p| p.redacted()).as_deref(),
@@ -90,6 +100,11 @@ fn freeze_builder_full_construction_and_fields() {
     // A13 freeze lock: light default; setter flips the scheme.
     assert_eq!(defaults.color_scheme(), ColorScheme::Light);
     assert!(!defaults.https_only(), "F4 HTTPS-only defaults off");
+    // G3 freeze lock: 100% text scale + 12px min-font floor default
+    // (ACCESSIBILITY §2); page zoom stays at its own 100% default.
+    assert_eq!(defaults.text_scale(), 1.0);
+    assert_eq!(defaults.min_font_size(), 12.0);
+    assert_eq!(defaults.zoom(), 1.0);
     assert_eq!(defaults.proxy(), None, "C6 proxy defaults to direct");
     // C6 validation: non-http/invalid URIs refused, never echoed.
     assert!(ProxyConfig::new("socks5://127.0.0.1:1080").is_err());
@@ -120,6 +135,13 @@ fn freeze_method_signatures_and_stub_semantics() {
     assert!(!webview.can_go_back());
     assert!(!webview.can_go_forward());
     webview.set_zoom(1.5);
+    // G3 freeze lock: text scale/floor setters are real (not stubs):
+    // round-trip + clamp, independent of page zoom.
+    webview.set_text_scale(1.5);
+    assert_eq!(webview.text_scale(), 1.5);
+    assert_eq!(webview.zoom(), 1.5, "page zoom untouched by text scale");
+    webview.set_min_font_size(16.0);
+    assert_eq!(webview.min_font_size(), 16.0);
     webview.set_color_scheme(ColorScheme::Dark);
     assert_eq!(webview.color_scheme(), ColorScheme::Dark);
     webview.set_color_scheme(ColorScheme::Light);
@@ -164,6 +186,21 @@ fn freeze_method_signatures_and_stub_semantics() {
     webview.clear_focus();
     assert_eq!(webview.focused_node(), None);
     assert!(webview.move_focus(true).is_some());
+    // B7 freeze lock: storage views exist, start empty, and the
+    // host views read the same partition the page sees. (Detailed
+    // B7 coverage in web_storage.rs.)
+    assert!(webview.local_storage("about:blank").is_none());
+    webview
+        .eval("localStorage.setItem('freeze', '1')")
+        .expect("b7 eval");
+    assert_eq!(
+        webview
+            .local_storage("about:blank")
+            .and_then(|a| a.get("freeze"))
+            .map(String::as_str),
+        Some("1")
+    );
+    assert!(webview.session_storage("about:blank").is_none());
     webview.set_paused(true);
     assert!(webview.is_paused());
     webview.set_paused(false);

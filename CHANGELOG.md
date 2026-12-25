@@ -6,7 +6,7 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
-- **C3 in-memory HTTP cache engine + shell leg (feat/p3-nextleg10-c3-cache, IN_PROGRESS — pending CI):**
+- **C3 in-memory HTTP cache engine + shell leg (feat/p3-nextleg10-c3-cache, IN_PROGRESS — pending CI, E-028 renumbered after E-026 G3 + E-027 B7 on origin/main d57ad88):**
   bounded RFC 9111-subset `HttpCache` in `feather-net` — only final GET
   responses with explicit freshness (`max-age`/`s-maxage`, future
   `Expires`, heuristic `Last-Modified`) and a storable status
@@ -18,8 +18,34 @@ RELEASE.md.
   hits mark `Response::from_cache`. `WebViewBuilder::cache_max_entries`/
   `cache_max_bytes` + `cache_max_entries()`/`set_cache_max_entries()`/
   `clear_cache()` (host-only); shell `--no-cache` clears before load.
-  C3 → IN_PROGRESS only (E-026) — no PASS claimed; HTTP/2, disk cache,
+  C3 → IN_PROGRESS only (E-028) — no PASS claimed; HTTP/2, disk cache,
   revalidation, and bench numbers remain follow-ups.
+- **G3 text-scaling engine + shell leg (feat/p3-nextleg11-g3-textscale):**
+  host `text_scale` (100–200%, clamped 1.0–2.0, ACCESSIBILITY §2) +
+  `min_font_size` floor (default 12px, 0 = off) scale/floor every
+  computed `font-size` on load and at runtime (recompute from the
+  retained stylesheet snapshot, no refetch; `em`/line-height follow
+  via layout). Independent of page zoom (FR-D5 25–500%): neither
+  moves the other's state or the CSS viewport width. A13 scheme
+  switches preserve the scale. Shell `--text-scale=` /
+  `--min-font-size=`. G3 → IN_PROGRESS (E-026) — no PASS claimed;
+  high-contrast leg, shell E2E and manual QA remain follow-ups.
+- **B7 Web Storage engine + shell leg (feat/p3-nextleg9-b7-webapis):**
+  `window.localStorage`/`window.sessionStorage` WHATWG Storage views
+  over origin-partitioned areas in `feather-js` (`DomBridge`):
+  `getItem`/`setItem`/`removeItem`/`clear`/`key`/`length` with WebIDL
+  DOMString coercion; quotas 5M chars/area + 25M total local throw
+  `QuotaExceededError` (RangeError kind, spec message) leaving prior
+  values intact. `feather-webview` seeds the bridge per load under
+  the page origin and persists local areas to
+  `<data_dir>/storage/local.json` (`schema: 1`, atomic tmp+rename;
+  corrupt → `.bak` + fresh) on load/eval/close; session areas stay
+  in-memory. Host views `WebView::local_storage(origin)`/
+  `session_storage(origin)`. Shell `--profile=DIR` now wires the
+  engine `data_dir` (was parse-only). B7 stays IN_PROGRESS in
+  records (E-027) — no PASS claimed; `storage` events, eviction UX,
+  and file-backed sessions remain follow-ups. CI-only verification
+  (no local builds per AGENTS.md §2.2; `cargo fmt` only).
 - **F5 Permissions engine + shell leg (feat/p3-nextleg4-f5-permissions):**
   `PermissionPolicy`/`PermissionDecision` (Prompt/Granted/Denied,
   deny-by-default with prompt, SECURITY §6) keyed by
