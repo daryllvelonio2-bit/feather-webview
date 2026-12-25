@@ -48,8 +48,8 @@ Last updated: 2026-12-25 (rebase of docs/evidence-tick 358991e onto origin/main 
 
 | Status | Count |
 |---|---|
-| NOT_STARTED | 29 |
-| IN_PROGRESS | 17 |
+| NOT_STARTED | 28 |
+| IN_PROGRESS | 18 |
 | FAIL | 0 |
 | BLOCKED | 0 |
 | PASS | 19 |
@@ -143,7 +143,7 @@ on shell E2E/manual QA — never by reaching into engine internals.
 |---|---|---|---|---|---|---|---|
 | F1 | Origin model, same-origin policy, CSP | M/P1/P2 | FR-F1, FR-F2 | security unit/integration (incl. clickjacking framing fixtures: X-Frame-Options/CSP frame-ancestors) | NOT_STARTED | — | origins partition DOM/storage/cookies/cache (SECURITY §4) |
 | F2 | Process/site isolation or capability sandbox | S/P4 | FR-F2 (ADR-009 gate) | security review + tests | IN_PROGRESS | E-015 | P4 gate DONE (ADR-009: stay single-process, Z6 deferred); deny-default `SandboxPolicy` + `invoke_from_page` gate + tests shipped; row stays IN_PROGRESS until CI green + pack close (review ≠ PASS) |
-| F3 | Cookie controls, third-party cookie blocking | S/P3 | FR-C3 | integration + manual | NOT_STARTED | — | default blocked (SECURITY §6) |
+| F3 | Cookie controls, third-party cookie blocking | S/P3 | FR-C3 | integration + manual | IN_PROGRESS | E-018 | P3 engine leg: default-blocked third-party cookies (storage + sending denied cross-site, SECURITY §6) via `feather_net::ThirdPartyCookies` + `Loader::get_for_top_site`/jar top-site APIs, host policy on `WebView` (`ThirdPartyCookiePolicy`, builder + setter); per-site cookie UI, prompts, private-window session jar, disk persistence, and manual QA remain follow-ups; CI pending — row stays IN_PROGRESS, no PASS claimed |
 | F4 | HTTPS-only mode, mixed-content blocking | S/P2/P3 | FR-C1 (TLS leg), FR-F4 (host-FS denial leg) | integration (mixed-content + file-access fixtures) | NOT_STARTED | — | mixed content blocked always; HTTPS-only toggle P3; pages cannot read host FS except via explicit embed APIs/host grants (FR-F4) |
 | F5 | Permissions API (camera/mic/geo — deny by default) | S/P3 | TBD — write before PASS | integration (deny default) + manual prompt | NOT_STARTED | — | `PermissionRequested` hook (API-SPEC §2) |
 | F6 | No telemetry (P0 promise); OS-permissions-protected local storage — encryption at rest is a P4 sub-item, not a P0 crypto claim | M/P0 | audit before PASS (no-telemetry scan + file-permission check) | audit (dep/code scan) + unit | PASS | E-009 | P0 audit leg PASS: CI `audit` job (cargo audit + cargo deny) green; engine source scan shows no telemetry/analytics/network-when-idle paths (network crate is a stub; only explicit load_url/load_html I/O); data-dir unset = in-memory |
@@ -346,6 +346,14 @@ INT-RECORDS C1/C2 flipped IN_PROGRESS→PASS (count NOT_STARTED 44→42, PASS 17
 - PR #21 `feat(p5): release prep — WAIVE proposals A10/A11/M3, API freeze notes, 1.0 checklist (PROPOSED)` merged aae3eb3 — Runner: CI run 51699784200 https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51699784200 (success); merged-main push CI run 51701467840 (success) supplied the E-016 APK.
 - Result: both PRs are on main with green CI at their head SHAs. E-015 is superseded only as to its "CI pending / NOT verified" line for the #21 branch now merged and green.
 - NOT verified / no flip: A10/A11/M3 stay `IN_PROGRESS` (ADR-010/011/012 remain `PROPOSED` on aae3eb3 — WAIVED requires ADR acceptance/merge); M1 stays `IN_PROGRESS` (PR #12 emulator install + launch smoke still `OPEN`, no mergedAt — CI emulator proof leg not on main, and FR-M1 density/IME/touch/lifecycle criteria are not fully met by E-016); X3 stays `IN_PROGRESS` (no new idle-RSS/cold-start/heavy-page numbers recorded; E-010/E-011 read stands). No dashboard count changes from this entry.
+
+### E-018 — 2026-12-25 — F3 — IN_PROGRESS (P3 third-party cookie blocking leg; CI pending)
+
+- Branch: `feat/p3-f3-cookies` off `origin/main` c5ce43a · Runner: CI run PENDING at commit time (watcher started at PR open; run URL recorded in PR body on completion) — **NOT verified, no success claimed**
+- Command: GitHub Actions CI (fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android); local `cargo fmt --all` only (AGENTS.md §2.2 — no local builds/tests/clippy).
+- Result (code landed, unverified until CI): `feather_net::{ThirdPartyCookies (default Block), same_site, registrable_domain}`, `ClientOptions.third_party_cookies`, `Loader::get_for_top_site` + jar `*_for_top_site` gating (blocked cross-site hops send nothing and store/delete nothing), `Loader::options_mut`; `feather_webview::ThirdPartyCookiePolicy` (builder `third_party_cookies` + `third_party_cookies()`/`set_third_party_cookies()`, default Block). Bare `Loader::get`/`WebView::load_url` stay first-party (P2 behavior preserved). New tests: feather-net unit `f3_third_party_blocked_by_default_allow_opt_in`, `http_server.rs` (blocked/allowed/same-site wire tests), `net_http.rs` `f3_default_blocks_third_party_subresource_cookies_via_webview`. F3 flipped `NOT_STARTED → IN_PROGRESS` only (dashboard NOT_STARTED 29→28, IN_PROGRESS 17→18, total 74) — **no PASS flipped**.
+- NOT verified (honest): CI run for this branch, clippy/docs/standalone/boundary jobs, all new tests' execution, per-site cookie UI/prompts (shell follow-up), private-window session-only jar, cookie disk persistence, public-suffix-aware registrable domains (`co.uk` approximation documented in code), and manual QA. No device/emulator verification attempted (code-only leg).
+- Follow-up: on green CI, record the run URL in this entry; then shell per-site cookie settings UI + private-window jar leg before any PASS consideration.
 
 §F rows mirror the WORKFLOW-TODO phase-gate packs (W-1749/W-1756/W-1763/
 W-1770/W-1777/W-1784) and the ROADMAP exit criteria; where a pack lists a
