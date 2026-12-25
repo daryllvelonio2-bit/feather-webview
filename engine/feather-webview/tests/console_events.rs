@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex};
 
 use feather_webview::{LogLevel, WebViewBuilder, WebViewEvent};
 
-fn recorder() -> (
-    Arc<Mutex<Vec<WebViewEvent>>>,
-    Box<dyn Fn(WebViewEvent) + Send>,
-) {
+type EventLog = Arc<Mutex<Vec<WebViewEvent>>>;
+type EventSink = Box<dyn Fn(WebViewEvent) + Send>;
+
+fn recorder() -> (EventLog, EventSink) {
     let events: Arc<Mutex<Vec<WebViewEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
     (
