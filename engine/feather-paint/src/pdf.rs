@@ -9,7 +9,7 @@
 //! numbering and no timestamps/IDs, so identical input paints produce
 //! byte-identical files. Errors are returned, never panicked.
 
-use crate::{Error, PaintOp, PaintList};
+use crate::{Error, PaintList, PaintOp};
 use feather_css::{Affine2, Color};
 use feather_layout::Rect;
 
@@ -75,9 +75,19 @@ fn emit_op(op: &PaintOp, page_h: f32, out: &mut String) {
             }
             let (x, y, w, h) = rect_to_pdf(*rect, page_h);
             color_ops(*color, out);
-            out.push_str(&format!("{} {} {} {} re f\n", num(x), num(y), num(w), num(h)));
+            out.push_str(&format!(
+                "{} {} {} {} re f\n",
+                num(x),
+                num(y),
+                num(w),
+                num(h)
+            ));
         }
-        PaintOp::Border { rect, widths, colors } => {
+        PaintOp::Border {
+            rect,
+            widths,
+            colors,
+        } => {
             let (x, y, w, h) = rect_to_pdf(*rect, page_h);
             let sides = [
                 (*widths, *colors, x, y + h, w, 0.0), // top
@@ -137,7 +147,13 @@ fn emit_op(op: &PaintOp, page_h: f32, out: &mut String) {
             };
             let (x, y, w, h) = rect_to_pdf(shadow_rect, page_h);
             color_ops(*color, out);
-            out.push_str(&format!("{} {} {} {} re f\n", num(x), num(y), num(w), num(h)));
+            out.push_str(&format!(
+                "{} {} {} {} re f\n",
+                num(x),
+                num(y),
+                num(w),
+                num(h)
+            ));
         }
         PaintOp::Image { rect, src, opacity } => {
             if rect.width <= 0.0 || rect.height <= 0.0 || src.width == 0 || src.height == 0 {
@@ -220,7 +236,13 @@ fn transform_op(m: &Affine2, op: &PaintOp, page_h: f32, out: &mut String) {
             let (w, h) = ((x1 - x0).abs(), (y1 - y0).abs());
             if color.a > 0 && w > 0.0 && h > 0.0 {
                 color_ops(*color, out);
-                out.push_str(&format!("{} {} {} {} re f\n", num(x), num(y), num(w), num(h)));
+                out.push_str(&format!(
+                    "{} {} {} {} re f\n",
+                    num(x),
+                    num(y),
+                    num(w),
+                    num(h)
+                ));
             }
         }
         PaintOp::TextRun {
@@ -270,7 +292,11 @@ fn transform_op(m: &Affine2, op: &PaintOp, page_h: f32, out: &mut String) {
                 ));
             }
         }
-        PaintOp::Border { rect, widths, colors } => {
+        PaintOp::Border {
+            rect,
+            widths,
+            colors,
+        } => {
             let inner = PaintOp::Border {
                 rect: *rect,
                 widths: *widths,
@@ -304,7 +330,13 @@ fn transform_op(m: &Affine2, op: &PaintOp, page_h: f32, out: &mut String) {
             let (w, h) = ((x1 - x0).abs(), (y1 - y0).abs());
             if color.a > 0 && w > 0.0 && h > 0.0 {
                 color_ops(*color, out);
-                out.push_str(&format!("{} {} {} {} re f\n", num(x), num(y), num(w), num(h)));
+                out.push_str(&format!(
+                    "{} {} {} {} re f\n",
+                    num(x),
+                    num(y),
+                    num(w),
+                    num(h)
+                ));
             }
         }
         PaintOp::Transformed { affine, op: inner } => {
@@ -376,11 +408,7 @@ pub fn render_paint_list_pdf(
     // 7 ExtGState GS1, 8 ExtGState GS2, 9 Info, 10 Image (optional)
     let has_image = image.is_some();
     let mut objects: Vec<Vec<u8>> = Vec::new();
-    let media_box = format!(
-        "[0 0 {} {}]",
-        num(page_w),
-        num(page_h)
-    );
+    let media_box = format!("[0 0 {} {}]", num(page_w), num(page_h));
     let resources = if has_image {
         "<< /Font << /F1 5 0 R /F2 6 0 R >> /ExtGState << /GS1 7 0 R /GS2 8 0 R >> /XObject << /Im0 10 0 R >> >>"
     } else {
@@ -396,13 +424,14 @@ pub fn render_paint_list_pdf(
         content.len(),
         content
     );
-    let f1 = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string();
-    let f2 = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".to_string();
+    let f1 = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+        .to_string();
+    let f2 =
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+            .to_string();
     let gs1 = "<< /Type /ExtGState /ca 0.25 /CA 0.25 >>".to_string();
     let gs2 = "<< /Type /ExtGState /ca 0.75 /CA 0.75 >>".to_string();
-    let info = format!(
-        "<< /Title ({title_esc}) /Creator (Feather) /Producer (Feather) >>"
-    );
+    let info = format!("<< /Title ({title_esc}) /Creator (Feather) /Producer (Feather) >>");
     objects.push(catalog.into_bytes());
     objects.push(pages.into_bytes());
     objects.push(page.into_bytes());
@@ -493,7 +522,12 @@ mod tests {
         PaintList {
             ops: vec![
                 PaintOp::FillRect {
-                    rect: Rect { x: 10.0, y: 10.0, width: 50.0, height: 20.0 },
+                    rect: Rect {
+                        x: 10.0,
+                        y: 10.0,
+                        width: 50.0,
+                        height: 20.0,
+                    },
                     color: Color::rgb(255, 0, 0),
                 },
                 PaintOp::TextRun {
@@ -505,7 +539,12 @@ mod tests {
                     bold: false,
                 },
             ],
-            damage: Rect { x: 0.0, y: 0.0, width: 200.0, height: 100.0 },
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 100.0,
+            },
         }
     }
 
@@ -541,11 +580,21 @@ mod tests {
         });
         let list = PaintList {
             ops: vec![PaintOp::Image {
-                rect: Rect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 },
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
                 src: img,
                 opacity: 1.0,
             }],
-            damage: Rect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 },
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
         };
         let pdf = render_paint_list_pdf(&list, 100, 100, None).expect("pdf image");
         let text = String::from_utf8_lossy(&pdf);

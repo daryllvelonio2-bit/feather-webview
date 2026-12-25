@@ -405,11 +405,8 @@ mod tests {
 
     #[test]
     fn parses_a12_print_pdf_flag() {
-        let opts = parse_args(&[
-            "--print-pdf=out.pdf".into(),
-            "https://example.org".into(),
-        ])
-        .expect("parse");
+        let opts = parse_args(&["--print-pdf=out.pdf".into(), "https://example.org".into()])
+            .expect("parse");
         assert_eq!(opts.print_pdf.as_deref(), Some("out.pdf"));
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(plain.print_pdf.is_none());
