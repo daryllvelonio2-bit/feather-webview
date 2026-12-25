@@ -138,6 +138,19 @@ fn freeze_builder_full_construction_and_fields() {
     assert_eq!(defaults.cache_max_entries(), 0);
     defaults.set_cache_max_entries(256);
     defaults.clear_cache();
+    // E2 freeze lock: IPC handler registry defaults empty (page
+    // invokes reject -32601 until `register_ipc_handler`); a fresh
+    // webview has nothing pending and oversize direct invokes are
+    // refused by the 16 MB cap (exercised in tests/ipc_events.rs).
+    assert_eq!(defaults.ipc_handler_count(), 0);
+    defaults.register_ipc_handler("host.ping");
+    assert_eq!(defaults.ipc_handler_count(), 1);
+    defaults.register_ipc_handler("host.ping");
+    assert_eq!(
+        defaults.ipc_handler_count(),
+        1,
+        "registration is idempotent"
+    );
 }
 
 #[test]
@@ -232,6 +245,16 @@ fn freeze_method_signatures_and_stub_semantics() {
         Some("1")
     );
     assert!(webview.session_storage("about:blank").is_none());
+    // E5 freeze lock: no handlers by default; register/unregister
+    // round-trips; built-ins can never be shadowed. (Detailed
+    // coverage in protocol_handlers.rs.)
+    assert!(webview.protocol_schemes().is_empty());
+    webview
+        .register_protocol_handler("app", |_| Some(b"<p>app</p>".to_vec()))
+        .expect("e5 register");
+    assert_eq!(webview.protocol_schemes(), vec!["app".to_string()]);
+    assert!(webview.unregister_protocol_handler("app"));
+    assert!(webview.protocol_schemes().is_empty());
     webview.set_paused(true);
     assert!(webview.is_paused());
     webview.set_paused(false);

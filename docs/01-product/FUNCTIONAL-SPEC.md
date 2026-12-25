@@ -187,6 +187,16 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-E0 Engine independence: engine builds/tests/publishes with `browser/`
   removed; no engine source references shell types (CI boundary check, ADR-005).
 - FR-E1 `load_html`/`load_url`/`eval` return Results; panics across FFI boundary forbidden.
+- FR-E1 (IPC leg, E2): `window.feather.invoke(method, args)` queues one
+  page→host invoke (JSON args, 16 MB cap) drained after load/eval/turn;
+  forwarded as `WebViewEvent::Ipc` only when the method is both
+  registered by the host (`register_ipc_handler`) and granted by the F2
+  `SandboxPolicy`, else the page Promise rejects -32601 without
+  forwarding. Host answers via `respond_ipc(id, Ok/Err)` resolve/reject
+  (next turn; oversize results reject -32600). Host→JS
+  `invoke_handler` pushes reach a page `window.feather.onInvoke`
+  handler (queued until registered). F2 deny-by-default and the
+  prior stub (emit + `Null` return) are preserved where specified.
 - FR-E2 Navigation/title/console events delivered to host callbacks.
   **E3/H3 console leg (P1, `feat/p3-nextleg12-e3-console`):** page
   `console.log/info/warn/error/debug` (args space-joined, `debug`
@@ -200,6 +210,25 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   nothing (FR-B5). Shell `--console` prints `level: text` lines.
   Console pane/dev-overlay UI remains a shell follow-up.
 - FR-E3 Headless render returns RGBA buffer of viewport.
+- FR-E5 Custom protocol handlers + resource interception (E5 leg):
+  host registers one handler per scheme via
+  `register_protocol_handler(scheme, handler)` (`Box`/`Arc<dyn Fn(&str)
+  -> Option<Vec<u8>>>`, host-only — pages can never register).
+  Scheme matching is ASCII case-insensitive with an optional
+  trailing `:`; re-registration replaces; `unregister_protocol_handler`
+  removes; `protocol_schemes()` lists registered schemes sorted.
+  Built-in schemes (`http`/`https`/`file`/`data`/`about`) and
+  malformed schemes are refused (`Error::InvalidUrl`) and can never
+  be shadowed. Dispatch happens before built-in handling for
+  top-level `load_url` navigations (bytes decoded as HTML, base =
+  request URL) and for stylesheet/image subresource fetches
+  (resolved absolute URL). A handler returning `None` (or bytes over
+  `MAX_PROTOCOL_RESPONSE_BYTES` = 16 MiB) declines: top-level loads
+  fall through to built-in handling (`InvalidUrl` for unknown
+  schemes), subresource fetches degrade to "not loaded" — never a
+  hard error. No async/network/CORS interception surface in this
+  leg; E5 stays IN_PROGRESS — no PASS claim (integration tests in
+  `protocol_handlers.rs`; CI proves execution).
 
 ## Security (cross-cutting)
 - FR-F1 Cross-origin access blocked (DOM/storage/network per SOP).
