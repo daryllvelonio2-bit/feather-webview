@@ -431,12 +431,17 @@ fn strip_fragment(url: &Url) -> String {
     owned.to_string()
 }
 
-fn header_values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+// Speedup (lane 23): allocation-free header lookups replacing the
+// former `header_values(..) -> Vec` collection on every first-value
+// read (redirect Location, Content-Type, Vary secondary capture,
+// cache directive scans, Set-Cookie ingress). Returns exactly the
+// former `header_values(..).first()`: first ASCII-case-insensitive
+// name match, borrowed value, document order. Byte-identical.
+fn header_value_first<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
-        .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
         .map(|(_, v)| v.as_str())
-        .collect()
 }
 
 /// Synchronous, cookie-aware HTTP/HTTPS GET loader (ADR-008).
@@ -676,7 +681,7 @@ impl Loader {
 
             let is_redirect = matches!(status, 301 | 302 | 303 | 307 | 308);
             if is_redirect {
-                if let Some(location) = header_values(&headers, "location").first() {
+                if let Some(location) = header_value_first(&headers, "location") {
                     redirects += 1;
                     if redirects > self.options.max_redirects {
                         return Err(Error::TooManyRedirects);
@@ -705,9 +710,7 @@ impl Loader {
                 }
             }
 
-            let content_type = header_values(&headers, "content-type")
-                .first()
-                .map(|v| (*v).to_owned());
+            let content_type = header_value_first(&headers, "content-type").map(str::to_owned);
             // C3 revalidation: `304` on the first, non-redirected hop
             // serves the stored body with merged headers, refreshing
             // freshness in place (stale entry replaced by re-store;
@@ -1089,9 +1092,13 @@ fn cache_request_no_store(headers: &[(String, String)]) -> bool {
     }
     // Speedup (lane 10, C3): in-place token scan instead of allocating
     // one `String` per directive on every cache lookup/store check.
-    header_values(headers, "cache-control").iter().any(|value| {
-        cache_control_has_token(value, "no-cache") || cache_control_has_token(value, "no-store")
-    })
+    // Lane 23: iterate matching values without collecting into a Vec.
+    headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case("cache-control"))
+        .any(|(_, value)| {
+            cache_control_has_token(value, "no-cache") || cache_control_has_token(value, "no-store")
+        })
 }
 
 /// One `Cache-Control` comma token (already trimmed, non-empty):
@@ -1133,6 +1140,36 @@ fn cc_has(directives: &[&str], name: &str) -> bool {
     directives.iter().any(|d| cc_token_is(d, name))
 }
 
+// Speedup (lane 23): header-name lookup over a header list without
+// collecting matching values into a Vec. Iterates Cache-Control
+// values in document order and their directives in token order —
+// exactly the flat `header_values(..).flat_map(directives)` sequence
+// the lane-10 code collected. Byte-identical results.
+fn cc_directive_from_headers<'a>(
+    headers: &'a [(String, String)],
+    header_name: &str,
+    directive: &str,
+) -> Option<&'a str> {
+    headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case(header_name))
+        .flat_map(|(_, v)| cache_control_directives(v))
+        .find_map(|d| {
+            let (n, v) = d.split_once('=')?;
+            n.trim()
+                .eq_ignore_ascii_case(directive)
+                .then_some(v.trim().trim_matches('"'))
+        })
+}
+
+fn cc_has_in_headers(headers: &[(String, String)], header_name: &str, directive: &str) -> bool {
+    headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case(header_name))
+        .flat_map(|(_, v)| cache_control_directives(v))
+        .any(|d| cc_token_is(d, directive))
+}
+
 /// Freshness lifetime (RFC 9111 §5.2/§5.5): `s-maxage` wins for this
 /// shared-style cache leg over `max-age`, then `Expires`, then the
 /// heuristic `10%` of (`Date` − `Last-Modified`) when both parse.
@@ -1146,13 +1183,13 @@ fn fresh_until_for(response: &Response, now: SystemTime) -> SystemTime {
     let age_secs = now.duration_since(date).map(|d| d.as_secs()).unwrap_or(0);
     // Speedup (lane 10, C3): collect borrowed `&str` tokens (one small
     // Vec, no per-directive `String` allocation); parsed in place.
-    let cc: Vec<&str> = header_values(&response.headers, "cache-control")
-        .iter()
-        .flat_map(|v| cache_control_directives(v))
-        .collect();
-    let lifetime = cc_directive_value(&cc, "s-maxage")
+    // Lane 23: stream directives from headers without collecting.
+    let lifetime = cc_directive_from_headers(&response.headers, "cache-control", "s-maxage")
         .and_then(|v| v.parse::<u64>().ok())
-        .or_else(|| cc_directive_value(&cc, "max-age").and_then(|v| v.parse::<u64>().ok()));
+        .or_else(|| {
+            cc_directive_from_headers(&response.headers, "cache-control", "max-age")
+                .and_then(|v| v.parse::<u64>().ok())
+        });
     if let Some(max_age) = lifetime {
         let fresh_for = Duration::from_secs(max_age.saturating_sub(age_secs));
         return now.checked_add(fresh_for).unwrap_or(now);
@@ -1188,21 +1225,22 @@ fn cacheable_copy(response: &Response, request_headers: &[(String, String)]) -> 
     }
     // Speedup (lane 10, C3): borrowed `&str` tokens (see
     // `fresh_until_for`); no per-directive allocation on the store path.
-    let cc: Vec<&str> = header_values(&response.headers, "cache-control")
-        .iter()
-        .flat_map(|v| cache_control_directives(v))
-        .collect();
-    if cc_has(&cc, "no-store") || cc_has(&cc, "no-cache") || cc_has(&cc, "private") {
+    // Lane 23: stream from headers without collecting the token Vec.
+    if cc_has_in_headers(&response.headers, "cache-control", "no-store")
+        || cc_has_in_headers(&response.headers, "cache-control", "no-cache")
+        || cc_has_in_headers(&response.headers, "cache-control", "private")
+    {
         return None;
     }
     let vary = vary_header_names(&response.headers);
     if vary.iter().any(|n| n == "*") {
         return None;
     }
-    let has_freshness_signal = cc_directive_value(&cc, "s-maxage").is_some()
-        || cc_directive_value(&cc, "max-age").is_some()
-        || response.header("expires").is_some()
-        || response.header("last-modified").is_some();
+    let has_freshness_signal =
+        cc_directive_from_headers(&response.headers, "cache-control", "s-maxage").is_some()
+            || cc_directive_from_headers(&response.headers, "cache-control", "max-age").is_some()
+            || response.header("expires").is_some()
+            || response.header("last-modified").is_some();
     if !has_freshness_signal {
         return None;
     }
@@ -1213,9 +1251,10 @@ fn cacheable_copy(response: &Response, request_headers: &[(String, String)]) -> 
 }
 
 fn vary_header_names(headers: &[(String, String)]) -> Vec<String> {
-    header_values(headers, "vary")
+    headers
         .iter()
-        .flat_map(|v| v.split(','))
+        .filter(|(n, _)| n.eq_ignore_ascii_case("vary"))
+        .flat_map(|(_, v)| v.split(','))
         .map(|n| n.trim().to_ascii_lowercase())
         .filter(|n| !n.is_empty())
         .collect()
@@ -1228,8 +1267,7 @@ fn captured_secondary(
     vary_headers
         .iter()
         .map(|name| {
-            let value = header_values(request_headers, name)
-                .first()
+            let value = header_value_first(request_headers, name)
                 .map(|v| v.trim().to_owned())
                 .unwrap_or_default();
             (name.clone(), value)
@@ -1244,9 +1282,8 @@ fn vary_matches(entry: &CacheEntry, request_headers: &[(String, String)]) -> boo
     // first request header with each name wins, exactly as
     // `captured_secondary` did.
     entry.vary_values.iter().all(|(name, captured)| {
-        let live = header_values(request_headers, name)
-            .first()
-            .map(|v| v.trim())
+        let live = header_value_first(request_headers, name)
+            .map(str::trim)
             .unwrap_or("");
         captured == live
     })
@@ -1333,7 +1370,12 @@ impl CookieJar {
         if !allow_third_party && !same_site(request_url.host_str().unwrap_or(""), top_host) {
             return;
         }
-        for value in header_values(headers, "set-cookie") {
+        // Lane 23: stream Set-Cookie values in document order
+        // without collecting into a Vec first (store order unchanged).
+        for (_, value) in headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("set-cookie"))
+        {
             if let Some(cookie) = parse_set_cookie(value, request_url) {
                 self.store(cookie);
             }
