@@ -17,8 +17,15 @@ harness = false
 name = "find_matches"
 harness = false
 
+[[bench]]
+name = "cache_hit"
+harness = false
+
 [dependencies]
 feather-webview = { path = "../engine/feather-webview", version = "0.1" }
+# Speedup lane 10 (C3): the cache-hit bench drives `feather_net`
+# directly (Loader + HttpCache) — the facade does not re-export it.
+feather-net = { path = "../engine/feather-net", version = "0.1" }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["html_reports"] }

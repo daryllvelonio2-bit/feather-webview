@@ -6,7 +6,7 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
-- **D5 find-in-page speedup leg (feat/lane12-speedup, IN_PROGRESS — pending CI, E-033):**
+- **D5 find-in-page speedup leg (feat/lane12-speedup, IN_PROGRESS — pending CI, E-034; rebased onto origin/main 2b292e0 — #58 C3-perf + #61 paint-perf kept):**
   `find_in_page` now compares candidate windows in place with ASCII
   case folding instead of allocating a lowercased copy of every
   visited text node (and tag) per query, and the find cursor no
@@ -17,6 +17,25 @@ RELEASE.md.
   pin tests (multibyte byte-exact offsets, mixed-case `<SCRIPT>`
   skip) + nightly Criterion bench `find_matches`. D5 stays
   IN_PROGRESS — no PASS claimed.
+- **C3 cache-hit speedup leg (feat/lane10-nextleg; C3 stays IN_PROGRESS — no PASS claimed):**
+  the RFC 9111 in-memory cache serving path in `feather-net` is now
+  allocation-free and single-pass, with byte-identical observable
+  behavior: `Response::header` compares names in place instead of
+  allocating a lowercased copy per call; `Cache-Control` parsing
+  borrows `&str` tokens (was one `String` allocation per directive on
+  every lookup/store check); `vary_matches` compares captured
+  secondary values in place instead of rebuilding the captured vector
+  per candidate entry; `HttpCache::get` finds the hit and the kept
+  stale-validator entry and compacts stale entries in one pass with
+  incremental byte accounting (was four scans plus a full byte
+  recount per lookup; `remove_url` likewise); `parse_http_date` month
+  matching and the asctime branch borrow instead of allocating. New
+  Criterion bench `benches/benches/cache_hit.rs` (nightly
+  `bench-smoke`, worst-case full 256-entry scan, cache-hit asserted so
+  a miss cannot masquerade as fast) and unit tests pinning the scanner
+  semantics. HTTP/2, disk cache and a quiet-machine bench remain open.
+  CI-only verification (no local builds per AGENTS.md §2.2; `cargo fmt`
+  only).
 - **G5 localized UI strings shell leg (feat/p3-nextleg23-g5-i18n):**
   `canonical_locale()` + `BUILTIN_LOCALES` normalize locale tags
   (`DE-AT`/`de_AT`/padded → bundled `de`, unknown/empty → `en`) so
