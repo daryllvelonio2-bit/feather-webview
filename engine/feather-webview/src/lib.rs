@@ -2207,24 +2207,26 @@ impl WebView {
     /// Returns [`Error::Closed`] when closed.
     pub fn invoke_handler(&mut self, name: &str, args: JsValue) -> Result<JsValue, Error> {
         self.ensure_open()?;
+        // Frozen stub contract (ADR-012): host→JS pushes always
+        // surface as `WebViewEvent::Ipc` (all builds, incl. no-JS).
+        self.emit(WebViewEvent::Ipc {
+            method: name.to_owned(),
+            args: args.clone(),
+        });
         #[cfg(feature = "js")]
-        {
-            if self.javascript_enabled {
-                let engine = self
-                    .js_engine
-                    .get_or_insert_with(feather_js::BoaEngine::new);
-                let args_json = args.to_string();
-                engine
-                    .bridge()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push_ipc_push(name, &args_json);
-                engine.deliver_pending_ipc();
-            }
-        }
-        #[cfg(not(feature = "js"))]
-        {
-            let _ = (name, args);
+        if self.javascript_enabled {
+            // E2 leg: also deliver to the page's `onInvoke` handler
+            // when JS is on (queued if none registered yet).
+            let engine = self
+                .js_engine
+                .get_or_insert_with(feather_js::BoaEngine::new);
+            let args_json = args.to_string();
+            engine
+                .bridge()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_ipc_push(name, &args_json);
+            engine.deliver_pending_ipc();
         }
         Ok(JsValue::Null)
     }
@@ -2326,6 +2328,34 @@ impl WebView {
             return;
         };
         self.respond_ipc(id, Err((code, message.to_owned())));
+    }
+
+    /// Resolve the oldest pending invoke for `method` (E2): sugar
+    /// over [`WebView::respond_ipc`] for hosts/tests that should not
+    /// hardcode bridge sequence ids (shared with timer ids).
+    pub fn respond_ipc_result(&mut self, method: &str, result: JsValue) {
+        let Some(id) = self
+            .pending_ipc
+            .iter()
+            .filter(|(_, m)| m.as_str() == method)
+            .map(|(id, _)| *id)
+            .min()
+        else {
+            return;
+        };
+        self.respond_ipc(id, Ok(result));
+    }
+
+    /// Invoke ids awaiting a host answer (E2), ascending.
+    pub fn pending_ipc_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.pending_ipc.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Method for a pending invoke id (E2), if still pending.
+    pub fn pending_ipc_method(&self, id: u64) -> Option<&str> {
+        self.pending_ipc.get(&id).map(String::as_str)
     }
 
     /// Drain queued page→host invokes (E2, API-SPEC §3/§4): each
@@ -2686,6 +2716,13 @@ impl WebView {
     /// Whether `prefers-reduced-motion` is honored for this webview.
     pub fn reduced_motion(&self) -> bool {
         self.reduced_motion
+    }
+
+    /// Replace the host event sink (E2 echo wiring; builder sets the
+    /// initial sink, this swaps it post-build for embedders that
+    /// learn the callback shape late).
+    pub fn set_on_event(&mut self, on_event: Option<Box<dyn Fn(WebViewEvent) + Send>>) {
+        self.on_event = on_event;
     }
 
     /// Set reduced-motion honoring.

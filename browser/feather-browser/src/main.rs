@@ -296,6 +296,25 @@ fn main() -> ExitCode {
         webview.register_ipc_handler("host.echo");
     }
 
+    // E2 shell echo wiring: record `host.echo` args from the event
+    // sink (public API only) so pending invokes can be settled after
+    // load. `WebViewEvent::Ipc` carries no invoke id by design
+    // (frozen API); settlement is by method via `respond_ipc_result`.
+    use std::sync::{Arc, Mutex};
+    let ipc_echo: Arc<Mutex<Option<feather_webview::JsValue>>> = Arc::new(Mutex::new(None));
+    if opts.ipc {
+        let sink = Arc::clone(&ipc_echo);
+        webview.set_on_event(Some(Box::new(move |event| {
+            if let feather_webview::WebViewEvent::Ipc { method, args } = event {
+                if method == "host.echo" {
+                    if let Ok(mut guard) = sink.lock() {
+                        *guard = Some(args);
+                    }
+                }
+            }
+        })));
+    }
+
     // D6 zoom leg (shell): CLI --zoom (or stored zoom) maps to the
     // engine zoom scale; the engine clamps to 25-500%.
     if let Some(scale) = eff_zoom {
@@ -366,6 +385,15 @@ fn main() -> ExitCode {
     if let Err(err) = load_result {
         eprintln!("feather-browser: load failed: {err}");
         return ExitCode::from(1);
+    }
+
+    // E2 echo settlement: resolve pending `host.echo` invokes with
+    // their recorded args, then run one turn so page promises land.
+    if opts.ipc {
+        if let Some(args) = ipc_echo.lock().ok().and_then(|g| g.clone()) {
+            webview.respond_ipc_result("host.echo", args);
+        }
+        webview.run_event_loop_turn();
     }
 
     // D4 leg (shell, FR-D2): history/bookmarks are shell-owned

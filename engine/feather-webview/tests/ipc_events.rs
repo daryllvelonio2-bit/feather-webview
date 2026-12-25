@@ -13,6 +13,12 @@
 //! reach a registered `onInvoke` handler. Unknown/denied methods
 //! reject -32601/-32603 (never forwarded); >16 MB args reject
 //! -32600. Engine-only seam; no shell coupling.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::type_complexity
+)]
 
 use std::sync::{Arc, Mutex};
 
@@ -123,7 +129,7 @@ fn e2_respond_ipc_resolves_page_promise() {
             Some("https://example.org/e2"),
         )
         .expect("load");
-    webview.respond_ipc(1, Ok(serde_json::json!({"ok": true})));
+    webview.respond_ipc_result("host.echo", serde_json::json!({"ok": true}));
     webview.run_event_loop_turn();
     assert_eq!(
         webview.eval("globalThis.__v").expect("read"),
@@ -141,8 +147,7 @@ fn e2_respond_ipc_error_rejects_with_code() {
     webview
         .eval("window.feather.invoke('host.echo', []).catch(e => { globalThis.__err = e.code + ':' + e.message; });")
         .expect("eval");
-    // First pending id is 1 in a fresh bridge.
-    webview.respond_ipc(1, Err((-32603, "host exploded".to_owned())));
+    webview.respond_ipc_error("host.echo", -32603, "host exploded");
     webview.run_event_loop_turn();
     assert_eq!(
         webview.eval("globalThis.__err").expect("read"),

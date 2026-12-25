@@ -676,18 +676,12 @@ fn value_to_json(value: &boa_engine::JsValue, ctx: &mut Context) -> String {
     }
     // Objects/arrays serialize via JSON.stringify (E2 read-back of
     // `globalThis.__v`); functions/symbols degrade to null. Mirrors
-    // `js_value_to_json_text` for bridge natives.
-    match value.to_string(ctx) {
-        Ok(text) => {
-            let text = text.to_std_string_escaped();
-            if text == "undefined" || text.is_empty() {
-                "null".to_owned()
-            } else {
-                text
-            }
-        }
-        Err(_) => "null".to_owned(),
+    // `js_value_to_json_text` for bridge natives. NOTE: `value.to_string(ctx)`
+    // is JS ToString (`[object Object]`), NOT JSON — never use it here.
+    if value.is_object() {
+        return js_value_to_json_text(value, ctx);
     }
+    "null".to_owned()
 }
 
 /// Install `document` + timer globals on a fresh context.
