@@ -2551,7 +2551,9 @@ impl WebView {
                 ran
             };
             {
-                let engine = self.js_engine.as_mut().expect("engine inserted above");
+                let engine = self
+                    .js_engine
+                    .get_or_insert_with(feather_js::BoaEngine::new);
                 let mutated = engine
                     .bridge()
                     .lock()
@@ -2576,7 +2578,9 @@ impl WebView {
                 engine.deliver_pending_ipc();
             }
             {
-                let engine = self.js_engine.as_mut().expect("engine inserted above");
+                let engine = self
+                    .js_engine
+                    .get_or_insert_with(feather_js::BoaEngine::new);
                 let mutated = engine
                     .bridge()
                     .lock()
