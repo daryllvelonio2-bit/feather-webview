@@ -408,6 +408,39 @@ fn storage_file_path(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("storage").join("local.json")
 }
 
+/// Forward queued bridge console messages (E3/H3, FR-E2) as
+/// [`WebViewEvent::Console`] in emission order via `on_event`.
+/// Free-standing over disjoint pieces (bridge handle + callback)
+/// so callers holding a live `&mut` borrow of `js_engine` (page
+/// load) can drain without a second `self` borrow (E0499).
+/// No-op without a callback — never panics.
+#[cfg(feature = "js")]
+fn drain_bridge_console(
+    bridge: Arc<std::sync::Mutex<feather_js::DomBridge>>,
+    on_event: &Option<Box<dyn Fn(WebViewEvent) + Send>>,
+) {
+    let Some(callback) = on_event else {
+        // Still drain so queued messages never linger into the
+        // next load/eval behind a sink installed later.
+        let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = guard.drain_console();
+        return;
+    };
+    let drained = {
+        let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+        guard.drain_console()
+    };
+    for (level, text) in drained {
+        let level = match level.as_str() {
+            "info" => LogLevel::Info,
+            "warn" => LogLevel::Warn,
+            "error" => LogLevel::Error,
+            _ => LogLevel::Log,
+        };
+        callback(WebViewEvent::Console { level, text });
+    }
+}
+
 /// Load `<data_dir>/storage/local.json`; missing/corrupt ⇒ empty
 /// (corrupt files are renamed `.bak` per DATA-MODEL §5, never a
 /// panic). Returns the in-memory local areas.
@@ -1717,6 +1750,24 @@ impl WebView {
         }
     }
 
+    /// Drain the JS bridge console queue (E3/H3, FR-E2) and forward
+    /// each queued `(level, text)` as [`WebViewEvent::Console`] in
+    /// emission order via `on_event`. Called after every script eval
+    /// (page load, host `eval`, event-loop turn) so host callbacks
+    /// observe page `console.*` on the main thread synchronously
+    /// after the eval that produced it (API-SPEC §1). No-op before
+    /// the engine exists — never panics. Takes disjoint pieces
+    /// (bridge handle + callback) rather than `&mut self` so the
+    /// load path can drain while a `&mut self.js_engine` borrow is
+    /// still live (run 51799753249 E0499).
+    #[cfg(feature = "js")]
+    fn drain_console_events(&self) {
+        let Some(engine) = self.js_engine.as_ref() else {
+            return;
+        };
+        drain_bridge_console(engine.bridge(), &self.on_event);
+    }
+
     /// Start loading `url`.
     ///
     /// P0 legs (C4, FR-C5): `about:blank`, `data:text/html,…`, and
@@ -2022,6 +2073,14 @@ impl WebView {
                 for script in &self.page_scripts {
                     if let Err(e) = engine.eval(script) {
                         tracing::warn!(target: "feather_webview", "page script failed: {e}");
+                        // E3/H3: page script errors are logged, never
+                        // fatal (FR-B1); the host additionally gets a
+                        // console error + error event (FR-E2).
+                        engine
+                            .bridge()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push_console("error", &format!("page script failed: {e}"));
                     }
                 }
                 // B7: adopt script storage mutations, then persist
@@ -2032,6 +2091,13 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .storage_snapshot();
                 persist_local_storage(self.data_dir.as_deref(), &self.web_storage.local);
+                // E3/H3: forward any page `console.*` queued during
+                // this load before the document is adopted, so the
+                // host observes console in document order (FR-E2).
+                // Drain via the already-borrowed `engine` handle:
+                // a second `self` borrow here would conflict with
+                // the live `&mut self.js_engine` borrow (E0499).
+                drain_bridge_console(engine.bridge(), &self.on_event);
                 // Adopt script-mutated document (FR-B2 round-trip).
                 let mutated = engine
                     .bridge()
@@ -2140,6 +2206,9 @@ impl WebView {
             self.drain_ipc_invokes();
             match result {
                 Ok(json) => {
+                    // E3/H3: forward console queued by this eval
+                    // before returning (FR-E2 main-thread delivery).
+                    self.drain_console_events();
                     let value: JsValue = serde_json::from_str(&json).unwrap_or(JsValue::Null);
                     Ok(value)
                 }
@@ -2157,6 +2226,8 @@ impl WebView {
     /// due timers against the bridged document. Returns tasks run.
     /// Also drains page→host IPC invokes queued by the timers (E2)
     /// and flushes queued host→JS pushes + IPC-result deliveries.
+    /// Timer-task console output is forwarded as
+    /// [`WebViewEvent::Console`] (E3/H3) after the turn.
     pub fn run_event_loop_turn(&mut self) -> usize {
         #[cfg(feature = "js")]
         {
@@ -2177,10 +2248,13 @@ impl WebView {
             // call so `respond_ipc` results land in the same turn.
             self.drain_ipc_invokes();
             if let Some(engine) = self.js_engine.as_mut() {
-                ran += engine.run_event_loop_turn();
+                let ran2 = engine.run_event_loop_turn();
+                ran += ran2;
                 engine.deliver_pending_ipc();
             }
             self.drain_ipc_invokes();
+            // E3/H3: timers may have queued console output.
+            self.drain_console_events();
             ran
         }
         #[cfg(not(feature = "js"))]

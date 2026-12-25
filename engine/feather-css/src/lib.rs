@@ -3166,6 +3166,36 @@ fn consider(
 /// longhands from shorthands keep their cascade position, so source
 /// order against physical longhands still decides who wins each side.
 fn mapped_declaration(direction: Direction, decl: &Declaration) -> Declaration {
+    // Logical `float`/`clear` values (`inline-start`/`inline-end`,
+    // CSS Values 4) are values, not properties, so they cannot ride
+    // `logical_physical`; resolve them against the final cascaded
+    // direction here (like logical longhands), keeping cascade
+    // position so a later physical `float: left` still wins.
+    if matches!(decl.property.as_str(), "float" | "clear") {
+        let v = decl.value.trim().to_ascii_lowercase();
+        let physical = match v.as_str() {
+            "inline-start" => {
+                if direction == Direction::Rtl {
+                    "right"
+                } else {
+                    "left"
+                }
+            }
+            "inline-end" => {
+                if direction == Direction::Rtl {
+                    "left"
+                } else {
+                    "right"
+                }
+            }
+            _ => return decl.clone(),
+        };
+        return Declaration {
+            property: decl.property.clone(),
+            value: physical.to_string(),
+            important: decl.important,
+        };
+    }
     match logical_physical(&decl.property, direction) {
         Some((prefix, side)) => {
             let property = if prefix == "inset" {
@@ -3975,6 +4005,68 @@ mod tests {
         // none) — assert only that it does not panic and left stays
         // parseable/structured.
         let _ = st.border_width[3];
+    }
+
+    #[test]
+    fn g4_logical_float_clear_values_map_by_direction() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        // LTR (default): inline-start=left, inline-end=right.
+        let css = parse_stylesheet("div { float: inline-start; clear: inline-end; }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.float, Float::Left);
+        assert_eq!(st.clear, Clear::Right);
+        // RTL on the element itself flips both; block values unaffected.
+        let css = parse_stylesheet(
+            "div { direction: rtl; float: inline-start; clear: inline-end; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.float, Float::Right);
+        assert_eq!(st.clear, Clear::Left);
+        // RTL inherited from body resolves the same way.
+        let css = parse_stylesheet(
+            "body { direction: rtl; } div { float: inline-end; clear: both; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.float, Float::Left);
+        assert_eq!(st.clear, Clear::Both);
+        // Direction declared after the float in source order still
+        // decides (final cascaded direction wins, like logical props).
+        let css = parse_stylesheet("div { float: inline-start; direction: rtl; }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        assert_eq!(cs.get(&div).expect("div").float, Float::Right);
+        // Physical values and `none` pass through untouched under RTL.
+        let css = parse_stylesheet("div { direction: rtl; float: left; clear: none; }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.float, Float::Left);
+        assert_eq!(st.clear, Clear::None);
+        // Later physical longhand wins its property over the logical
+        // value (same origin/specificity, source order decides).
+        let css = parse_stylesheet(
+            "div { direction: rtl; float: inline-start; float: left; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        assert_eq!(cs.get(&div).expect("div").float, Float::Left);
+        // Block logical values are out of scope for the horizontal
+        // writing mode and invalid for float/clear: dropped, never
+        // panic, defaults stay (float none / clear none).
+        let css = parse_stylesheet("div { float: block-start; clear: block-end; }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.float, Float::None);
+        assert_eq!(st.clear, Clear::None);
+        // Bad values likewise dropped, never panic.
+        let css = parse_stylesheet("div { float: nope; clear: inline-middle; }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.float, Float::None);
+        assert_eq!(st.clear, Clear::None);
     }
 
     #[test]

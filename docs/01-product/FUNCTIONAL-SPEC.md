@@ -139,7 +139,12 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   (`-width`/`-style`/`-color`) and `border-inline`/`border-block`
   shorthands, resolve against the element's final cascaded
   `direction` the same way (inline-start = left LTR / right RTL).
-  Full UAX#9/#29 and vertical writing modes later. G4 stays
+  **Logical float/clear leg (lane-8 follow-up on 67506db):**
+  `float`/`clear` values `inline-start`/`inline-end` resolve against
+  the element's final cascaded `direction` the same way (physical
+  values and `none`/`both` pass through; `block-*` values are invalid
+  here and dropped, never panic). Full UAX#9/#29 and vertical
+  writing modes later. G4 stays
   IN_PROGRESS, no PASS claim.
 - FR-G5 i18n: `builtin_strings(locale)` — en fallback merged under
   de/es; unknown locale → en; unknown key → key. Fluent loader plugs in
@@ -171,6 +176,17 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   handler (queued until registered). F2 deny-by-default and the
   prior stub (emit + `Null` return) are preserved where specified.
 - FR-E2 Navigation/title/console events delivered to host callbacks.
+  **E3/H3 console leg (P1, `feat/p3-nextleg12-e3-console`):** page
+  `console.log/info/warn/error/debug` (args space-joined, `debug`
+  maps to Log) queue on the feather-js bridge (1024-entry / 16 KiB
+  per-message caps, oldest dropped) and drain to the host as
+  `WebViewEvent::Console{level, text}` after page load, host
+  `eval`, and event-loop turns — in emission order, exactly once
+  (API-SPEC §1). Page-script errors additionally queue a Console
+  error (`page script failed: …`) while the load still finishes
+  (FR-B1: errors logged, page continues). JS-disabled pages emit
+  nothing (FR-B5). Shell `--console` prints `level: text` lines.
+  Console pane/dev-overlay UI remains a shell follow-up.
 - FR-E3 Headless render returns RGBA buffer of viewport.
 
 ## Security (cross-cutting)
