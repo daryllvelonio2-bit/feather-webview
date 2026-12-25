@@ -1881,7 +1881,6 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .with_document(|d| d.get_attr(div, "class").unwrap_or("").to_owned())
-                .unwrap_or_default()
         };
         // add existing token: no dup; whitespace normalized.
         engine
