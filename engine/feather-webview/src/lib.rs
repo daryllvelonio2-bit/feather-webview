@@ -507,14 +507,19 @@ impl WebView {
         }
         let stylesheet = feather_css::parse_stylesheet(&css_text, self.size.0);
         self.styles = feather_css::compute_styles(&doc, &stylesheet, self.size.0);
-        #[cfg(feature = "net")]
-        let images = {
-            let loader_slot = self.loader.as_mut();
-            collect_images(&doc, &mut self.styles, &url, loader_slot)
+        self.images = {
+            #[cfg(feature = "net")]
+            {
+                let loader_slot = self.loader.as_mut();
+                collect_images(&doc, &mut self.styles, &url, loader_slot)
+            }
+            #[cfg(not(feature = "net"))]
+            {
+                collect_images(&doc, &mut self.styles, &url, None)
+            }
         };
-        #[cfg(not(feature = "net"))]
-        let images = collect_images(&doc, &mut self.styles, &url, None);
-        self.images = images;
+        // A new document starts scrolled to the top.
+        self.scroll_y = 0.0;
         // B1: collect classic <script> bodies (document order) and
         // run them against the bridged document when JS is enabled.
         // Errors are page errors (FR-B1): logged, never fatal.
@@ -751,6 +756,7 @@ impl WebView {
         let layout_w = self.css_viewport_width() as f32;
         let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
         let paint = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
+        let paint = feather_paint::translated(paint, 0.0, -self.scroll_y);
         let rgba = feather_paint::rasterize_with_background(
             &paint,
             width,
@@ -1294,6 +1300,15 @@ mod tests {
         assert_eq!(webview.touch_scroll(120.0), 120.0);
         assert_eq!(webview.touch_scroll(-200.0), 0.0);
         assert_eq!(webview.touch_scroll(f32::INFINITY), 0.0);
+        // Render honours scroll_y: a scrolled frame differs from the
+        // top frame, and scrolling back restores the top pixels.
+        let (_w, _h, top) = webview.render_offscreen();
+        assert_eq!(webview.touch_scroll(120.0), 120.0);
+        let (_w, _h, scrolled) = webview.render_offscreen();
+        assert_ne!(top, scrolled);
+        assert_eq!(webview.touch_scroll(-120.0), 0.0);
+        let (_w, _h, restored) = webview.render_offscreen();
+        assert_eq!(top, restored);
         // IME: composition commit returns text once, then empty.
         webview.ime_set_composition("héllo");
         assert_eq!(webview.ime_commit(), "héllo");
