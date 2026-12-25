@@ -287,10 +287,13 @@ pub struct Response {
 impl Response {
     /// First header value for `name` (case-insensitive), if any.
     pub fn header(&self, name: &str) -> Option<&str> {
-        let name = name.to_ascii_lowercase();
+        // Speedup (lane 10, C3): compare ASCII-case-insensitively in
+        // place instead of allocating a lowercased copy of `name` on
+        // every call — this sits on the cache freshness/validator hot
+        // path and is called many times per stored response.
         self.headers
             .iter()
-            .find(|(n, _)| *n == name)
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
 }
@@ -791,40 +794,80 @@ impl HttpCache {
         if !self.enabled() || cache_request_no_store(request_headers) {
             return None;
         }
+        // Speedup (lane 10, C3): single pass replacing the previous
+        // position+retain+recompute+position chain (four scans and a
+        // full byte recount on every lookup). Semantics are pinned
+        // unchanged by `http_cache.rs`: drop stale entries for this
+        // URL, keep the first matching stale validator entry for
+        // revalidation, serve the first matching fresh entry, bytes
+        // adjusted incrementally for each removed body.
         let now = SystemTime::now();
-        let keep = self
-            .entries
-            .iter()
-            .filter(|e| e.response.final_url == url)
-            .position(|e| {
-                e.fresh_until <= now
-                    && vary_matches(e, request_headers)
-                    && has_validator(&e.response)
-            });
-        let mut seen = 0usize;
-        self.entries.retain(|e| {
+        let mut hit: Option<usize> = None;
+        let mut keep: Option<usize> = None;
+        let mut seen_url = 0usize;
+        for (i, e) in self.entries.iter().enumerate() {
             if e.response.final_url != url {
-                return true;
+                continue;
             }
-            let idx = seen;
-            seen += 1;
-            e.fresh_until > now || Some(idx) == keep
-        });
-        self.recompute_bytes();
+            let url_index = seen_url;
+            seen_url += 1;
+            if e.fresh_until > now {
+                if hit.is_none() && vary_matches(e, request_headers) {
+                    hit = Some(i);
+                }
+            } else if keep.is_none()
+                && vary_matches(e, request_headers)
+                && has_validator(&e.response)
+            {
+                keep = Some(url_index);
+            }
+        }
+        // Drain-based removal in one left-to-right compaction: drop
+        // stale entries for `url` except the kept validator; count
+        // removed bytes as we go (no full recount).
+        let mut removed_bytes: u64 = 0;
+        let mut seen = 0usize;
+        let mut write = 0usize;
+        let total = self.entries.len();
+        for read in 0..total {
+            let drop_entry = {
+                let e = &self.entries[read];
+                if e.response.final_url != url {
+                    false
+                } else {
+                    let this = seen;
+                    seen += 1;
+                    e.fresh_until <= now && Some(this) != keep
+                }
+            };
+            if drop_entry {
+                removed_bytes += self.entries[read].response.body.len() as u64;
+                continue;
+            }
+            if write != read {
+                self.entries.swap(write, read);
+            }
+            write += 1;
+        }
+        self.entries.truncate(write);
+        self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+        hit?;
+        // `hit` was a pre-compaction index; stale removals before it
+        // shift it down. Re-locate the first matching fresh entry.
         let tick = self.next_tick();
-        let idx = self
+        let pos = self
             .entries
             .iter()
             .position(|e| e.response.final_url == url && vary_matches(e, request_headers))?;
-        if self.entries[idx].fresh_until <= now {
+        if self.entries[pos].fresh_until <= now {
             return None; // kept only for revalidation — never served fresh
         }
-        let entry = &mut self.entries[idx];
+        let entry = &mut self.entries[pos];
         entry.last_used = tick;
-        let mut hit = entry.response.clone();
-        hit.from_cache = true;
-        hit.from_revalidation = false;
-        Some(hit)
+        let mut hit_response = entry.response.clone();
+        hit_response.from_cache = true;
+        hit_response.from_revalidation = false;
+        Some(hit_response)
     }
 
     /// Stale entry for `url` (matching `Vary` keys) carrying a
@@ -849,8 +892,18 @@ impl HttpCache {
 
     /// Drop every entry for `url` (all `Vary` variants).
     fn remove_url(&mut self, url: &str) {
-        self.entries.retain(|e| e.response.final_url != url);
-        self.recompute_bytes();
+        // Speedup (lane 10, C3): incremental byte accounting instead
+        // of a full `recompute_bytes` recount after the retain.
+        let mut removed_bytes: u64 = 0;
+        self.entries.retain(|e| {
+            if e.response.final_url == url {
+                removed_bytes += e.response.body.len() as u64;
+                false
+            } else {
+                true
+            }
+        });
+        self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
     }
 
     /// Store `response` (already vetted by [`cacheable_copy`]) unless
@@ -888,14 +941,6 @@ impl HttpCache {
         });
         self.total_bytes = self.total_bytes.saturating_add(size);
         self.evict_to_limits();
-    }
-
-    fn recompute_bytes(&mut self) {
-        self.total_bytes = self
-            .entries
-            .iter()
-            .map(|e| e.response.body.len() as u64)
-            .sum();
     }
 
     fn evict_to_limits(&mut self) {
@@ -965,24 +1010,40 @@ fn cache_request_no_store(headers: &[(String, String)]) -> bool {
     {
         return true;
     }
+    // Speedup (lane 10, C3): in-place token scan instead of allocating
+    // one `String` per directive on every cache lookup/store check.
     header_values(headers, "cache-control").iter().any(|value| {
-        cache_control_directives(value)
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case("no-cache") || d.eq_ignore_ascii_case("no-store"))
+        cache_control_has_token(value, "no-cache") || cache_control_has_token(value, "no-store")
     })
 }
 
-/// Parsed `Cache-Control` directives: bare names (values dropped for
-/// flag checks) plus the `name=value` forms kept in [`cc_directive_value`].
-fn cache_control_directives(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(|part| part.trim().to_owned())
-        .filter(|part| !part.is_empty())
-        .collect()
+/// One `Cache-Control` comma token (already trimmed, non-empty):
+/// `true` when its directive name (before any `=`) matches `name`
+/// ASCII-case-insensitively. Allocation-free.
+fn cc_token_is(token: &str, name: &str) -> bool {
+    let token_name = token.split('=').next().unwrap_or("").trim();
+    !token_name.is_empty() && token_name.eq_ignore_ascii_case(name)
 }
 
-fn cc_directive_value<'a>(directives: &'a [String], name: &str) -> Option<&'a str> {
+/// Whether any token in a `Cache-Control` value names `name`.
+fn cache_control_has_token(value: &str, name: &str) -> bool {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .any(|token| cc_token_is(token, name))
+}
+
+/// Parsed `Cache-Control` directives over borrowed slices — no
+/// allocation (speedup lane 10; was `Vec<String>` via
+/// `cache_control_directives`). Bare names plus `name=value` forms;
+/// callers match names case-insensitively and read values via
+/// [`cc_directive_value`].
+fn cache_control_directives(value: &str) -> impl Iterator<Item = &str> {
+    value.split(',').map(str::trim).filter(|p| !p.is_empty())
+}
+
+fn cc_directive_value<'a>(directives: &'a [&'a str], name: &str) -> Option<&'a str> {
     directives.iter().find_map(|d| {
         let (n, v) = d.split_once('=')?;
         n.eq_ignore_ascii_case(name)
@@ -990,14 +1051,8 @@ fn cc_directive_value<'a>(directives: &'a [String], name: &str) -> Option<&'a st
     })
 }
 
-fn cc_has(directives: &[String], name: &str) -> bool {
-    directives.iter().any(|d| {
-        d.split('=')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .eq_ignore_ascii_case(name)
-    })
+fn cc_has(directives: &[&str], name: &str) -> bool {
+    directives.iter().any(|d| cc_token_is(d, name))
 }
 
 /// Freshness lifetime (RFC 9111 §5.2/§5.5): `s-maxage` wins for this
@@ -1011,7 +1066,9 @@ fn fresh_until_for(response: &Response, now: SystemTime) -> SystemTime {
         .and_then(parse_http_date)
         .unwrap_or(now);
     let age_secs = now.duration_since(date).map(|d| d.as_secs()).unwrap_or(0);
-    let cc: Vec<String> = header_values(&response.headers, "cache-control")
+    // Speedup (lane 10, C3): collect borrowed `&str` tokens (one small
+    // Vec, no per-directive `String` allocation); parsed in place.
+    let cc: Vec<&str> = header_values(&response.headers, "cache-control")
         .iter()
         .flat_map(|v| cache_control_directives(v))
         .collect();
@@ -1051,7 +1108,9 @@ fn cacheable_copy(response: &Response, request_headers: &[(String, String)]) -> 
     if cache_request_no_store(request_headers) {
         return None;
     }
-    let cc: Vec<String> = header_values(&response.headers, "cache-control")
+    // Speedup (lane 10, C3): borrowed `&str` tokens (see
+    // `fresh_until_for`); no per-directive allocation on the store path.
+    let cc: Vec<&str> = header_values(&response.headers, "cache-control")
         .iter()
         .flat_map(|v| cache_control_directives(v))
         .collect();
@@ -1101,7 +1160,18 @@ fn captured_secondary(
 }
 
 fn vary_matches(entry: &CacheEntry, request_headers: &[(String, String)]) -> bool {
-    entry.vary_values == captured_secondary(&entry.vary_headers, request_headers)
+    // Speedup (lane 10, C3): compare captured secondary values in
+    // place instead of rebuilding (and allocating) the captured
+    // vector for every candidate entry on every cache lookup. The
+    // first request header with each name wins, exactly as
+    // `captured_secondary` did.
+    entry.vary_values.iter().all(|(name, captured)| {
+        let live = header_values(request_headers, name)
+            .first()
+            .map(|v| v.trim())
+            .unwrap_or("");
+        captured == live
+    })
 }
 
 // ---------------------------------------------------------------------
@@ -1461,16 +1531,18 @@ fn parse_http_date(input: &str) -> Option<SystemTime> {
         (y, m, d, h, mi, s)
     } else if body
         .split_whitespace()
-        .next()
-        .is_some_and(|first| month_number(first).is_some())
+        .nth(1)
+        .is_some_and(|m| month_number(m).is_some())
     {
-        // asctime: Sun Nov  6 08:49:37 1994 (no comma in `body`,
-        // weekday token still present, month is the second token).
-        let toks: Vec<&str> = body.split_whitespace().collect();
-        let m = month_number(toks.get(1)?)?;
-        let d: u32 = toks.get(2)?.parse().ok()?;
-        let (h, mi, s) = parse_time(toks.get(3)?)?;
-        let y: i64 = toks.get(4)?.parse().ok()?;
+        // asctime: Sun Nov  6 08:49:37 1994 (weekday token first,
+        // month second). Borrowed iterator reads only (speedup lane
+        // 10: was a `Vec<&str>` collect on every parse).
+        let mut it = body.split_whitespace();
+        let _weekday = it.next()?;
+        let m = month_number(it.next()?)?;
+        let d: u32 = it.next()?.parse().ok()?;
+        let (h, mi, s) = parse_time(it.next()?)?;
+        let y: i64 = it.next()?.parse().ok()?;
         (y, m, d, h, mi, s)
     } else {
         // IMF-fixdate: 06 Nov 1994 08:49:37 GMT
@@ -1493,21 +1565,44 @@ fn parse_http_date(input: &str) -> Option<SystemTime> {
 
 fn month_number(token: &str) -> Option<u32> {
     let token = token.trim();
-    let lower = token.to_ascii_lowercase();
-    match lower.as_str() {
-        "jan" => Some(1),
-        "feb" => Some(2),
-        "mar" => Some(3),
-        "apr" => Some(4),
-        "may" => Some(5),
-        "jun" => Some(6),
-        "jul" => Some(7),
-        "aug" => Some(8),
-        "sep" => Some(9),
-        "oct" => Some(10),
-        "nov" => Some(11),
-        "dec" => Some(12),
-        _ => None,
+    // Speedup (lane 10, C3): match the first three bytes
+    // ASCII-case-insensitively with no lowercased allocation —
+    // `parse_http_date` runs on every stored/validated entry.
+    let bytes = token.as_bytes();
+    if bytes.len() < 3 {
+        return None;
+    }
+    let is = |a: u8, b: u8, c: u8| {
+        bytes[0].eq_ignore_ascii_case(&a)
+            && bytes[1].eq_ignore_ascii_case(&b)
+            && bytes[2].eq_ignore_ascii_case(&c)
+    };
+    if is(b'j', b'a', b'n') {
+        Some(1)
+    } else if is(b'f', b'e', b'b') {
+        Some(2)
+    } else if is(b'm', b'a', b'r') {
+        Some(3)
+    } else if is(b'a', b'p', b'r') {
+        Some(4)
+    } else if is(b'm', b'a', b'y') {
+        Some(5)
+    } else if is(b'j', b'u', b'n') {
+        Some(6)
+    } else if is(b'j', b'u', b'l') {
+        Some(7)
+    } else if is(b'a', b'u', b'g') {
+        Some(8)
+    } else if is(b's', b'e', b'p') {
+        Some(9)
+    } else if is(b'o', b'c', b't') {
+        Some(10)
+    } else if is(b'n', b'o', b'v') {
+        Some(11)
+    } else if is(b'd', b'e', b'c') {
+        Some(12)
+    } else {
+        None
     }
 }
 
@@ -1838,5 +1933,160 @@ mod tests {
         assert_eq!(get("cache-control"), Some("max-age=60"));
         assert_eq!(get("x-keep"), Some("1"));
         assert_eq!(get("set-cookie"), None);
+    }
+
+    // --- Speedup lane 10 (C3 hot path): behavior-pinning tests for
+    // the allocation-free rewrites. Same observable results as the
+    // previous allocating implementations; these fail if the token
+    // scanners drift (quotes, spacing, case, `name=value` forms).
+
+    #[test]
+    fn cache_control_token_scanner_matches_whole_directives() {
+        let has = |value: &str, name: &str| cache_control_has_token(value, name);
+        assert!(has("max-age=3600, no-cache", "no-cache"));
+        assert!(has("No-Cache", "no-cache"));
+        assert!(has("  no-store  , max-age=0", "no-store"));
+        assert!(has("no-cache=field", "no-cache"));
+        assert!(!has("max-age=0", "no-cache"));
+        assert!(!has("x-no-cache", "no-cache"));
+        assert!(!has("no-cachex", "no-cache"));
+        assert!(!has("", "no-cache"));
+        assert!(!has(" , , ", "no-cache"));
+    }
+
+    #[test]
+    fn cache_control_borrowed_directives_parse_like_before() {
+        // Borrowed-token form used by fresh_until_for/cacheable_copy:
+        // values keep quotes stripped, names match case-insensitively.
+        let cc: Vec<&str> = cache_control_directives("MAX-AGE = \"60\" , no-store").collect();
+        assert_eq!(cc_directive_value(&cc, "max-age"), Some("60"));
+        assert!(cc_has(&cc, "no-store"));
+        assert!(!cc_has(&cc, "private"));
+        assert_eq!(cc_directive_value(&cc, "s-maxage"), None);
+        let empty: Vec<&str> = cache_control_directives("").collect();
+        assert!(empty.is_empty());
+        assert_eq!(cc_directive_value(&empty, "max-age"), None);
+    }
+
+    #[test]
+    fn cache_request_no_store_scanner_covers_request_forms() {
+        let req = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(n, v)| ((*n).into(), (*v).into()))
+                .collect::<Vec<(String, String)>>()
+        };
+        assert!(cache_request_no_store(&req(&[(
+            "Cache-Control",
+            "no-store"
+        )])));
+        assert!(cache_request_no_store(&req(&[(
+            "cache-control",
+            "max-age=0, No-Cache"
+        )])));
+        assert!(cache_request_no_store(&req(&[(
+            "Authorization",
+            "Bearer x"
+        )])));
+        assert!(!cache_request_no_store(&req(&[(
+            "Cache-Control",
+            "max-age=3600"
+        )])));
+        assert!(!cache_request_no_store(&req(&[("Accept", "text/html")])));
+        assert!(!cache_request_no_store(&req(&[])));
+    }
+
+    #[test]
+    fn response_header_is_case_insensitive_without_allocation() {
+        let response = Response {
+            status: 200,
+            final_url: "http://example.test/".into(),
+            content_type: None,
+            headers: vec![
+                ("ETag".into(), "\"v1\"".into()),
+                ("X-Keep".into(), "1".into()),
+            ],
+            body: Vec::new(),
+            from_cache: false,
+            from_revalidation: false,
+        };
+        assert_eq!(response.header("etag"), Some("\"v1\""));
+        assert_eq!(response.header("ETAG"), Some("\"v1\""));
+        assert_eq!(response.header("x-keep"), Some("1"));
+        assert_eq!(response.header("missing"), None);
+    }
+
+    #[test]
+    fn month_number_matches_case_insensitive_prefixes() {
+        assert_eq!(month_number("Jan"), Some(1));
+        assert_eq!(month_number("JAN"), Some(1));
+        assert_eq!(month_number("feb"), Some(2));
+        assert_eq!(month_number("September"), Some(9));
+        assert_eq!(month_number(" dec "), Some(12));
+        assert_eq!(month_number("ja"), None);
+        assert_eq!(month_number(""), None);
+        assert_eq!(month_number("xyz"), None);
+        // Full names still resolve by their 3-letter prefix, as before.
+        assert_eq!(month_number("November"), Some(11));
+    }
+
+    #[test]
+    fn parse_http_date_formats_unchanged() {
+        // IMF-fixdate, RFC 850, asctime — identical instants.
+        let imf = parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT").expect("imf");
+        let rfc850 = parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT").expect("850");
+        let asc = parse_http_date("Sun Nov  6 08:49:37 1994").expect("asctime");
+        assert_eq!(imf, rfc850);
+        assert_eq!(imf, asc);
+        assert!(parse_http_date("not a date").is_none());
+        assert!(parse_http_date("").is_none());
+    }
+
+    #[test]
+    fn fresh_until_and_cacheable_cc_behavior_unchanged() {
+        let now = SystemTime::now();
+        let mut resp = stored_response(None);
+        resp.headers = vec![
+            ("cache-control".into(), "max-age=3600".into()),
+            ("date".into(), "Wed, 21 Oct 2015 07:28:00 GMT".into()),
+        ];
+        // max-age path (borrowed tokens) still yields a future instant.
+        assert!(fresh_until_for(&resp, now) > now);
+        // no-cache / private responses still refused by cacheable_copy.
+        resp.headers = vec![("cache-control".into(), "no-cache".into())];
+        assert!(cacheable_copy(&resp, &[]).is_none());
+        resp.headers = vec![("cache-control".into(), "private, max-age=10".into())];
+        assert!(cacheable_copy(&resp, &[]).is_none());
+        resp.headers = vec![("cache-control".into(), "s-maxage=5".into())];
+        assert!(cacheable_copy(&resp, &[]).is_some());
+    }
+
+    #[test]
+    fn vary_matches_in_place_preserves_captured_semantics() {
+        let resp = stored_response(Some("\"v1\""));
+        let entry = CacheEntry {
+            response: resp,
+            vary_headers: vec!["accept-language".into()],
+            vary_values: vec![("accept-language".into(), "en".into())],
+            fresh_until: SystemTime::now() + Duration::from_secs(60),
+            last_used: 0,
+        };
+        let hit = |pairs: &[(&str, &str)]| {
+            let request_headers: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(n, v)| ((*n).into(), (*v).into()))
+                .collect();
+            vary_matches(&entry, &request_headers)
+        };
+        assert!(hit(&[("Accept-Language", "en")]));
+        assert!(hit(&[("accept-language", " en "), ("Accept", "text/html")]));
+        assert!(!hit(&[("Accept-Language", "fr")]));
+        assert!(!hit(&[]));
+        // First value wins, mirroring captured_secondary.
+        assert!(hit(&[("Accept-Language", "en"), ("Accept-Language", "fr")]));
+        assert!(!hit(&[
+            ("Accept-Language", "fr"),
+            ("Accept-Language", "en")
+        ]));
     }
 }

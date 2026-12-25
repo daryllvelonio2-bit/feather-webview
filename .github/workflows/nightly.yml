@@ -85,7 +85,12 @@ jobs:
           key: nightly-bench-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: nightly-bench-${{ runner.os }}-
       - name: Bench smoke subset
-        run: cargo bench -p feather-benches --bench engine_smoke -- --warm-up-time 1 --measurement-time 2 --sample-size 10
+        run: |
+          cargo bench -p feather-benches --bench engine_smoke -- --warm-up-time 1 --measurement-time 2 --sample-size 10
+          # Speedup lane 10 (C3): cache-hit path (full 256-entry store,
+          # worst-case scan). Same tiny sample budget as engine_smoke;
+          # numbers are directional until a quiet-machine run.
+          cargo bench -p feather-benches --bench cache_hit -- --warm-up-time 1 --measurement-time 2 --sample-size 10
       - name: Archive bench results
         uses: actions/upload-artifact@v4
         with:
