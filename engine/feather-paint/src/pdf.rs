@@ -371,7 +371,7 @@ pub fn render_paint_list_pdf(
     let page_h = height as f32;
 
     // Find first image for XObject embedding.
-    fn first_image<'a>(ops: &'a [PaintOp]) -> Option<&'a crate::ImageData> {
+    fn first_image(ops: &[PaintOp]) -> Option<&crate::ImageData> {
         for op in ops {
             match op {
                 PaintOp::Image { src, .. } => return Some(src),

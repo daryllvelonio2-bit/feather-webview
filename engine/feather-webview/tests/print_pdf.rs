@@ -69,7 +69,7 @@ fn print_to_pdf_file_writes_bytes_and_closed_rejects() {
 #[test]
 fn print_to_pdf_empty_page_and_headless_agree_on_shape() {
     // Before any load: still a valid 1-page PDF (white page).
-    let mut webview = WebView::new().expect("build");
+    let webview = WebView::new().expect("build");
     let pdf = webview.print_to_pdf().expect("empty pdf");
     assert!(pdf.starts_with(b"%PDF-1.4"));
     assert!(String::from_utf8_lossy(&pdf).contains("/Count 1"));
