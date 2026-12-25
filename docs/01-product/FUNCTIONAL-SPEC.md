@@ -73,6 +73,14 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-X5 baseline (automated subset): `contrast_ratio` (WCAG ≥4.5:1
   check), font-size floor check, reduced-motion honoring; keyboard-only
   + Orca manual legs remain release-gate follow-ups.
+- FR-G1 Keyboard (engine leg): sequential tab order (positive
+  `tabindex` ascending, then document order; hidden subtrees,
+  `disabled`, `tabindex<0`, `input[type=hidden]`, `a` without `href`
+  excluded); `WebView::tab_order()`/`move_focus()`/`focused_node()`/
+  `clear_focus()` cursor with wrap-around and `autofocus` on load.
+  Visible focus ring, shell Tab handling, skip links, and the manual
+  keyboard pass remain follow-ups — corpus/manual evidence is the
+  PASS gate, not this leg alone.
 
 ## Embed API (P0–P2) — the Engine deliverable (`engine/feather-webview`)
 - FR-E0 Engine independence: engine builds/tests/publishes with `browser/`
