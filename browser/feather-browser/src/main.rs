@@ -47,6 +47,7 @@ Options:
   --permissions=LIST       comma list of permissions to grant to the origin, e.g. geolocation,camera (F5, deny-by-default)
   --https-only             HTTPS-only mode: upgrade http loads, block http subresources (F4)
   --no-cache                 clear the HTTP cache before loading (C3)
+  --downloads                treat Content-Disposition attachments as downloads, list them and exit (C5)
   --no-js                  run with JavaScript disabled (static viewer)
   --reduced-motion         honor prefers-reduced-motion (X5)
   --locale=TAG             UI locale tag, e.g. de (G5)
@@ -88,6 +89,7 @@ struct Options {
     permissions: Vec<feather_webview::Permission>,
     https_only: bool,
     no_cache: bool,
+    downloads: bool,
     no_js: bool,
     reduced_motion: bool,
     locale: Option<String>,
@@ -154,6 +156,8 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.https_only = true;
         } else if arg == "--no-cache" {
             opts.no_cache = true;
+        } else if arg == "--downloads" {
+            opts.downloads = true;
         } else if arg == "--no-js" {
             opts.no_js = true;
         } else if arg == "--reduced-motion" {
@@ -282,6 +286,7 @@ fn main() -> ExitCode {
         reduced_motion: eff_reduced_motion,
         devtools_enabled: opts.cdp,
         https_only: eff_https_only,
+        downloads_enabled: opts.downloads,
         proxy: opts.proxy.clone(),
         locale: Some(eff_locale.clone()),
         color_scheme: Some(eff_theme),
@@ -420,6 +425,27 @@ fn main() -> ExitCode {
                 println!("{}", bookmark.url);
             } else {
                 println!("{}\t{}", bookmark.url, bookmark.title);
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    // C5 downloads leg (shell): engine public API only — list the
+    // detected downloads (name, size, executable drive-by WARNING)
+    // and exit; the windowed save dialog / streaming / progress UI
+    // lands with the P3 shell UI.
+    if opts.downloads {
+        for download in webview.downloads() {
+            let size = download
+                .size_bytes
+                .map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+            if download.executable_warning {
+                println!(
+                    "download: {} ({} bytes) WARNING: executable file — opening may run code",
+                    download.suggested_name, size
+                );
+            } else {
+                println!("download: {} ({} bytes)", download.suggested_name, size);
             }
         }
         return ExitCode::SUCCESS;
@@ -804,5 +830,16 @@ mod tests {
         assert!(opts.console);
         let plain = parse_args(&["https://example.org".into()]).expect("parse");
         assert!(!plain.console);
+    }
+
+    #[test]
+    fn parses_c5_downloads_flag() {
+        // C5 shell leg: --downloads treats attachments as downloads;
+        // absent by default (attachment bodies render as pages).
+        let opts =
+            parse_args(&["--downloads".into(), "https://example.org".into()]).expect("parse");
+        assert!(opts.downloads);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(!plain.downloads);
     }
 }
