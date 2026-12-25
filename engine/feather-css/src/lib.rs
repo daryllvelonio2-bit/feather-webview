@@ -9,6 +9,39 @@
 
 use feather_dom::{Document, NodeData, NodeId};
 
+/// Preferred color scheme reported by `prefers-color-scheme` media
+/// queries (A13/FR-A13, Media Queries 5). Host-owned: a page can
+/// observe the scheme through `@media` matching but can never set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColorScheme {
+    /// Light scheme (`prefers-color-scheme: light`). Default.
+    #[default]
+    Light,
+    /// Dark scheme (`prefers-color-scheme: dark`).
+    Dark,
+}
+
+impl ColorScheme {
+    /// The scheme for an explicit host value (`"light"`/`"dark"`,
+    /// ASCII case-insensitive, surrounding whitespace ignored).
+    /// Unknown/empty values resolve to [`ColorScheme::Light`].
+    pub fn from_host_value(value: &str) -> Self {
+        if value.trim().eq_ignore_ascii_case("dark") {
+            Self::Dark
+        } else {
+            Self::Light
+        }
+    }
+
+    /// The media-query keyword for this scheme.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
 /// Errors returned by the CSS parser (parsing never fails hard; this is
 /// kept for API symmetry and future strict modes).
 #[derive(Debug, thiserror::Error)]
@@ -1757,6 +1790,18 @@ pub fn parse_selector_list(text: &str) -> Vec<Selector> {
 /// `@media` blocks with width conditions are evaluated against
 /// `viewport_width` (min/max-width); unknown at-rules are skipped.
 pub fn parse_stylesheet(css: &str, viewport_width: u32) -> Stylesheet {
+    parse_stylesheet_with_scheme(css, viewport_width, ColorScheme::Light)
+}
+
+/// Parse a stylesheet into rules, evaluating `@media` against both
+/// `viewport_width` and the host [`ColorScheme`] (A13 leg):
+/// `(prefers-color-scheme: light|dark)` matches the active scheme;
+/// unknown scheme values (e.g. `no-preference`) match neither scheme.
+pub fn parse_stylesheet_with_scheme(
+    css: &str,
+    viewport_width: u32,
+    scheme: ColorScheme,
+) -> Stylesheet {
     let css = strip_comments(css);
     let chars: Vec<char> = css.chars().collect();
     let mut rules = Vec::new();
@@ -1798,9 +1843,10 @@ pub fn parse_stylesheet(css: &str, viewport_width: u32) -> Stylesheet {
             }
             let block: String = chars[block_start..i.saturating_sub(1)].iter().collect();
             let prelude_lower = prelude.to_ascii_lowercase();
-            if prelude_lower.starts_with("@media") && media_matches(&prelude_lower, viewport_width)
+            if prelude_lower.starts_with("@media")
+                && media_matches(&prelude_lower, viewport_width, scheme)
             {
-                let inner = parse_stylesheet(&block, viewport_width);
+                let inner = parse_stylesheet_with_scheme(&block, viewport_width, scheme);
                 rules.extend(inner.rules);
                 keyframes.extend(inner.keyframes);
             } else if let Some(stripped) = prelude_lower.strip_prefix("@keyframes") {
@@ -1858,8 +1904,9 @@ pub fn parse_stylesheet(css: &str, viewport_width: u32) -> Stylesheet {
     Stylesheet { rules, keyframes }
 }
 
-fn media_matches(prelude: &str, viewport_width: u32) -> bool {
-    // Supports `(min-width: Npx)` / `(max-width: Npx)` conjunctions.
+fn media_matches(prelude: &str, viewport_width: u32, scheme: ColorScheme) -> bool {
+    // Supports `(min-width: Npx)` / `(max-width: Npx)` conjunctions and
+    // `(prefers-color-scheme: light|dark)` against the host scheme (A13).
     let mut ok = true;
     let mut rest = prelude;
     loop {
@@ -1869,20 +1916,25 @@ fn media_matches(prelude: &str, viewport_width: u32) -> bool {
         };
         let cond = rest[open + 1..open + close].trim();
         if let Some((feature, value)) = cond.split_once(':') {
-            let px: f32 = value
-                .trim()
-                .trim_end_matches("px")
-                .trim()
-                .parse()
-                .unwrap_or(f32::NAN);
-            if px.is_nan() {
-                return false;
-            }
-            let w = viewport_width as f32;
-            match feature.trim() {
-                "min-width" => ok = ok && w >= px,
-                "max-width" => ok = ok && w <= px,
-                _ => return false,
+            let feature = feature.trim();
+            let value = value.trim();
+            if feature == "prefers-color-scheme" {
+                ok = ok && scheme.as_str() == value;
+            } else {
+                let px: f32 = value
+                    .trim_end_matches("px")
+                    .trim()
+                    .parse()
+                    .unwrap_or(f32::NAN);
+                if px.is_nan() {
+                    return false;
+                }
+                let w = viewport_width as f32;
+                match feature {
+                    "min-width" => ok = ok && w >= px,
+                    "max-width" => ok = ok && w <= px,
+                    _ => return false,
+                }
             }
         } else {
             return false;
@@ -3114,6 +3166,82 @@ mod tests {
             cs.get(&div).expect("div").color,
             parse_color("red").expect("red")
         );
+    }
+
+    #[test]
+    fn prefers_color_scheme_matches_active_scheme_only() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let sheet = "@media (prefers-color-scheme: dark) { div { color: red; } } \
+                     @media (prefers-color-scheme: light) { div { color: blue; } }";
+        let dark = parse_stylesheet_with_scheme(sheet, 1280, ColorScheme::Dark);
+        assert_eq!(
+            compute_styles(&doc, &dark, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            parse_color("red").expect("red")
+        );
+        let light = parse_stylesheet_with_scheme(sheet, 1280, ColorScheme::Light);
+        assert_eq!(
+            compute_styles(&doc, &light, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            parse_color("blue").expect("blue")
+        );
+        // Back-compat entry point stays light-scheme.
+        let legacy = parse_stylesheet(sheet, 1280);
+        assert_eq!(
+            compute_styles(&doc, &legacy, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            parse_color("blue").expect("blue")
+        );
+        // Scheme and width conditions conjoin.
+        let conj =
+            "@media (prefers-color-scheme: dark) and (min-width: 100px) { div { color: red; } }";
+        assert_eq!(
+            compute_styles(
+                &doc,
+                &parse_stylesheet_with_scheme(conj, 1280, ColorScheme::Dark),
+                1280
+            )
+            .get(&div)
+            .expect("div")
+            .color,
+            parse_color("red").expect("red")
+        );
+        assert_eq!(
+            compute_styles(
+                &doc,
+                &parse_stylesheet_with_scheme(conj, 50, ColorScheme::Dark),
+                50
+            )
+            .get(&div)
+            .expect("div")
+            .color,
+            Color::rgb(0, 0, 0)
+        );
+        // Unknown scheme values match neither scheme (no panic).
+        let unknown = "@media (prefers-color-scheme: no-preference) { div { color: red; } }";
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            assert_eq!(
+                compute_styles(
+                    &doc,
+                    &parse_stylesheet_with_scheme(unknown, 1280, scheme),
+                    1280
+                )
+                .get(&div)
+                .expect("div")
+                .color,
+                Color::rgb(0, 0, 0)
+            );
+        }
+        assert_eq!(ColorScheme::from_host_value(" DARK "), ColorScheme::Dark);
+        assert_eq!(ColorScheme::from_host_value("sepia"), ColorScheme::Light);
+        assert_eq!(ColorScheme::from_host_value(""), ColorScheme::Light);
+        assert_eq!(ColorScheme::Dark.as_str(), "dark");
     }
 
     #[test]

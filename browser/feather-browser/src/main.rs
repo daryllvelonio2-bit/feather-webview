@@ -31,6 +31,7 @@ Options:
   --no-js                  run with JavaScript disabled (static viewer)
   --reduced-motion         honor prefers-reduced-motion (X5)
   --locale=TAG             UI locale tag, e.g. de (G5)
+  --color-scheme=SCHEME    light (default) or dark (A13)
   --user-agent=UA          override the user agent
   --profile=DIR            profile/data directory
   --version                print version and exit
@@ -57,6 +58,7 @@ struct Options {
     no_js: bool,
     reduced_motion: bool,
     locale: Option<String>,
+    color_scheme: Option<feather_webview::ColorScheme>,
     user_agent: Option<String>,
     profile: Option<String>,
     version: bool,
@@ -89,6 +91,12 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.reduced_motion = true;
         } else if let Some(v) = arg.strip_prefix("--locale=") {
             opts.locale = Some(v.to_owned());
+        } else if let Some(v) = arg.strip_prefix("--color-scheme=") {
+            opts.color_scheme = Some(match v.to_ascii_lowercase().as_str() {
+                "light" => feather_webview::ColorScheme::Light,
+                "dark" => feather_webview::ColorScheme::Dark,
+                _ => return Err(()),
+            });
         } else if let Some(v) = arg.strip_prefix("--screenshot=") {
             opts.screenshot = Some(v.to_owned());
         } else if let Some(v) = arg.strip_prefix("--print-pdf=") {
@@ -147,6 +155,7 @@ fn main() -> ExitCode {
         devtools_enabled: opts.cdp,
         https_only: opts.https_only,
         locale: opts.locale.clone(),
+        color_scheme: opts.color_scheme,
         ..feather_webview::WebViewBuilder::new()
     };
     let mut webview = match builder.build() {
@@ -279,6 +288,18 @@ mod tests {
         assert!(parse_args(&["--zoom=abc".into()]).is_err());
         assert!(parse_args(&["--zoom=0".into()]).is_err());
         assert!(parse_args(&["--zoom=-1".into()]).is_err());
+    }
+    #[test]
+    fn parses_a13_color_scheme_flag() {
+        let opts = parse_args(&["--color-scheme=dark".into(), "https://example.org".into()])
+            .expect("parse");
+        assert_eq!(opts.color_scheme, Some(feather_webview::ColorScheme::Dark));
+        let opts = parse_args(&["--color-scheme=LIGHT".into(), "https://example.org".into()])
+            .expect("parse");
+        assert_eq!(opts.color_scheme, Some(feather_webview::ColorScheme::Light));
+        assert!(
+            parse_args(&["--color-scheme=sepia".into(), "https://example.org".into()]).is_err()
+        );
     }
 
     #[test]

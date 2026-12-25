@@ -34,6 +34,11 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-D3 Find-in-page: highlight all, count, next/prev, case-insensitive.
 - FR-D4 Downloads: progress, pause/cancel, open-when-done, save-dialog.
 - FR-D5 Zoom 25–500%, per-origin memory optional.
+- FR-A13 Dark mode (`prefers-color-scheme`): host scheme (light default,
+  builder `color_scheme` / `set_color_scheme`) drives `@media
+  (prefers-color-scheme: light|dark)` matching on every load; runtime
+  switch re-parses the retained author CSS without refetch. Unknown
+  scheme values match neither. Corpus both schemes = PASS evidence.
 - FR-D8 Reader mode (P4): `WebView::reader_text()`/`reader_html()` extract
   title + heading/paragraph/list/quote blocks, excluding script/style/
   nav/header/footer/form chrome; shell `--reader` prints plain text.
