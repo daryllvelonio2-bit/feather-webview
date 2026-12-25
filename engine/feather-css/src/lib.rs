@@ -342,6 +342,28 @@ impl Affine2 {
     pub fn is_identity(&self) -> bool {
         *self == Self::IDENTITY
     }
+    /// Inverse affine, or `None` when singular/non-finite (callers skip
+    /// the op, mirroring CSS dropping a degenerate transform).
+    pub fn inverted(&self) -> Option<Self> {
+        let det = self.a * self.d - self.b * self.c;
+        if !det.is_finite() || det == 0.0 {
+            return None;
+        }
+        let inv = 1.0 / det;
+        let m = Self {
+            a: self.d * inv,
+            b: -self.b * inv,
+            c: -self.c * inv,
+            d: self.a * inv,
+            e: (self.c * self.f - self.d * self.e) * inv,
+            f: (self.b * self.e - self.a * self.f) * inv,
+        };
+        if [m.a, m.b, m.c, m.d, m.e, m.f].iter().all(|v| v.is_finite()) {
+            Some(m)
+        } else {
+            None
+        }
+    }
     pub fn apply(&self, x: f32, y: f32) -> (f32, f32) {
         (
             self.a * x + self.c * y + self.e,
@@ -3155,5 +3177,21 @@ mod tests {
         let css2 = parse_stylesheet("", 1280);
         let cs2 = compute_styles(&doc, &css2, 1280);
         assert_eq!(cs2.get(&div).expect("div").direction, Direction::Ltr);
+    }
+
+    #[test]
+    fn a9_affine_inverted_round_trips_and_rejects_singular() {
+        let m = Affine2::translate(10.0, -4.0)
+            .mul(Affine2::rotate_deg(30.0))
+            .mul(Affine2::scale(2.0, 0.5));
+        let inv = m.inverted().expect("invertible");
+        let (x, y) = m.apply(3.0, 7.0);
+        let (bx, by) = inv.apply(x, y);
+        assert!((bx - 3.0).abs() < 1e-4, "bx {bx}");
+        assert!((by - 7.0).abs() < 1e-4, "by {by}");
+        assert!(Affine2::scale(0.0, 1.0).inverted().is_none());
+        let mut nan = Affine2::IDENTITY;
+        nan.a = f32::NAN;
+        assert!(nan.inverted().is_none());
     }
 }

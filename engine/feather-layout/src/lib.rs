@@ -94,7 +94,7 @@ pub struct LayoutBox {
     /// Inherited text-align value for inline runs.
     pub text_align: String,
     /// Resolved `transform` affine (A9); identity = none. Applied at
-    /// paint as bounds translation, not layout.
+    /// paint time (translation bounds or full affine raster), not layout.
     pub transform: feather_css::Affine2,
     /// `transform-origin` fractions (A9).
     pub transform_origin: (f32, f32),
@@ -397,7 +397,8 @@ pub fn layout(
 
 /// A9: resolve each box's `transform` (with origin) to an affine stored
 /// on the box. Layout geometry is unchanged (transforms are paint-time);
-/// paint uses the translation component for bounds. Percent translates
+/// paint composes the affine (translation fast path, else inverse
+/// sampling). Percent translates
 /// resolve against the box's own border-box size.
 fn apply_transforms(b: &mut LayoutBox, styles: &HashMap<NodeId, ComputedStyle>, _font_size: f32) {
     if doc_is_element(b) {

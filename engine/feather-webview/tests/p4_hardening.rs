@@ -23,6 +23,49 @@ fn a9_transform_paints_translated_pixels() {
 }
 
 #[test]
+fn a9_scale_paints_scaled_pixels() {
+    // scale(2) about the default center origin: a 20x20 box at the
+    // origin grows to 40x40 centered on (10,10) -> covers (20,20) but
+    // not a far corner. Pre-fix this painted unscaled at the origin.
+    let mut headless = HeadlessWebView::new((120, 80));
+    let html = "<style>body{margin:0}.t{width:20px;height:20px;background:#ff0000;transform:scale(2)}</style><div class=t></div>";
+    let (w, _h, rgba) = headless.load_and_render(html).expect("render");
+    let at = |x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    };
+    assert_eq!(at(20, 20), [255, 0, 0, 255]);
+    assert_eq!(at(100, 60), [255, 255, 255, 255]);
+}
+
+#[test]
+fn a9_rotate45_paints_rotated_pixels() {
+    // rotate(45deg) about the center origin: the top corner of the
+    // 10x10 box swings to the top vertex of the diamond, so the pixel
+    // just below that vertex is red while a near corner stays white.
+    let mut headless = HeadlessWebView::new((120, 80));
+    let html = "<style>body{margin:0}.t{width:10px;height:10px;background:#ff0000;transform:rotate(45deg)}</style><div class=t></div>";
+    let (w, _h, rgba) = headless.load_and_render(html).expect("render");
+    let at = |x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    };
+    // Center (5,5); top vertex near (5, -2); (5,1) is inside the diamond.
+    assert_eq!(at(5, 1), [255, 0, 0, 255]);
+    // Unrotated corner (0,0) lies outside the 45-degree diamond.
+    assert_eq!(at(0, 0), [255, 255, 255, 255]);
+}
+
+#[test]
+fn a9_singular_transform_paints_nothing() {
+    // scale(0) is singular: the box must vanish, never panic or smear.
+    let mut headless = HeadlessWebView::new((80, 60));
+    let html = "<style>body{margin:0;background:#ffffff}.t{width:20px;height:20px;background:#ff0000;transform:scale(0)}</style><div class=t></div>";
+    let (_w, _h, rgba) = headless.load_and_render(html).expect("render");
+    assert!(rgba.chunks(4).all(|p| p == [255, 255, 255, 255]));
+}
+
+#[test]
 fn d8_reader_extracts_article_skips_chrome() {
     let mut webview = WebViewBuilder::new().build().expect("build");
     webview

@@ -15,6 +15,13 @@ RELEASE.md.
   blocked regardless. Shell `--https-only` flag. F4 → IN_PROGRESS
   (E-020) — no PASS claimed; TLS-host upgrade success remains a
   follow-up.
+- **P4 follow-up leg (feat/p4-followup-affine, A9):** scale/rotate/skew
+  transforms now rasterize for real instead of bounds translation:
+  `PaintOp::Transformed` wraps local-space ops under the composed
+  affine, rasterized by inverse sampling (nearest texel); pure
+  translations keep the historical byte-identical path; singular
+  affines paint nothing. A9 stays IN_PROGRESS — no PASS claimed;
+  NOT verified until CI is green (fmt only locally).
 - **Android Update button (feat/update-button, M2 test leg):** visible
   `Update · v<versionName>` button under the address bar in
   `MainActivity`. Tapping it checks the latest GitHub release
