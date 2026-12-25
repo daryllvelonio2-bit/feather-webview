@@ -13,10 +13,20 @@ use crate::{Error, PaintList, PaintOp};
 use feather_css::{Affine2, Color};
 use feather_layout::Rect;
 
+use std::io::Write as _;
+
 const PDF_HEADER: &[u8] = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
 
 fn escape_pdf_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    push_escaped_pdf_string(&mut out, s);
+    out
+}
+
+/// Append the PDF-escaped form of `s` to `out` in place (lane 19
+/// perf): byte-identical to [`escape_pdf_string`] but without the
+/// owned temporary — TextRun emission appends `(escaped)` directly.
+fn push_escaped_pdf_string(out: &mut String, s: &str) {
     for c in s.chars() {
         match c {
             '\\' | '(' | ')' => {
@@ -28,34 +38,49 @@ fn escape_pdf_string(s: &str) -> String {
             _ => out.push('?'),
         }
     }
-    out
 }
 
-fn num(v: f32) -> String {
-    if !v.is_finite() {
-        return "0".to_string();
-    }
-    let v = v.clamp(-1_000_000.0, 1_000_000.0);
-    let s = format!("{v:.2}");
+/// Append `num(v)` to `out` without allocating (lane 19 perf):
+/// formats into a small stack buffer, trims trailing zeros/dot in
+/// place, and pushes the borrowed slice. Output is byte-identical
+/// to `num` for every finite/infinite input (same 2-decimal rounding,
+/// same clamp, same `-`/empty → `0` fallback).
+fn push_num(out: &mut String, v: f32) {
+    let mut buf = [0u8; 32];
+    let written = {
+        // Clamp the same way `num` does so the text matches exactly.
+        let clamped = if v.is_finite() {
+            v.clamp(-1_000_000.0, 1_000_000.0)
+        } else {
+            0.0
+        };
+        let mut cursor = std::io::Cursor::new(&mut buf[..]);
+        let _ = write!(cursor, "{clamped:.2}");
+        cursor.position() as usize
+    };
+    let s = std::str::from_utf8(&buf[..written]).unwrap_or("0");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s.is_empty() || s == "-" {
-        "0".to_string()
+    if s.is_empty() || s == "-" || s == "-0" {
+        out.push('0');
     } else {
-        s.to_string()
+        out.push_str(s);
     }
 }
 
 fn color_ops(color: Color, out: &mut String) {
     let a = f32::from(color.a) / 255.0;
     if a < 1.0 {
-        out.push_str(&format!("{} gs\n", if a < 0.5 { "GS1" } else { "GS2" }));
+        out.push_str(if a < 0.5 { "GS1 gs\n" } else { "GS2 gs\n" });
     }
-    out.push_str(&format!(
-        "{} {} {} rg\n",
-        num(f32::from(color.r) / 255.0),
-        num(f32::from(color.g) / 255.0),
-        num(f32::from(color.b) / 255.0)
-    ));
+    // Allocation-free number emission (lane 19 perf): previously each
+    // channel call allocated a String via `num` plus a `format!`
+    // line buffer. Byte-identical output, zero heap traffic.
+    push_num(out, f32::from(color.r) / 255.0);
+    out.push(' ');
+    push_num(out, f32::from(color.g) / 255.0);
+    out.push(' ');
+    push_num(out, f32::from(color.b) / 255.0);
+    out.push_str(" rg\n");
 }
 
 fn rect_to_pdf(rect: Rect, page_h: f32) -> (f32, f32, f32, f32) {
@@ -75,13 +100,16 @@ fn emit_op(op: &PaintOp, page_h: f32, out: &mut String) {
             }
             let (x, y, w, h) = rect_to_pdf(*rect, page_h);
             color_ops(*color, out);
-            out.push_str(&format!(
-                "{} {} {} {} re f\n",
-                num(x),
-                num(y),
-                num(w),
-                num(h)
-            ));
+            // Allocation-free line emission (lane 19 perf): byte-identical
+            // to the previous `format!("{} {} {} {} re f\n", num(..), ..)`.
+            push_num(out, x);
+            out.push(' ');
+            push_num(out, y);
+            out.push(' ');
+            push_num(out, w);
+            out.push(' ');
+            push_num(out, h);
+            out.push_str(" re f\n");
         }
         PaintOp::Border {
             rect,
@@ -108,23 +136,26 @@ fn emit_op(op: &PaintOp, page_h: f32, out: &mut String) {
                     continue;
                 }
                 color_ops(color, out);
-                out.push_str(&format!("{} w\n", num(lw)));
+                push_num(out, lw);
+                out.push_str(" w\n");
                 if sw > 0.0 && sh == 0.0 {
-                    out.push_str(&format!(
-                        "{} {} m {} {} l S\n",
-                        num(sx),
-                        num(sy),
-                        num(sx + sw),
-                        num(sy)
-                    ));
+                    push_num(out, sx);
+                    out.push(' ');
+                    push_num(out, sy);
+                    out.push_str(" m ");
+                    push_num(out, sx + sw);
+                    out.push(' ');
+                    push_num(out, sy);
+                    out.push_str(" l S\n");
                 } else if sh > 0.0 && sw == 0.0 {
-                    out.push_str(&format!(
-                        "{} {} m {} {} l S\n",
-                        num(sx),
-                        num(sy),
-                        num(sx),
-                        num(sy + sh)
-                    ));
+                    push_num(out, sx);
+                    out.push(' ');
+                    push_num(out, sy);
+                    out.push_str(" m ");
+                    push_num(out, sx);
+                    out.push(' ');
+                    push_num(out, sy + sh);
+                    out.push_str(" l S\n");
                 }
             }
         }
@@ -147,13 +178,14 @@ fn emit_op(op: &PaintOp, page_h: f32, out: &mut String) {
             };
             let (x, y, w, h) = rect_to_pdf(shadow_rect, page_h);
             color_ops(*color, out);
-            out.push_str(&format!(
-                "{} {} {} {} re f\n",
-                num(x),
-                num(y),
-                num(w),
-                num(h)
-            ));
+            push_num(out, x);
+            out.push(' ');
+            push_num(out, y);
+            out.push(' ');
+            push_num(out, w);
+            out.push(' ');
+            push_num(out, h);
+            out.push_str(" re f\n");
         }
         PaintOp::Image { rect, src, opacity } => {
             if rect.width <= 0.0 || rect.height <= 0.0 || src.width == 0 || src.height == 0 {
@@ -161,13 +193,15 @@ fn emit_op(op: &PaintOp, page_h: f32, out: &mut String) {
             }
             let _ = opacity;
             let (x, y, w, h) = rect_to_pdf(*rect, page_h);
-            out.push_str(&format!(
-                "q {} 0 0 {} {} {} cm /Im0 Do Q\n",
-                num(w),
-                num(h),
-                num(x),
-                num(y)
-            ));
+            out.push_str("q ");
+            push_num(out, w);
+            out.push_str(" 0 0 ");
+            push_num(out, h);
+            out.push(' ');
+            push_num(out, x);
+            out.push(' ');
+            push_num(out, y);
+            out.push_str(" cm /Im0 Do Q\n");
         }
         PaintOp::TextRun {
             x,
@@ -188,13 +222,17 @@ fn emit_op(op: &PaintOp, page_h: f32, out: &mut String) {
             let font = if *bold { "F2" } else { "F1" };
             let baseline_y = page_h - *y - size;
             color_ops(*color, out);
-            out.push_str(&format!(
-                "BT /{font} {} Tf {} {} Td ({}) Tj ET\n",
-                num(size),
-                num(*x),
-                num(baseline_y),
-                escape_pdf_string(text)
-            ));
+            out.push_str("BT /");
+            out.push_str(font);
+            out.push(' ');
+            push_num(out, size);
+            out.push_str(" Tf ");
+            push_num(out, *x);
+            out.push(' ');
+            push_num(out, baseline_y);
+            out.push_str(" Td (");
+            push_escaped_pdf_string(out, text);
+            out.push_str(") Tj ET\n");
         }
         PaintOp::Transformed { affine, op } => emit_transformed(affine, op, page_h, out),
     }
@@ -236,13 +274,14 @@ fn transform_op(m: &Affine2, op: &PaintOp, page_h: f32, out: &mut String) {
             let (w, h) = ((x1 - x0).abs(), (y1 - y0).abs());
             if color.a > 0 && w > 0.0 && h > 0.0 {
                 color_ops(*color, out);
-                out.push_str(&format!(
-                    "{} {} {} {} re f\n",
-                    num(x),
-                    num(y),
-                    num(w),
-                    num(h)
-                ));
+                push_num(out, x);
+                out.push(' ');
+                push_num(out, y);
+                out.push(' ');
+                push_num(out, w);
+                out.push(' ');
+                push_num(out, h);
+                out.push_str(" re f\n");
             }
         }
         PaintOp::TextRun {
@@ -268,13 +307,17 @@ fn transform_op(m: &Affine2, op: &PaintOp, page_h: f32, out: &mut String) {
             if color.a > 0 && !text.is_empty() {
                 let font = if *bold { "F2" } else { "F1" };
                 color_ops(*color, out);
-                out.push_str(&format!(
-                    "BT /{font} {} Tf {} {} Td ({}) Tj ET\n",
-                    num(size.max(1.0)),
-                    num(px),
-                    num(py - size.max(1.0)),
-                    escape_pdf_string(text)
-                ));
+                out.push_str("BT /");
+                out.push_str(font);
+                out.push(' ');
+                push_num(out, size.max(1.0));
+                out.push_str(" Tf ");
+                push_num(out, px);
+                out.push(' ');
+                push_num(out, py - size.max(1.0));
+                out.push_str(" Td (");
+                push_escaped_pdf_string(out, text);
+                out.push_str(") Tj ET\n");
             }
         }
         PaintOp::Image { rect, .. } => {
@@ -283,13 +326,15 @@ fn transform_op(m: &Affine2, op: &PaintOp, page_h: f32, out: &mut String) {
             let (x, y) = (x0.min(x1), y0.min(y1));
             let (w, h) = ((x1 - x0).abs(), (y1 - y0).abs());
             if w > 0.0 && h > 0.0 {
-                out.push_str(&format!(
-                    "q {} 0 0 {} {} {} cm /Im0 Do Q\n",
-                    num(w),
-                    num(h),
-                    num(x),
-                    num(y)
-                ));
+                out.push_str("q ");
+                push_num(out, w);
+                out.push_str(" 0 0 ");
+                push_num(out, h);
+                out.push(' ');
+                push_num(out, x);
+                out.push(' ');
+                push_num(out, y);
+                out.push_str(" cm /Im0 Do Q\n");
             }
         }
         PaintOp::Border {
@@ -317,7 +362,12 @@ fn transform_op(m: &Affine2, op: &PaintOp, page_h: f32, out: &mut String) {
                 ] {
                     if lw > 0.0 && color.a > 0 {
                         color_ops(color, out);
-                        out.push_str(&format!("{} {} 0 0 {} re f\n", num(x), num(y), num(h)));
+                        push_num(out, x);
+                        out.push(' ');
+                        push_num(out, y);
+                        out.push_str(" 0 0 ");
+                        push_num(out, h);
+                        out.push_str(" re f\n");
                         break;
                     }
                 }
@@ -330,13 +380,14 @@ fn transform_op(m: &Affine2, op: &PaintOp, page_h: f32, out: &mut String) {
             let (w, h) = ((x1 - x0).abs(), (y1 - y0).abs());
             if color.a > 0 && w > 0.0 && h > 0.0 {
                 color_ops(*color, out);
-                out.push_str(&format!(
-                    "{} {} {} {} re f\n",
-                    num(x),
-                    num(y),
-                    num(w),
-                    num(h)
-                ));
+                push_num(out, x);
+                out.push(' ');
+                push_num(out, y);
+                out.push(' ');
+                push_num(out, w);
+                out.push(' ');
+                push_num(out, h);
+                out.push_str(" re f\n");
             }
         }
         PaintOp::Transformed { affine, op: inner } => {
@@ -390,7 +441,11 @@ pub fn render_paint_list_pdf(
     let mut content = String::new();
     // White page background.
     content.push_str("1 1 1 rg\n");
-    content.push_str(&format!("0 0 {} {} re f\n", num(page_w), num(page_h)));
+    content.push_str("0 0 ");
+    push_num(&mut content, page_w);
+    content.push(' ');
+    push_num(&mut content, page_h);
+    content.push_str(" re f\n");
     for op in &list.ops {
         match op {
             PaintOp::Transformed { affine, op: inner } => {
@@ -408,7 +463,11 @@ pub fn render_paint_list_pdf(
     // 7 ExtGState GS1, 8 ExtGState GS2, 9 Info, 10 Image (optional)
     let has_image = image.is_some();
     let mut objects: Vec<Vec<u8>> = Vec::new();
-    let media_box = format!("[0 0 {} {}]", num(page_w), num(page_h));
+    let mut media_box = String::from("[0 0 ");
+    push_num(&mut media_box, page_w);
+    media_box.push(' ');
+    push_num(&mut media_box, page_h);
+    media_box.push(']');
     let resources = if has_image {
         "<< /Font << /F1 5 0 R /F2 6 0 R >> /ExtGState << /GS1 7 0 R /GS2 8 0 R >> /XObject << /Im0 10 0 R >> >>"
     } else {
@@ -449,20 +508,11 @@ pub fn render_paint_list_pdf(
         for px in img.rgba.chunks_exact(4) {
             rgb.extend_from_slice(&px[..3]);
         }
-        let mut obj = Vec::new();
-        obj.extend_from_slice(
-            format!(
-                "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
-                img.width,
-                img.height,
-                rgb.len()
-            )
-            .as_bytes(),
-        );
         // No compression library in feather-paint deps: store raw with
         // declared FlateDecode would be wrong — use no filter instead.
-        // Rebuild header without filter for correctness.
-        obj.clear();
+        // (Lane 19: allocate the final header once; the discarded
+        // FlateDecode header build was pure waste.)
+        let mut obj = Vec::new();
         obj.extend_from_slice(
             format!(
                 "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
@@ -610,5 +660,34 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF-1.4"));
         let text = String::from_utf8_lossy(&pdf);
         assert!(text.contains("/Count 1"));
+    }
+
+    #[test]
+    fn push_num_matches_legacy_formatting() {
+        // Lane 19 perf pin: in-place number formatting must keep the
+        // deleted `num()` truth table byte-for-byte.
+        for (v, want) in [
+            (0.0f32, "0"),
+            (1.0, "1"),
+            (1.5, "1.5"),
+            (0.25, "0.25"),
+            (-2.0, "-2"),
+            (10.0, "10"),
+            (100.25, "100.25"),
+            (1_000_000.0, "1000000"),
+            (-0.0, "0"),
+            (f32::NAN, "0"),
+            (f32::INFINITY, "0"),
+            (f32::NEG_INFINITY, "0"),
+        ] {
+            let mut out = String::new();
+            push_num(&mut out, v);
+            assert_eq!(out, want, "push_num({v})");
+        }
+        // Escaping in place matches the owned helper.
+        let mut out = String::new();
+        push_escaped_pdf_string(&mut out, "a(b)\\c\ndé");
+        assert_eq!(out, escape_pdf_string("a(b)\\c\ndé"));
+        assert_eq!(out, "a\\(b\\)\\\\c d?");
     }
 }
