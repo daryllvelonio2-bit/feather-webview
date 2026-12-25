@@ -305,20 +305,18 @@ fn uncacheable_status_and_missing_freshness_are_never_stored() {
 #[test]
 fn vary_partitions_entries_by_secondary_header() {
     let mut routes = HashMap::new();
-    routes.insert(
-        "/v".to_owned(),
-        Arc::new(|req: &CapturedRequest| {
-            let lang = req.header("accept-language").unwrap_or("none").to_owned();
-            (
-                200,
-                vec![
-                    ("Cache-Control".into(), "max-age=3600".into()),
-                    ("Vary".into(), "Accept-Language".into()),
-                ],
-                format!("lang={lang}").into_bytes(),
-            )
-        }),
-    );
+    let handler: Handler = Arc::new(|req: &CapturedRequest| {
+        let lang = req.header("accept-language").unwrap_or("none").to_owned();
+        (
+            200,
+            vec![
+                ("Cache-Control".into(), "max-age=3600".into()),
+                ("Vary".into(), "Accept-Language".into()),
+            ],
+            format!("lang={lang}").into_bytes(),
+        )
+    });
+    routes.insert("/v".to_owned(), handler);
     let server = serve(routes);
     let mut loader = loader();
     let en = vec![("Accept-Language".into(), "en".into())];

@@ -2149,15 +2149,18 @@ impl WebView {
     }
 
     /// C3 HTTP cache size in entries (host-only). `0` disables.
-    /// Without the `net` feature this is recorded-only (always
-    /// enabled-by-default `false`); the loader owns the store.
+    /// Without the `net` feature there is no loader store, so this
+    /// reports the mirrored default (256) — the loader owns the store.
     pub fn cache_max_entries(&self) -> usize {
         #[cfg(feature = "net")]
         if let Some(loader) = &self.loader {
             return loader.options().cache_max_entries;
         }
+        // No `net` feature: `feather_net` is unlinked (E0433 broke the
+        // `--no-default-features` static build). Mirror
+        // `feather_net::DEFAULT_CACHE_MAX_ENTRIES` as a literal.
         #[allow(unreachable_code)]
-        feather_net::DEFAULT_CACHE_MAX_ENTRIES
+        256
     }
 
     /// Set the C3 HTTP cache entry cap (host-only); resizes the
