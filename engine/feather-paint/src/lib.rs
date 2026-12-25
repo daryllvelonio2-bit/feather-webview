@@ -88,6 +88,17 @@ pub enum PaintOp {
         /// Bold flag.
         bold: bool,
     },
+    /// A9 affine-transformed op: rasterize `op` (in local/layout space)
+    /// under `affine` about the untransformed coordinate origin, so
+    /// scale/rotate/skew paint for real instead of bounds translation.
+    /// `op` is never itself a `Transformed`; nested transforms compose
+    /// into one affine in `build_paint_list_with_images`.
+    Transformed {
+        /// Local-to-device affine (includes any origin sandwich).
+        affine: feather_css::Affine2,
+        /// Wrapped local-space op.
+        op: Box<PaintOp>,
+    },
 }
 
 /// Ordered paint operations + damage rect (union of op rects).
@@ -137,6 +148,34 @@ pub fn build_paint_list_with_images(
     images: &HashMap<u32, Arc<ImageData>>,
 ) -> PaintList {
     let mut list = PaintList::default();
+    /// Affine damage bounds for an op rect under `m` (4-corner hull).
+    fn affine_bounds(rect: Rect, m: &feather_css::Affine2) -> Rect {
+        let corners = [
+            m.apply(rect.x, rect.y),
+            m.apply(rect.x + rect.width, rect.y),
+            m.apply(rect.x, rect.y + rect.height),
+            m.apply(rect.x + rect.width, rect.y + rect.height),
+        ];
+        let x1 = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+        let y1 = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+        let x2 = corners
+            .iter()
+            .map(|c| c.0)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let y2 = corners
+            .iter()
+            .map(|c| c.1)
+            .fold(f32::NEG_INFINITY, f32::max);
+        Rect {
+            x: x1,
+            y: y1,
+            width: (x2 - x1).max(0.0),
+            height: (y2 - y1).max(0.0),
+        }
+    }
+    fn is_pure_translation(m: &feather_css::Affine2) -> bool {
+        m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0
+    }
     fn walk(
         b: &LayoutBox,
         images: &HashMap<u32, Arc<ImageData>>,
@@ -144,51 +183,75 @@ pub fn build_paint_list_with_images(
         inherited_opacity: f32,
         inherited_tx: f32,
         inherited_ty: f32,
+        inherited_affine: feather_css::Affine2,
     ) {
         let opacity = inherited_opacity * b.opacity.clamp(0.0, 1.0);
-        // A9: translation-only paint application (scale/rotate stored on
-        // the box but rasterized as bounds translation in this leg).
-        let tx = inherited_tx + b.transform.e;
-        let ty = inherited_ty + b.transform.f;
+        // A9: pure translations keep the historical bounds-translation
+        // path byte-identical. Any scale/rotate/skew component (own or
+        // inherited) switches this subtree to one composed affine
+        // wrapping each op in local space (see `Transformed`).
+        let own = b.transform;
+        let composed = inherited_affine.mul(own);
+        let subtree_affine = !is_pure_translation(&composed);
+        let tx = if subtree_affine {
+            0.0
+        } else {
+            inherited_tx + own.e
+        };
+        let ty = if subtree_affine {
+            0.0
+        } else {
+            inherited_ty + own.f
+        };
         let prect = Rect {
             x: b.rect.x + tx,
             y: b.rect.y + ty,
             width: b.rect.width,
             height: b.rect.height,
         };
+        let lrect = b.rect;
+        let orect = if subtree_affine { lrect } else { prect };
+        let emit = |list: &mut PaintList, op: PaintOp, damage: Rect| {
+            if subtree_affine {
+                list.damage = union_rect(list.damage, affine_bounds(damage, &composed));
+                list.ops.push(PaintOp::Transformed {
+                    affine: composed,
+                    op: Box::new(op),
+                });
+            } else {
+                list.damage = union_rect(list.damage, damage);
+                list.ops.push(op);
+            }
+        };
         if b.visible {
             if let Some(shadow) = b.box_shadow {
                 let color = with_opacity(shadow.color, opacity);
                 if color.a > 0 {
-                    let shadow_rect = Rect {
-                        x: prect.x + shadow.offset_x - shadow.spread_radius,
-                        y: prect.y + shadow.offset_y - shadow.spread_radius,
-                        width: (prect.width + shadow.spread_radius * 2.0).max(0.0),
-                        height: (prect.height + shadow.spread_radius * 2.0).max(0.0),
-                    };
                     let blur = shadow.blur_radius.max(0.0);
                     let damage_rect = Rect {
-                        x: shadow_rect.x - blur,
-                        y: shadow_rect.y - blur,
-                        width: shadow_rect.width + blur * 2.0,
-                        height: shadow_rect.height + blur * 2.0,
+                        x: orect.x + shadow.offset_x - shadow.spread_radius - blur,
+                        y: orect.y + shadow.offset_y - shadow.spread_radius - blur,
+                        width: (orect.width + shadow.spread_radius * 2.0 + blur * 2.0).max(0.0),
+                        height: (orect.height + shadow.spread_radius * 2.0 + blur * 2.0).max(0.0),
                     };
-                    list.damage = union_rect(list.damage, damage_rect);
-                    list.ops.push(PaintOp::BoxShadow {
-                        rect: prect,
-                        offset_x: shadow.offset_x,
-                        offset_y: shadow.offset_y,
-                        blur_radius: blur,
-                        spread_radius: shadow.spread_radius,
-                        color,
-                    });
+                    emit(
+                        list,
+                        PaintOp::BoxShadow {
+                            rect: orect,
+                            offset_x: shadow.offset_x,
+                            offset_y: shadow.offset_y,
+                            blur_radius: blur,
+                            spread_radius: shadow.spread_radius,
+                            color,
+                        },
+                        damage_rect,
+                    );
                 }
             }
             if b.background.a > 0 {
                 let color = with_opacity(b.background, opacity);
                 if color.a > 0 {
-                    list.damage = union_rect(list.damage, prect);
-                    list.ops.push(PaintOp::FillRect { rect: prect, color });
+                    emit(list, PaintOp::FillRect { rect: orect, color }, orect);
                 }
             }
             let any_border =
@@ -200,45 +263,62 @@ pub fn build_paint_list_with_images(
                     with_opacity(b.border_color.2, opacity),
                     with_opacity(b.border_color.3, opacity),
                 );
-                list.damage = union_rect(list.damage, prect);
-                list.ops.push(PaintOp::Border {
-                    rect: prect,
-                    widths: b.border,
-                    colors,
-                });
+                emit(
+                    list,
+                    PaintOp::Border {
+                        rect: orect,
+                        widths: b.border,
+                        colors,
+                    },
+                    orect,
+                );
             }
             if matches!(b.kind, BoxKind::Block | BoxKind::Flex) {
                 if let Some(src) = images.get(&b.node) {
-                    list.damage = union_rect(list.damage, prect);
-                    list.ops.push(PaintOp::Image {
-                        rect: prect,
-                        src: Arc::clone(src),
-                        opacity,
-                    });
+                    emit(
+                        list,
+                        PaintOp::Image {
+                            rect: orect,
+                            src: Arc::clone(src),
+                            opacity,
+                        },
+                        orect,
+                    );
                 }
             }
             if b.kind == BoxKind::Text && !b.text.is_empty() {
                 let color = with_opacity(b.color, opacity);
                 if color.a > 0 {
-                    list.ops.push(PaintOp::TextRun {
-                        x: prect.x,
-                        y: prect.y,
-                        text: b.text.clone(),
-                        color,
-                        font_size: b.font_size,
-                        bold: b.bold,
-                    });
-                    list.damage = union_rect(list.damage, prect);
+                    emit(
+                        list,
+                        PaintOp::TextRun {
+                            x: orect.x,
+                            y: orect.y,
+                            text: b.text.clone(),
+                            color,
+                            font_size: b.font_size,
+                            bold: b.bold,
+                        },
+                        orect,
+                    );
                 }
             }
         }
         if b.kind != BoxKind::Text {
             for child in &b.children {
-                walk(child, images, list, opacity, tx, ty);
+                walk(child, images, list, opacity, tx, ty, composed);
             }
         }
     }
-    walk(root, images, &mut list, 1.0, 0.0, 0.0);
+    walk(
+        root,
+        images,
+        &mut list,
+        1.0,
+        0.0,
+        0.0,
+        feather_css::Affine2::IDENTITY,
+    );
     list
 }
 
@@ -305,6 +385,11 @@ pub fn translated(list: PaintList, dx: f32, dy: f32) -> PaintList {
                 color,
                 font_size,
                 bold,
+            },
+            // A9: scroll shifts device space — precompose into affine.
+            PaintOp::Transformed { affine, op } => PaintOp::Transformed {
+                affine: feather_css::Affine2::translate(dx, dy).mul(affine),
+                op,
             },
         });
     }
@@ -386,6 +471,10 @@ pub fn scaled(list: PaintList, scale: f32) -> PaintList {
                 color,
                 font_size: font_size * scale,
                 bold,
+            },
+            PaintOp::Transformed { affine, op } => PaintOp::Transformed {
+                affine: feather_css::Affine2::scale(scale, scale).mul(affine),
+                op,
             },
         });
     }
@@ -504,6 +593,9 @@ pub fn rasterize_with_background(
             } => {
                 draw_text_run(&mut pixels, w, h, *x, *y, text, *color, *font_size, *bold);
             }
+            PaintOp::Transformed { affine, op } => {
+                draw_transformed(&mut pixels, w, h, *affine, op);
+            }
         }
     }
     let mut out = Vec::with_capacity(w.saturating_mul(h).saturating_mul(4));
@@ -512,6 +604,256 @@ pub fn rasterize_with_background(
         out.extend_from_slice(&[r, g, b, a]);
     }
     out
+}
+
+/// Local-space bounds an op can paint into (device hull clipped before
+/// inverse sampling); `None` for zero-area text/image extents that
+/// still need checking at pixel level.
+fn op_local_bounds(op: &PaintOp) -> Rect {
+    match op {
+        PaintOp::FillRect { rect, .. }
+        | PaintOp::Border { rect, .. }
+        | PaintOp::Image { rect, .. } => *rect,
+        PaintOp::BoxShadow {
+            rect,
+            offset_x,
+            offset_y,
+            blur_radius,
+            spread_radius,
+            ..
+        } => Rect {
+            x: rect.x + offset_x - spread_radius - blur_radius,
+            y: rect.y + offset_y - spread_radius - blur_radius,
+            width: (rect.width + spread_radius * 2.0 + blur_radius * 2.0).max(0.0),
+            height: (rect.height + spread_radius * 2.0 + blur_radius * 2.0).max(0.0),
+        },
+        PaintOp::TextRun {
+            x,
+            y,
+            text,
+            font_size,
+            bold,
+            ..
+        } => {
+            // Generous: every glyph advances; ink can sit left of `x`
+            // (negative xmin), so pad by one em on the left.
+            let width: f32 = text
+                .chars()
+                .map(|ch| feather_text::glyph(ch, *font_size, *bold).advance)
+                .sum();
+            Rect {
+                x: x - font_size,
+                y: *y,
+                width: width + font_size,
+                height: font_size.max(1.0),
+            }
+        }
+        PaintOp::Transformed { .. } => Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        },
+    }
+}
+
+/// A9 affine rasterization by inverse sampling: render the wrapped op
+/// into a small local buffer at its natural size, then blit each device
+/// pixel through the inverse affine (nearest local texel, source-over).
+/// Singular/non-finite/oversized affines paint nothing (no panic).
+#[allow(clippy::too_many_lines)]
+fn draw_transformed(
+    pixels: &mut [u32],
+    buffer_w: usize,
+    buffer_h: usize,
+    affine: feather_css::Affine2,
+    op: &PaintOp,
+) {
+    let Some(inv) = affine.inverted() else {
+        return;
+    };
+    if matches!(op, PaintOp::Transformed { .. }) {
+        return;
+    }
+    // Local buffer covers the op's local bounds at 1:1.
+    let lb = op_local_bounds(op);
+    if !lb.x.is_finite()
+        || !lb.y.is_finite()
+        || !lb.width.is_finite()
+        || !lb.height.is_finite()
+        || lb.width <= 0.0
+        || lb.height <= 0.0
+    {
+        return;
+    }
+    const MAX_LOCAL_SIDE: i64 = 4096;
+    let lw = lb.width.ceil() as i64;
+    let lh = lb.height.ceil() as i64;
+    if lw <= 0 || lh <= 0 || lw > MAX_LOCAL_SIDE || lh > MAX_LOCAL_SIDE {
+        return;
+    }
+    let (lw_usize, lh_usize) = (lw as usize, lh as usize);
+    let mut local_pixels: Vec<u32> = vec![0; lw_usize.saturating_mul(lh_usize)];
+    let origin_x = lb.x;
+    let origin_y = lb.y;
+    // Render op shifted so local bounds start at (0,0).
+    let shifted_op = match op.clone() {
+        PaintOp::FillRect { rect, color } => PaintOp::FillRect {
+            rect: Rect {
+                x: rect.x - origin_x,
+                y: rect.y - origin_y,
+                ..rect
+            },
+            color,
+        },
+        PaintOp::Border {
+            rect,
+            widths,
+            colors,
+        } => PaintOp::Border {
+            rect: Rect {
+                x: rect.x - origin_x,
+                y: rect.y - origin_y,
+                ..rect
+            },
+            widths,
+            colors,
+        },
+        PaintOp::BoxShadow {
+            rect,
+            offset_x,
+            offset_y,
+            blur_radius,
+            spread_radius,
+            color,
+        } => PaintOp::BoxShadow {
+            rect: Rect {
+                x: rect.x - origin_x,
+                y: rect.y - origin_y,
+                ..rect
+            },
+            offset_x,
+            offset_y,
+            blur_radius,
+            spread_radius,
+            color,
+        },
+        PaintOp::Image { rect, src, opacity } => PaintOp::Image {
+            rect: Rect {
+                x: rect.x - origin_x,
+                y: rect.y - origin_y,
+                ..rect
+            },
+            src,
+            opacity,
+        },
+        PaintOp::TextRun {
+            x,
+            y,
+            text,
+            color,
+            font_size,
+            bold,
+        } => PaintOp::TextRun {
+            x: x - origin_x,
+            y: y - origin_y,
+            text,
+            color,
+            font_size,
+            bold,
+        },
+        PaintOp::Transformed { .. } => return,
+    };
+    let local_list = PaintList {
+        ops: vec![shifted_op],
+        damage: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: lb.width,
+            height: lb.height,
+        },
+    };
+    let w32 = u32::try_from(lw_usize).unwrap_or(u32::MAX);
+    let h32 = u32::try_from(lh_usize).unwrap_or(u32::MAX);
+    let rgba = rasterize_with_background(
+        &local_list,
+        w32,
+        h32,
+        Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        },
+    );
+    if rgba.len() != lw_usize.saturating_mul(lh_usize).saturating_mul(4) {
+        return;
+    }
+    for (i, px) in local_pixels.iter_mut().enumerate() {
+        let si = i * 4;
+        let Some(chunk) = rgba.get(si..si + 4) else {
+            return;
+        };
+        *px = pack_rgba(Color {
+            r: chunk[0],
+            g: chunk[1],
+            b: chunk[2],
+            a: chunk[3],
+        });
+    }
+    // Device hull of the local bounds, clipped to the buffer.
+    let corners = [
+        affine.apply(lb.x, lb.y),
+        affine.apply(lb.x + lb.width, lb.y),
+        affine.apply(lb.x, lb.y + lb.height),
+        affine.apply(lb.x + lb.width, lb.y + lb.height),
+    ];
+    if corners.iter().any(|c| !c.0.is_finite() || !c.1.is_finite()) {
+        return;
+    }
+    let dx1 = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+    let dy1 = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+    let dx2 = corners
+        .iter()
+        .map(|c| c.0)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let dy2 = corners
+        .iter()
+        .map(|c| c.1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let x0 = dx1.floor().max(0.0) as i64;
+    let y0 = dy1.floor().max(0.0) as i64;
+    let x1 = dx2.ceil().min(buffer_w as f32) as i64;
+    let y1 = dy2.ceil().min(buffer_h as f32) as i64;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (lx, ly) = inv.apply(x as f32 + 0.5, y as f32 + 0.5);
+            let sx = (lx - origin_x).floor() as i64;
+            let sy = (ly - origin_y).floor() as i64;
+            if sx < 0 || sy < 0 || sx >= lw || sy >= lh {
+                continue;
+            }
+            let sidx = (sy as usize)
+                .saturating_mul(lw_usize)
+                .saturating_add(sx as usize);
+            let Some(&src_px) = local_pixels.get(sidx) else {
+                continue;
+            };
+            let (r, g, b, a) = unpack_rgba(src_px);
+            if a == 0 {
+                continue;
+            }
+            let idx = (y as usize)
+                .saturating_mul(buffer_w)
+                .saturating_add(x as usize);
+            if let Some(dst) = pixels.get_mut(idx) {
+                *dst = blend_over(*dst, Color { r, g, b, a });
+            }
+        }
+    }
 }
 
 /// Blit a decoded image into `rect` with nearest-neighbor scaling and
@@ -1071,5 +1413,94 @@ mod tests {
         };
         assert_eq!(at(6, 4), [255, 0, 0, 255]);
         assert_eq!(at(1, 1), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a9_scaled_fill_rasterizes_via_transposed_op() {
+        // Direct Transformed op: 10x10 red fill scaled 2x about origin
+        // covers (15,15) but not (25,25); singular scale paints nothing.
+        let list = PaintList {
+            ops: vec![PaintOp::Transformed {
+                affine: feather_css::Affine2::scale(2.0, 2.0),
+                op: Box::new(PaintOp::FillRect {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 10.0,
+                        height: 10.0,
+                    },
+                    color: Color::rgb(255, 0, 0),
+                }),
+            }],
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 20.0,
+                height: 20.0,
+            },
+        };
+        let rgba = rasterize_with_background(&list, 30, 30, Color::rgb(255, 255, 255));
+        let at = |x: usize, y: usize| {
+            let i = (y * 30 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        assert_eq!(at(15, 15), [255, 0, 0, 255]);
+        assert_eq!(at(25, 25), [255, 255, 255, 255]);
+        let singular = PaintList {
+            ops: vec![PaintOp::Transformed {
+                affine: feather_css::Affine2::scale(0.0, 1.0),
+                op: Box::new(PaintOp::FillRect {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 10.0,
+                        height: 10.0,
+                    },
+                    color: Color::rgb(255, 0, 0),
+                }),
+            }],
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            },
+        };
+        let rgba2 = rasterize_with_background(&singular, 30, 30, Color::rgb(255, 255, 255));
+        assert!(rgba2.chunks(4).all(|p| p == [255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn a9_translated_and_scaled_shift_transformed_ops() {
+        let list = PaintList {
+            ops: vec![PaintOp::Transformed {
+                affine: feather_css::Affine2::scale(2.0, 2.0),
+                op: Box::new(PaintOp::FillRect {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 10.0,
+                        height: 10.0,
+                    },
+                    color: Color::rgb(255, 0, 0),
+                }),
+            }],
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 20.0,
+                height: 20.0,
+            },
+        };
+        let moved = translated(list.clone(), 3.0, 4.0);
+        assert!(matches!(
+            &moved.ops[0],
+            PaintOp::Transformed { affine, .. } if affine.e == 3.0 && affine.f == 4.0
+        ));
+        let zoomed = scaled(list, 2.0);
+        assert!(matches!(
+            &zoomed.ops[0],
+            PaintOp::Transformed { affine, .. } if affine.a == 4.0 && affine.d == 4.0
+        ));
     }
 }

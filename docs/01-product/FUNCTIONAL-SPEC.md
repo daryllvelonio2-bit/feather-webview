@@ -44,8 +44,10 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   percent-of-box translates, `transform-origin`) resolves to a paint-time
   affine; layout geometry unchanged. `transition`/`animation` parse and
   sample (`sample_animations`, timing functions incl. cubic-bezier);
-  `prefers-reduced-motion` returns base styles. Scale/rotate rasterize
-  as bounds translation in this leg (full affine rasterization later).
+  `prefers-reduced-motion` returns base styles. Pure translations paint
+  as bounds translation; any scale/rotate/skew component rasterizes by
+  inverse sampling under the composed affine (nearest texel; singular
+  affines paint nothing). Full 3D transforms remain out of scope.
 - FR-E6 DevTools (CDP subset): host-opt-in only (`devtools_enabled`,
   default off); `Runtime.evaluate`, `Page.navigate/reload/getTitle`,
   `DOM.getDocument/querySelector/getOuterHTML`, `*.enable` no-ops;
