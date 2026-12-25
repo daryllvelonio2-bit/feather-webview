@@ -498,9 +498,13 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: |
             set -e
-            APK=$(find mobile/android/app/build/outputs/apk/debug -name '*.apk' | head -n1)
-            echo "Installing $APK"
-            adb install -r "$APK"
+            # NOTE: the runner executes each line via a separate
+            # "/usr/bin/sh -c" (seen in run 51704659819 log), so shell
+            # variables do NOT persist across lines. Join with ";"
+            # and expand $APK in the same line (run 51704659819 died
+            # with "Installing " empty -> adb: filename doesn't end
+            # .apk). Also fail loudly if the APK is missing.
+            APK=$(find mobile/android/app/build/outputs/apk/debug -name '*.apk' | head -n1); [ -n "$APK" ] || { echo "ERROR: no debug APK found under mobile/android/app/build/outputs/apk/debug"; find mobile/android -name '*.apk' 2>/dev/null; exit 1; }; echo "Installing $APK"; adb install -r "$APK"
             adb shell am start -W -n org.feather.host/.MainActivity
             sleep 6
             adb shell pidof org.feather.host && echo "HOST_PROCESS_ALIVE"
