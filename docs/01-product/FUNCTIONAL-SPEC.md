@@ -53,7 +53,20 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   builder/setter `cache_max_entries` + `clear_cache()` are host-only
   (shell `--no-cache` clears before load). HTTP/2 (ureq is HTTP/1.1)
   and disk cache remain later C3 legs — cache hits are not PASS
-  evidence for the full C3 row.
+  evidence for the full C3 row. **Speedup follow-up (lane 10,
+  `feat/lane10-nextleg`):** the cache serving path is allocation-free
+  and single-pass — `Response::header` compares header names in place
+  (no lowercased copy), `Cache-Control` parsing borrows `&str` tokens
+  instead of allocating one `String` per directive, `vary_matches`
+  compares captured secondary values in place, `HttpCache::get` finds
+  hit/kept-validator and compacts stale entries in one pass with
+  incremental byte accounting (was four scans + a full byte recount),
+  and `parse_http_date`'s month/asctime handling borrows instead of
+  allocating. Observable cache behavior is unchanged (pinned by
+  `http_cache.rs` + new unit tests); a nightly Criterion bench
+  (`benches/benches/cache_hit.rs`, worst-case full 256-entry scan)
+  measures the hit path. Lossless optimization only (PERF §1.1a /
+  FR-X2): no pixel/behavior change; C3 stays IN_PROGRESS, no PASS.
 
 ## Shell (P3) — `browser/` app only; implemented via engine public API (FR-E/§1.1)
 > Shell acceptance criteria apply to the `feather-browser` app, never to engine

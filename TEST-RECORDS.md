@@ -107,7 +107,7 @@ P0:13 · P1:10 · P2:9 · P3:15 · P4:8 · P5:4 · none:1.
 |---|---|---|---|---|---|---|---|
 | C1 | HTTP/1.1 client, redirects, cookies | M/P2 | FR-C2, FR-C3 | integration vs local test server | PASS | E-013 | `feather-net` `Loader` (ureq, manual redirects ≤20 + loop detect, RFC 6265 jar: Domain/Path/Max-Age/Expires/Secure/HttpOnly, host-only vs domain, expiry/deletion); local TcpListener fixtures (`engine/feather-net/tests/http_server.rs`, `feather-webview/tests/net_http.rs`); CI run 51657675553 green |
 | C2 | HTTPS/TLS (rustls), cert errors UX | M/P2 | FR-C1 | integration (local TLS server, bad-cert fixture) | PASS | E-013 | ureq+rustls verify-always (webpki-roots, no insecure mode); cert failures map to `Error::Cert` → `CertError` event + block page in `feather-webview` (host override UX = shell P3); error-variant mapping unit-tested, live bad-cert TLS fixture remains a follow-up; CI run 51657675553 green |
-| C3 | HTTP/2, caching (disk/memory), compression | S/P2/P4 | FR-C3 | integration + bench (cache) | IN_PROGRESS | E-028 | P2/P3 memory-cache leg (E-028): bounded RFC 9111 subset `HttpCache` in `feather-net` (explicit freshness only, storable 200/301/404/410, no-store/no-cache/private/Authorization/Vary:* never stored/served, Set-Cookie stripped, LRU 256 entries/16 MiB); HTTP/2 + disk cache + revalidation + bench remain open — IN_PROGRESS only, no PASS |
+| C3 | HTTP/2, caching (disk/memory), compression | S/P2/P4 | FR-C3 | integration + bench (cache) | IN_PROGRESS | E-028, E-033 | P2/P3 memory-cache leg (E-028): bounded RFC 9111 subset `HttpCache` in `feather-net` (explicit freshness only, storable 200/301/404/410, no-store/no-cache/private/Authorization/Vary:* never stored/served, Set-Cookie stripped, LRU 256 entries/16 MiB); conditional revalidation merged PR #53; speedup follow-up (E-033, lane 10): allocation-free single-pass hit path (in-place header/CC-token/vary matching, one-pass `get` compaction with incremental bytes, borrowed date parsing) + nightly cache-hit bench — behavior unchanged, bench numbers pending first nightly; HTTP/2 + disk cache remain open — IN_PROGRESS only, no PASS |
 | C4 | `file://`, `data:`, `about:` URLs | M/P0/P2 | FR-C5 | integration + corpus | PASS | E-009 | P0 file leg PASS: `load_url` handles `about:blank`, `data:text/html` (plain+base64), `file://`/bare paths synchronously; relative `<img src>` resolves vs file base (64 MB cap); http(s) networking remains P2 (C1/C2) |
 | C5 | Downloads manager | S/P3 | FR-D4 (+ SECURITY drive-by executable-warning leg) | shell E2E (`browser/tests/`, incl. executable-download warning fixture) | NOT_STARTED | — | shell feature; engine stream hooks only |
 | C6 | Proxy support, custom UA | C/P3 | TBD — write before PASS | integration | NOT_STARTED | — | UA via builder option exists in API-SPEC |
@@ -505,6 +505,59 @@ ix count assertion — the fixture now filters real HTTP paths and treats the ex
 - Status: G4 stays IN_PROGRESS — no PASS claim. Full UAX#9/#29,
   color emoji, IME-composition rendering, vertical writing modes,
   corpus/manual legs remain open. CI pending at writing.
+
+### E-033 — 2026-12-25 — C3 cache-hit speedup — IN_PROGRESS (lane-10 leg; CI pending)
+
+- Leg: `feat/lane10-nextleg` on `origin/main` af13794 (#51 C5 merged);
+  rebased by merge onto `origin/main` 9bf6caa (#59 G5 merged) — only
+  `CHANGELOG.md` conflicted (C3 entry unioned with G5 entry); all
+  main G5/E5/E2/C5/E3/G4 code (flags/api_freeze) auto-merged intact.
+  Prior CI run 51860776134 SUCCESS was for pre-rebase head 2296d33
+  and is NOT cited for the rebased head.
+  Root approach: make the `feather-net` HTTP-cache serving path
+  allocation-free and single-pass with byte-identical observable
+  behavior — `Response::header` compares names in place (was a
+  lowercased `String` allocation per call); `Cache-Control` parsing
+  borrows `&str` tokens via `cache_control_directives` /
+  `cc_directive_value` / `cc_has` / `cache_control_has_token`
+  (was one `String` per directive on every lookup/store check);
+  `vary_matches` compares captured secondary values in place (was a
+  rebuilt allocating vector per candidate entry); `HttpCache::get`
+  finds the hit + kept stale-validator entry and compacts stale
+  entries in one pass with incremental byte accounting (was
+  position+retain+recompute+position — four scans and a full recount
+  per lookup; `remove_url` likewise, `recompute_bytes` deleted);
+  `parse_http_date` month matching is byte-wise case-insensitive and
+  the asctime branch reads borrowed tokens (was lowercased `String`
+  + `Vec` collect). Lossless optimization only (PERF §1.1a / FR-X2):
+  no pixel or behavior change; no public API change.
+- Test: new unit tests in `engine/feather-net/src/lib.rs` pinning
+  scanner semantics (`cache_control_token_scanner_matches_whole_directives`,
+  `cache_control_borrowed_directives_parse_like_before`,
+  `cache_request_no_store_scanner_covers_request_forms`,
+  `response_header_is_case_insensitive_without_allocation`,
+  `month_number_matches_case_insensitive_prefixes`,
+  `parse_http_date_formats_unchanged` (IMF/RFC850/asctime identical),
+  `fresh_until_and_cacheable_cc_behavior_unchanged`,
+  `vary_matches_in_place_preserves_captured_semantics`); existing
+  `engine/feather-net/tests/http_cache.rs` fixture suite pins hit /
+  eviction / revalidation behavior unchanged. New nightly Criterion
+  bench `benches/benches/cache_hit.rs` (worst-case full 256-entry
+  scan; asserts every iteration is a cache hit and the network hit
+  counter does not move) wired into the nightly `bench-smoke` job.
+  Local check limited to `cargo fmt --all` (AGENTS.md §2.2) — test
+  execution and bench numbers are CI-proven only. NOT verified until
+  CI/nightly green.
+- Row chosen: C3 (already IN_PROGRESS via E-028; dashboard on
+  9bf6caa: NOT_STARTED 17 · IN_PROGRESS 29 · PASS 19 · WAIVED 1 ·
+  DEFERRED 8, total 74 — unchanged by this rebase; C3 was already
+  IN_PROGRESS). E-030
+  is held by open PR #49 (E2 IPC) and E-032 by open PR #55 (D5
+  find-cursor), so this leg is E-033. Open PRs #49/#55/#57 untouched
+  (this leg touches `feather-net` + `benches/` + nightly only).
+- Status: C3 stays IN_PROGRESS — no PASS claim. HTTP/2 transport,
+  disk cache, compression negotiation, a quiet-machine bench run,
+  and manual QA remain open. CI pending at writing.
 
 ### E-028 — 2026-12-25 — C3 — IN_PROGRESS (memory HTTP cache leg; CI pending at writing)
 

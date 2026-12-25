@@ -698,15 +698,20 @@ fn draw_transformed(
     let mut local_pixels: Vec<u32> = vec![0; lw_usize.saturating_mul(lh_usize)];
     let origin_x = lb.x;
     let origin_y = lb.y;
-    // Render op shifted so local bounds start at (0,0).
-    let shifted_op = match op.clone() {
+    // Render op shifted so local bounds start at (0,0). Borrow the
+    // source op instead of cloning it whole: Copy payloads (rects,
+    // colors, floats) move out by value and only the owned fields
+    // that the shifted op actually needs (TextRun String, Image Arc)
+    // are cloned — one shallow clone instead of a full deep clone
+    // plus a discarded duplicate.
+    let shifted_op = match op {
         PaintOp::FillRect { rect, color } => PaintOp::FillRect {
             rect: Rect {
                 x: rect.x - origin_x,
                 y: rect.y - origin_y,
-                ..rect
+                ..*rect
             },
-            color,
+            color: *color,
         },
         PaintOp::Border {
             rect,
@@ -716,10 +721,10 @@ fn draw_transformed(
             rect: Rect {
                 x: rect.x - origin_x,
                 y: rect.y - origin_y,
-                ..rect
+                ..*rect
             },
-            widths,
-            colors,
+            widths: *widths,
+            colors: *colors,
         },
         PaintOp::BoxShadow {
             rect,
@@ -732,22 +737,22 @@ fn draw_transformed(
             rect: Rect {
                 x: rect.x - origin_x,
                 y: rect.y - origin_y,
-                ..rect
+                ..*rect
             },
-            offset_x,
-            offset_y,
-            blur_radius,
-            spread_radius,
-            color,
+            offset_x: *offset_x,
+            offset_y: *offset_y,
+            blur_radius: *blur_radius,
+            spread_radius: *spread_radius,
+            color: *color,
         },
         PaintOp::Image { rect, src, opacity } => PaintOp::Image {
             rect: Rect {
                 x: rect.x - origin_x,
                 y: rect.y - origin_y,
-                ..rect
+                ..*rect
             },
-            src,
-            opacity,
+            src: Arc::clone(src),
+            opacity: *opacity,
         },
         PaintOp::TextRun {
             x,
@@ -759,10 +764,10 @@ fn draw_transformed(
         } => PaintOp::TextRun {
             x: x - origin_x,
             y: y - origin_y,
-            text,
-            color,
-            font_size,
-            bold,
+            text: text.clone(),
+            color: *color,
+            font_size: *font_size,
+            bold: *bold,
         },
         PaintOp::Transformed { .. } => return,
     };
