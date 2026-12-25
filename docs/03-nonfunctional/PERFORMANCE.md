@@ -138,6 +138,7 @@ only via reviewed PRs.
 - Size check: release binary > budget → CI fail (script in `scripts/check-size.sh (planned, lands with the size-CI job at P0)`).
 - Bench regression: `cargo bench` smoke subset; >20% median regression flagged (manual review, not auto-fail initially).
 - Idle-CPU smoke: headless harness asserts no wakeups for 5 s after settle (Linux).
+- **RSS budget check (`scripts/check-rss.sh`, X3 leg):** parses the `IDLE_MEASURE` line from `idle-measure` (`engine_attributable_kb` = settled − empty VmRSS after frame-drop + `malloc_trim`) and fails closed on missing/malformed output. Hard gates: settled RSS ≤20 MB (§1.1, every PR) and engine-attributable ≤3 MB (§1, nightly quiet protocol; per-PR shared runners warn-only via `RSS_ENGINE_WARN_ONLY=1` — observed delta ~8 MB on ubuntu-latest). Budgets overridable via `RSS_ENGINE_BUDGET_KB`/`RSS_SETTLED_BUDGET_KB`; never weakened to make a run pass (AGENTS §4) — override only with a recorded ADR/reason.
 - **Heavy-page gate (§1.1):** settled RSS of the pinned heavy corpus ≤20 MB;
 - Cold-start + layout/paint legs (§1 table): cold-start <100/<300/<500 ms by mode and layout+paint <16 ms measured in the bench smoke job (fail on regression >20% median) — no longer manual-only.
   regression >10% vs last release fails CI until explained/fixed (waiver via ADR).

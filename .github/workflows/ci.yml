@@ -251,8 +251,14 @@ jobs:
       - name: X3 idle measurement (PERFORMANCE §3/§4 — settled RSS + idle CPU)
         run: |
           set -e
-          cargo run --release -p headless-render --bin idle-measure
-          echo "X3 idle numbers above (IDLE_MEASURE line); <=3MB is an over-empty-window engine claim — compare against the startup line in the same log"
+          PATH="$PWD/scripts:$PATH" cargo run --release -p headless-render --bin idle-measure | tee x3-idle.txt
+          # Budget gate (PERFORMANCE §1 <=3MB engine over empty; §1.1 <=20MB
+          # settled): settled RSS is hard-gated here; the <=3MB engine claim
+          # is runner-noise sensitive (settled delta ~8MB observed on shared
+          # runners), so per-PR it warns only (RSS_ENGINE_WARN_ONLY=1) and
+          # the hard <=3MB failure lands nightly (idle-cpu-60s job). Missing
+          # or malformed harness output still fails this job (fail-closed).
+          RSS_ENGINE_WARN_ONLY=1 bash scripts/check-rss.sh < x3-idle.txt
 
   size:
     name: size
