@@ -838,6 +838,31 @@ pub struct FindMatch {
     pub end: usize,
 }
 
+/// Result of one find-in-page search with an active cursor (D5, FR-D3):
+/// every match in document order plus the currently selected index.
+/// `current` is `Some(index)` only when `matches` is non-empty and a
+/// next/prev step (or the search itself) has selected a match; the
+/// shell renders its `current + 1 of total` count from these fields
+/// and highlights `matches[current]` (mapping the node to paint
+/// geometry is shell work — BOUNDARY §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindResults {
+    pub matches: Vec<FindMatch>,
+    pub current: Option<usize>,
+}
+
+impl FindResults {
+    /// Total number of matches (the `of N` in a find-bar count).
+    pub fn total(&self) -> usize {
+        self.matches.len()
+    }
+
+    /// Currently selected match, if any (index in `matches`).
+    pub fn current_match(&self) -> Option<&FindMatch> {
+        self.current.and_then(|i| self.matches.get(i))
+    }
+}
+
 /// Platform-neutral a11y node (G2). Hosts map role/name to platform APIs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct A11yNode {
@@ -864,11 +889,36 @@ pub struct LocalizedStrings {
     pub strings: std::collections::HashMap<String, String>,
 }
 
+/// Locales with a bundled partial table (G5). `en` is the complete
+/// fallback every other locale merges under; unknown primaries
+/// resolve to `en` (see [`canonical_locale`]).
+pub const BUILTIN_LOCALES: &[&str] = &["en", "de", "es"];
+
+/// Canonicalize a BCP-47-ish locale tag for the G5 resolver: trim,
+/// lowercase first subtag, `-`/`_` separators, empty/whitespace →
+/// `en`. Examples: `DE-AT` → `de`, `de_AT` → `de`, `es-419` → `es`,
+/// `fr` → `fr` (unknown primaries keep their tag so callers can audit
+/// them; table lookup falls back to `en`).
+pub fn canonical_locale(locale: &str) -> String {
+    let primary = locale
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if primary.is_empty() {
+        "en".to_string()
+    } else {
+        primary
+    }
+}
+
 /// Built-in string bundles (G5): en fallback always present; de/es are
 /// partial translations proving the externalization seam (shell loads
 /// real Fluent/gettext files from P3 per ACCESSIBILITY §5 — this leg
 /// ships the engine-side resolver + bundled en/de/es tables).
 pub fn builtin_strings(locale: &str) -> LocalizedStrings {
+    let canonical = canonical_locale(locale);
     let en: &[(&str, &str)] = &[
         ("tab.new", "New tab"),
         ("address.placeholder", "Search or enter address"),
@@ -898,7 +948,7 @@ pub fn builtin_strings(locale: &str) -> LocalizedStrings {
         ("forward", "Adelante"),
         ("reload", "Recargar"),
     ];
-    let base: &[(&str, &str)] = match locale.split(['-', '_']).next().unwrap_or("en") {
+    let base: &[(&str, &str)] = match canonical.as_str() {
         "de" => de,
         "es" => es,
         _ => en,
@@ -911,7 +961,7 @@ pub fn builtin_strings(locale: &str) -> LocalizedStrings {
         strings.insert(k.to_string(), v.to_string());
     }
     LocalizedStrings {
-        locale: locale.to_string(),
+        locale: canonical,
         strings,
     }
 }
@@ -933,6 +983,19 @@ impl LocalizedStrings {
             .filter(|k| !self.strings.contains_key(*k))
             .cloned()
             .collect()
+    }
+    /// Merge host/shell-supplied overrides on top (G5 loader seam):
+    /// override values win for their keys, new keys pass through,
+    /// empty keys are dropped (never stored, never panic). Overrides
+    /// cannot remove builtin keys — `get` still falls back to the
+    /// key itself for anything absent. The locale tag is kept.
+    pub fn with_overrides(mut self, overrides: &std::collections::HashMap<String, String>) -> Self {
+        for (key, value) in overrides {
+            if !key.trim().is_empty() {
+                self.strings.insert(key.clone(), value.clone());
+            }
+        }
+        self
     }
 }
 
@@ -1844,6 +1907,14 @@ pub struct WebView {
     /// tab order so a cursor stranded by JS DOM mutation reads as
     /// unfocused instead of pointing at a vanished node.
     focused_node_id: Option<feather_dom::NodeId>,
+    /// D5 find cursor (FR-D3): `(trimmed query, selected index,
+    /// snapshot of the matches the index refers to)`. Mirrors the G1
+    /// focus cursor: reset on every load and on `close`; the accessors
+    /// revalidate against a fresh `find_in_page` scan so a cursor
+    /// stranded by JS DOM mutation reads as no selection instead of
+    /// pointing at a vanished match. Highlight painting of the
+    /// selected match is shell work (BOUNDARY §4).
+    find_cursor: Option<(String, usize, Vec<FindMatch>)>,
     /// E5 custom protocol handlers keyed by lowercased scheme
     /// (without `:`). Host-registered via
     /// [`WebView::register_protocol_handler`]; consulted before the
@@ -1943,6 +2014,7 @@ impl WebView {
             min_font_size: sanitize_min_font_size(builder.min_font_size),
             proxy: builder.proxy.clone(),
             focused_node_id: None,
+            find_cursor: None,
             protocol_handlers: HashMap::new(),
             stylesheet_snapshot: feather_css::Stylesheet::default(),
             #[cfg(feature = "js")]
@@ -2440,6 +2512,9 @@ impl WebView {
         // focus (HTML autofocus processing). Stale ids from the
         // previous document can never leak into the new one.
         self.focused_node_id = autofocus_target(&self.document, &self.styles);
+        // D5 find cursor: stale matches from the previous document
+        // can never leak into the new one (mirrors the focus reset).
+        self.find_cursor = None;
         if let Some(title) = &found_title {
             if self.title.as_deref() != Some(title.as_str()) {
                 self.emit(WebViewEvent::TitleChanged(title.clone()));
@@ -2473,6 +2548,20 @@ impl WebView {
             let engine = self
                 .js_engine
                 .get_or_insert_with(feather_js::BoaEngine::new);
+            // Bridge the loaded document before evaluating so host
+            // evals (and CDP Runtime.evaluate) see the page even
+            // when it had no inline <script> (the load path only
+            // bridges when page scripts exist). Page mutations from
+            // earlier JS were already adopted into `self.document`,
+            // so re-bridging cannot drop page state.
+            {
+                let bridge_doc = self.document.clone_without_listeners();
+                engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_document(bridge_doc);
+            }
             // B7: seed the bridge partition before host eval so
             // `localStorage` in eval scripts sees the loaded page's
             // origin (not whatever a previous page left behind).
@@ -2485,6 +2574,24 @@ impl WebView {
                 }
             }
             let result = engine.eval(script);
+            // Adopt JS DOM mutations back into the host document
+            // (FR-B2 round-trip, same as page scripts): without
+            // this, `document()`/`find_current()` read stale text.
+            // Run even on script error — partial mutations count.
+            {
+                let mutated = engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .with_document_clone();
+                self.document = mutated;
+                self.styles = feather_css::compute_styles(
+                    &self.document,
+                    &self.stylesheet_snapshot,
+                    self.size.0,
+                );
+                apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+            }
             // B7: adopt mutations (eval is host-driven JS too) and
             // persist local areas when a data_dir is set.
             self.web_storage = engine
@@ -2529,6 +2636,17 @@ impl WebView {
             if !self.javascript_enabled {
                 return 0;
             }
+            let bridge_doc = self.document.clone_without_listeners();
+            {
+                let engine = self
+                    .js_engine
+                    .get_or_insert_with(feather_js::BoaEngine::new);
+                engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_document(bridge_doc);
+            }
             let mut ran = {
                 let engine = self
                     .js_engine
@@ -2537,6 +2655,23 @@ impl WebView {
                 engine.deliver_pending_ipc();
                 ran
             };
+            {
+                let engine = self
+                    .js_engine
+                    .get_or_insert_with(feather_js::BoaEngine::new);
+                let mutated = engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .with_document_clone();
+                self.document = mutated;
+                self.styles = feather_css::compute_styles(
+                    &self.document,
+                    &self.stylesheet_snapshot,
+                    self.size.0,
+                );
+                apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+            }
             // E2: invokes queued by timer scripts (incl. IPC result
             // deliveries) forward/reject here; answer deliveries ride
             // the timer queue, drained by a second turn inside this
@@ -2546,6 +2681,23 @@ impl WebView {
                 let ran2 = engine.run_event_loop_turn();
                 ran += ran2;
                 engine.deliver_pending_ipc();
+            }
+            {
+                let engine = self
+                    .js_engine
+                    .get_or_insert_with(feather_js::BoaEngine::new);
+                let mutated = engine
+                    .bridge()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .with_document_clone();
+                self.document = mutated;
+                self.styles = feather_css::compute_styles(
+                    &self.document,
+                    &self.stylesheet_snapshot,
+                    self.size.0,
+                );
+                apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
             }
             self.drain_ipc_invokes();
             // E3/H3: timers may have queued console output.
@@ -3083,6 +3235,7 @@ impl WebView {
         self.pending_permissions.clear();
         self.pending_ipc.clear();
         self.focused_node_id = None;
+        self.find_cursor = None;
         self.downloads.clear();
     }
 
@@ -3619,6 +3772,111 @@ impl WebView {
     /// engine leg supplies the matches only. Empty query => none.
     pub fn find_matches(&self, query: &str) -> Vec<FindMatch> {
         find_in_page(&self.document, &self.styles, query)
+    }
+
+    /// Run a find-in-page search and select the first match (D5,
+    /// FR-D3): stores the cursor, selects index 0 when there is at
+    /// least one match, and returns every match plus the selection so
+    /// the shell can render its count (`1 of N`) without rescanning.
+    /// An empty/whitespace-only query or a page with no matches
+    /// stores no cursor (`current` is `None`). Case-insensitive,
+    /// non-overlapping, per-text-node — same scan as
+    /// [`WebView::find_matches`]; highlight painting stays shell work.
+    pub fn find(&mut self, query: &str) -> FindResults {
+        let matches = self.find_matches(query);
+        let needle = query.trim().to_owned();
+        self.find_cursor = if matches.is_empty() || needle.is_empty() {
+            None
+        } else {
+            Some((needle, 0, matches.clone()))
+        };
+        FindResults {
+            current: self.find_cursor.as_ref().map(|(_, i, _)| *i),
+            matches,
+        }
+    }
+
+    /// Current find results (D5, FR-D3): the matches for the stored
+    /// query plus the selected index, revalidated against the live
+    /// document. When JS DOM mutation changed the matches since the
+    /// cursor was stored, the selection is clamped to the last live
+    /// match (or cleared when none remain) instead of pointing at a
+    /// vanished node — the G1 focus-cursor rule applied to find.
+    /// Before any [`WebView::find`], after a load/`close`, or for an
+    /// empty query this returns no matches and no selection.
+    pub fn find_current(&self) -> FindResults {
+        if self.closed {
+            return FindResults {
+                matches: Vec::new(),
+                current: None,
+            };
+        }
+        let Some((query, index, _snapshot)) = &self.find_cursor else {
+            return FindResults {
+                matches: Vec::new(),
+                current: None,
+            };
+        };
+        let matches = self.find_matches(query);
+        let current = if matches.is_empty() {
+            None
+        } else {
+            Some((*index).min(matches.len() - 1))
+        };
+        FindResults { matches, current }
+    }
+
+    /// Advance the find selection (D5, FR-D3): `false` = find-next,
+    /// `true` = find-previous, wrapping at both ends (no keyboard
+    /// trap, mirroring G1 `move_focus`). Returns the full results
+    /// with the newly selected index. With no stored search (no
+    /// prior [`WebView::find`], after a load/`close`, or an empty
+    /// query) this stores nothing and returns no matches. The shell
+    /// maps its find-bar next/prev keys here and highlights
+    /// `current_match()`.
+    pub fn find_step(&mut self, backward: bool) -> FindResults {
+        if self.closed {
+            self.find_cursor = None;
+            return FindResults {
+                matches: Vec::new(),
+                current: None,
+            };
+        }
+        let Some((query, index, _snapshot)) = &self.find_cursor else {
+            return FindResults {
+                matches: Vec::new(),
+                current: None,
+            };
+        };
+        let query = query.clone();
+        let index = *index;
+        let matches = self.find_matches(&query);
+        if matches.is_empty() {
+            self.find_cursor = None;
+            return FindResults {
+                matches,
+                current: None,
+            };
+        }
+        let clamped = index.min(matches.len() - 1);
+        let next = match (backward, clamped) {
+            (false, i) if i + 1 < matches.len() => i + 1,
+            (false, _) => 0,
+            (true, 0) => matches.len() - 1,
+            (true, i) => i - 1,
+        };
+        self.find_cursor = Some((query, next, matches.clone()));
+        FindResults {
+            matches,
+            current: Some(next),
+        }
+    }
+
+    /// Clear the find selection (D5, FR-D3): Esc / find-bar-close
+    /// path. The next [`WebView::find`] starts again at the first
+    /// match; [`WebView::find_step`] after a clear finds nothing.
+    pub fn clear_find(&mut self) {
+        self.find_cursor = None;
     }
 
     /// Sample the current page's animations at `elapsed_ms` (A9).

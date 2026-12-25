@@ -1269,17 +1269,29 @@ fn global_set_timeout(
 /// `tagName`, `textContent`, `classList`, `style`, `appendChild`,
 /// `addEventListener` (B2/B3 subset).
 fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue> {
-    let (tag, id_attr, class_attr, text) = with_bridge(|bridge| {
+    let (tag, id_attr, class_attr) = with_bridge(|bridge| {
         bridge.with_document(|d| {
             (
                 d.tag_name(id).to_owned(),
                 d.get_attr(id, "id").unwrap_or("").to_owned(),
                 d.get_attr(id, "class").unwrap_or("").to_owned(),
-                d.text_content(id),
             )
         })
     })
     .unwrap_or_default();
+    // `textContent` is a live accessor (B2 setter leg, D5): the
+    // getter reads the bridged document at access time and the
+    // setter writes through `set_text_content` (version bump), so
+    // `el.textContent = '…'` mutates the DOM the host adopts after
+    // eval instead of shadowing a stale snapshot property.
+    let text_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_text_get))
+            .name(js_string!("get textContent"))
+            .build();
+    let text_setter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_text_set))
+            .name(js_string!("set textContent"))
+            .build();
 
     let class_list = ObjectInitializer::new(ctx)
         // `this` inside classList methods is the classList object
@@ -1324,10 +1336,11 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             js_string!(class_attr),
             Attribute::all(),
         )
-        .property(
+        .accessor(
             js_string!("textContent"),
-            js_string!(text),
-            Attribute::all(),
+            Some(text_getter),
+            Some(text_setter),
+            Attribute::CONFIGURABLE,
         )
         .property(
             js_string!("__nodeId"),
@@ -1360,6 +1373,38 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         ctx,
     )?;
     Ok(JsValue::from(obj))
+}
+
+/// `textContent` getter (B2/D5): live read from the bridged
+/// document via the wrapper's `__nodeId` marker.
+fn elem_text_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let text =
+        with_bridge(|bridge| bridge.with_document(|d| d.text_content(id))).unwrap_or_default();
+    Ok(JsValue::from(js_string!(text)))
+}
+
+/// `textContent` setter (B2/D5): writes through to the bridged
+/// document (`set_text_content` bumps version, clears children,
+/// installs one text node) so host-side find/layout see the
+/// mutation after eval adoption.
+fn elem_text_set(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let value = arg_dom_string(args, 0, ctx);
+    let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_text_content(id, &value)));
+    Ok(JsValue::undefined())
 }
 
 fn classlist_contains(
@@ -1685,6 +1730,39 @@ mod tests {
                 .expect("eval"),
             "null"
         );
+    }
+
+    #[test]
+    fn textcontent_setter_writes_through_to_document() {
+        // B2/D5: `el.textContent = '…'` must mutate the bridged
+        // Document (getter re-reads live), not shadow a snapshot.
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let body = doc.append_element(0, "body", vec![]).expect("body");
+        let div = doc
+            .append_element(body, "div", vec![("id".to_owned(), "main".to_owned())])
+            .expect("div");
+        doc.append_text(div, "Hello").expect("text");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        engine
+            .eval("document.querySelector('#main').textContent = 'tick'")
+            .expect("eval");
+        assert_eq!(
+            engine
+                .eval("document.querySelector('#main').textContent")
+                .expect("eval"),
+            "\"tick\""
+        );
+        let live = engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .with_document_clone();
+        assert_eq!(live.text_content(div), "tick");
     }
 
     #[test]

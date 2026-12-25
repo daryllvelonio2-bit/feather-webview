@@ -25,6 +25,18 @@ RELEASE.md.
   semantics. HTTP/2, disk cache and a quiet-machine bench remain open.
   CI-only verification (no local builds per AGENTS.md §2.2; `cargo fmt`
   only).
+- **G5 localized UI strings shell leg (feat/p3-nextleg23-g5-i18n):**
+  `canonical_locale()` + `BUILTIN_LOCALES` normalize locale tags
+  (`DE-AT`/`de_AT`/padded → bundled `de`, unknown/empty → `en`) so
+  case/region never silently falls back; `LocalizedStrings::
+  with_overrides()` merges host-supplied `{key:value}` tables (blank
+  keys skipped). Shell `feather-browser` validates `--locale=`,
+  `--strings=PATH` loads a JSON override file merged over
+  `builtin_strings(locale)`, `--dump-strings` prints the merged
+  table (sorted `key<TAB>value`) and exits. Fluent/gettext files,
+  plural/date-number formatting, and settings persistence of the
+  override path remain follow-ups. G5 stays IN_PROGRESS — no PASS
+  claimed. CI-only verification (cargo fmt only locally).
 - **E2 JS↔host IPC engine + shell leg (feat/p3-nextleg17-e2-ipc, IN_PROGRESS — pending CI, E-030):**
   `window.feather.invoke(method, args)` queues a page→host invoke
   (JSON args, 16 MB cap) drained after load/`eval`/event-loop turn;
@@ -113,6 +125,18 @@ RELEASE.md.
   NOT verified until CI is green (code-only leg; `cargo fmt` only
   locally). Shell E2E, manual QA, `x5_checks` manual legs, and the
   FR-X1 both-schemes corpus remain follow-ups — G3 IN_PROGRESS only.
+- **D5 find cursor engine + shell leg (feat/p3-lane7-d5-findcursor):**
+  `WebView::find()` selects the first match and returns
+  `FindResults { matches, current }` (total + selected index) over
+  the existing case-insensitive scan; `find_step(backward)` moves
+  the selection with wraparound; `find_current()` revalidates
+  against the live document (JS DOM mutation clamps/clears a
+  stranded selection); `clear_find()` drops the cursor; reset on
+  load/`close` mirroring the G1 focus cursor. Shell `--find=`
+  prints offsets + `find: I of N`; `--find-next`/`--find-prev` step
+  before printing (both = usage error). D5 stays IN_PROGRESS only
+  (E-029) — no PASS claimed; highlight painting, windowed find bar,
+  and shell E2E remain follow-ups.
 - **C3 in-memory HTTP cache engine + shell leg (feat/p3-nextleg10-c3-cache, IN_PROGRESS — pending CI, E-028 renumbered after E-026 G3 + E-027 B7 on origin/main d57ad88):**
   bounded RFC 9111-subset `HttpCache` in `feather-net` — only final GET
   responses with explicit freshness (`max-age`/`s-maxage`, future
