@@ -98,6 +98,16 @@ RELEASE.md.
   records (E-027) — no PASS claimed; `storage` events, eviction UX,
   and file-backed sessions remain follow-ups. CI-only verification
   (no local builds per AGENTS.md §2.2; `cargo fmt` only).
+- **E3/H3 console capture engine+shell leg
+  (feat/p3-nextleg12-e3-console, IN_PROGRESS — pending CI):** page
+  `console.log/info/warn/error/debug` queues on the feather-js
+  bridge (1024-entry / 16 Ki chars caps) and drains to the host as
+  `WebViewEvent::Console` after load/`eval`/event-loop turn, in
+  order, exactly once (FR-E2); page-script errors queue a Console
+  error while the load still finishes (FR-B1); JS-disabled pages
+  emit nothing (FR-B5). Shell `--console` prints `level: text`.
+  E3 + H3 → IN_PROGRESS (E-029; renumbered E-026→E-029 after E-026 G3 + E-027 B7 + E-028 C3 on origin/main 524737a) — no PASS claimed; console
+  pane/dev-overlay UI remains a shell follow-up.
 - **F5 Permissions engine + shell leg (feat/p3-nextleg4-f5-permissions):**
   `PermissionPolicy`/`PermissionDecision` (Prompt/Granted/Denied,
   deny-by-default with prompt, SECURITY §6) keyed by
