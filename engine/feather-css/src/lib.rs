@@ -290,6 +290,7 @@ impl Affine2 {
         f: 0.0,
     };
     /// self * other (apply other first, then self).
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(self, o: Self) -> Self {
         Self {
             a: self.a * o.a + self.c * o.b,
@@ -541,7 +542,7 @@ impl TimingFunction {
             TimingFunction::CubicBezier(a, b, c, d) => (*a, *b, *c, *d),
         })
     }
-    /// Eased progress for linear progress `t` in [0,1].
+    /// Eased progress for linear progress `t` in \[0,1\].
     pub fn apply(&self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         let Some((x1, y1, x2, y2)) = self.points() else {
@@ -1780,8 +1781,8 @@ pub fn parse_stylesheet(css: &str, viewport_width: u32) -> Stylesheet {
                 let inner = parse_stylesheet(&block, viewport_width);
                 rules.extend(inner.rules);
                 keyframes.extend(inner.keyframes);
-            } else if prelude_lower.starts_with("@keyframes") {
-                let name = prelude_lower["@keyframes".len()..]
+            } else if let Some(stripped) = prelude_lower.strip_prefix("@keyframes") {
+                let name = stripped
                     .trim()
                     .trim_matches(|c| c == '"' || c == '\'')
                     .to_string();
@@ -2437,13 +2438,9 @@ fn parse_transform(value: &str) -> Option<TransformList> {
     let mut rest = v;
     while !rest.trim().is_empty() {
         rest = rest.trim();
-        let Some(open) = rest.find('(') else {
-            return None;
-        };
+        let open = rest.find('(')?;
         let name = rest[..open].trim().to_ascii_lowercase();
-        let Some(close_rel) = rest[open..].find(')') else {
-            return None;
-        };
+        let close_rel = rest[open..].find(')')?;
         let close = open + close_rel;
         let args_str = &rest[open + 1..close];
         let args: Vec<String> = split_top_level_commas(args_str);
@@ -2752,7 +2749,7 @@ pub fn sample_animation(
 }
 
 /// Transition progress for `property` at `elapsed_ms` (A9).
-/// Returns eased t in [0,1], or 1.0 when no transition applies.
+/// Returns eased t in \[0,1\], or 1.0 when no transition applies.
 pub fn transition_progress(style: &ComputedStyle, property: &str, elapsed_ms: f32) -> f32 {
     if !elapsed_ms.is_finite() || elapsed_ms <= 0.0 {
         return 0.0;
