@@ -347,11 +347,10 @@ impl LocalizedStrings {
     pub fn get_or<'a>(&'a self, key: &'a str) -> &'a str {
         self.strings.get(key).map(String::as_str).unwrap_or(key)
     }
+    /// Localized string for `key`, or the key itself when absent
+    /// (missing translations surface as their key, never empty).
     pub fn get(&self, key: &str) -> &str {
-        self.strings
-            .get(key)
-            .map(String::as_str)
-            .unwrap_or_default()
+        self.strings.get(key).map(String::as_str).unwrap_or(key)
     }
     /// Keys present in en but missing in this locale (externalization audit).
     pub fn missing_keys(&self) -> Vec<String> {
