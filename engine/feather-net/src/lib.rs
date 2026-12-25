@@ -236,8 +236,69 @@ impl ThirdPartyCookies {
 /// (`co.uk`) are deliberately not special-cased in this leg — both
 /// sides of every comparison use the same approximation, so the
 /// error is symmetric (documented limitation, F3 leg).
+/// Borrowed registrable-domain view (lane 17): the slice of the
+/// trimmed, bracket-stripped host holding the last two non-empty
+/// labels — or the whole host for IP literals / empty / single-label
+/// hosts, exactly like [`registrable_domain`]. Returns `None` only
+/// for the empty-label shape (`a..b`, trailing dot), where the
+/// original joins the labels with a single dot and no plain slice
+/// is equal to that result; callers fall back to the allocating
+/// path there so observable behavior is byte-identical.
+fn registrable_range(host: &str) -> Option<std::ops::Range<usize>> {
+    let h = host.trim().trim_matches(['[', ']']);
+    if h.is_empty() || h.parse::<std::net::IpAddr>().is_ok() {
+        return Some(0..h.len());
+    }
+    let mut last: Option<std::ops::Range<usize>> = None;
+    let mut second_last: Option<std::ops::Range<usize>> = None;
+    let mut count = 0usize;
+    let mut plain = true;
+    let mut start = 0usize;
+    // Byte scan: '.' is ASCII and never appears inside a multi-byte
+    // UTF-8 sequence, so label boundaries are char boundaries.
+    for (i, b) in h.bytes().enumerate() {
+        if b == b'.' {
+            if i == start {
+                plain = false;
+            }
+            count += 1;
+            if i > start {
+                second_last = last.take();
+                last = Some(start..i);
+            }
+            start = i + 1;
+        }
+    }
+    if start >= h.len() {
+        // Trailing dot (or empty host, handled above): an empty
+        // final label exists unless the host has no labels at all.
+        if h.is_empty() {
+            return Some(0..0);
+        }
+        plain = false;
+    } else {
+        count += 1;
+        second_last = last.take();
+        last = Some(start..h.len());
+    }
+    match count {
+        0 => Some(0..h.len()),
+        1 => last,
+        _ if plain => Some(second_last?.start..last?.end),
+        _ => None,
+    }
+}
+
 pub fn registrable_domain(host: &str) -> String {
-    let host = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    // Speedup (lane 17): one allocation for the lowercase result on
+    // the common path instead of a lowercased copy + label vec +
+    // formatted copy per call. The empty-label shape keeps the
+    // original allocating logic below (byte-identical output).
+    let trimmed = host.trim().trim_matches(['[', ']']);
+    if let Some(range) = registrable_range(host) {
+        return trimmed[range].to_ascii_lowercase();
+    }
+    let host = trimmed.to_ascii_lowercase();
     if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() {
         return host;
     }
@@ -253,12 +314,30 @@ pub fn registrable_domain(host: &str) -> String {
 /// registrable domains). Hosts are case-insensitive; empty/invalid
 /// inputs never match (deny-by-default for cross-site checks).
 pub fn same_site(host: &str, top_host: &str) -> bool {
-    let host = host.trim().to_ascii_lowercase();
-    let top = top_host.trim().to_ascii_lowercase();
+    // Speedup (lane 17): zero-allocation ASCII case-insensitive
+    // compares — no lowercased copies, no registrable-domain
+    // strings — on the per-cookie/per-subresource F3 hot path.
+    // Inputs differing only in case were already equal after the
+    // original lowercasing; non-ASCII bytes compare exactly here
+    // (same result as lowercasing both sides), and the
+    // empty-label shapes keep the original allocating path via
+    // `registrable_domain` so behavior is byte-identical.
+    let host = host.trim();
+    let top = top_host.trim();
     if host.is_empty() || top.is_empty() {
         return false;
     }
-    host == top || registrable_domain(&host) == registrable_domain(&top)
+    if host.eq_ignore_ascii_case(top) {
+        return true;
+    }
+    match (registrable_range(host), registrable_range(top)) {
+        (Some(a), Some(b)) => {
+            let ah = host.trim().trim_matches(['[', ']']);
+            let bh = top.trim().trim_matches(['[', ']']);
+            ah[a].eq_ignore_ascii_case(&bh[b])
+        }
+        _ => registrable_domain(host) == registrable_domain(top),
+    }
 }
 
 /// A completed GET response (final hop, after redirects).
@@ -1641,6 +1720,30 @@ mod tests {
         Url::parse(text).expect("valid test url")
     }
 
+    /// Straight transcription of the pre-lane-17 allocating
+    /// `registrable_domain`/`same_site`, used as the lossless oracle.
+    fn registrable_reference(host: &str) -> String {
+        let host = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+        if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() {
+            return host;
+        }
+        let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+        match labels.len() {
+            0 => host,
+            1 => labels[0].to_owned(),
+            _ => format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]),
+        }
+    }
+
+    fn same_site_reference(host: &str, top_host: &str) -> bool {
+        let host = host.trim().to_ascii_lowercase();
+        let top = top_host.trim().to_ascii_lowercase();
+        if host.is_empty() || top.is_empty() {
+            return false;
+        }
+        host == top || registrable_reference(&host) == registrable_reference(&top)
+    }
+
     fn set(jar: &mut CookieJar, header: &str, from: &str) {
         jar.set_from_headers(&[("set-cookie".into(), header.into())], &url(from));
     }
@@ -1802,6 +1905,51 @@ mod tests {
         assert!(!same_site("example.test", ""));
         assert_eq!(registrable_domain("WWW.Example.Test"), "example.test");
         assert_eq!(registrable_domain("localhost"), "localhost");
+
+        // Lane 17: borrowed slicing must be byte-identical to the
+        // allocating path on every shape, incl. empty labels,
+        // trailing dots, brackets, whitespace, and case.
+        for host in [
+            "www.example.test",
+            "EXAMPLE.TEST",
+            "example.test.",
+            ".example.test",
+            "a..b.test",
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            "  cdn.Example.Test  ",
+            "",
+            ".",
+            "..",
+            "a.",
+            ".a",
+            "a.b.c.d",
+        ] {
+            let expected = {
+                let h = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+                if h.is_empty() || h.parse::<std::net::IpAddr>().is_ok() {
+                    h.clone()
+                } else {
+                    let labels: Vec<&str> = h.split('.').filter(|l| !l.is_empty()).collect();
+                    match labels.len() {
+                        0 => h.clone(),
+                        1 => labels[0].to_owned(),
+                        _ => format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]),
+                    }
+                }
+            };
+            assert_eq!(registrable_domain(host), expected, "host {host:?}");
+            assert_eq!(
+                same_site(host, "Example.Test"),
+                same_site_reference(host, "Example.Test"),
+                "same_site {host:?}"
+            );
+        }
+        // Case-only differences and bracket/trim shapes match.
+        assert!(same_site("CDN.EXAMPLE.TEST", "www.example.test"));
+        assert!(same_site("[example.test]", "example.test"));
+        assert!(!same_site("a..b.test", "example.test"));
 
         // Blocked jar: cross-site store + send denied, first-party ok.
         let mut jar = CookieJar::new();
