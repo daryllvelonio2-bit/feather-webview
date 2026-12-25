@@ -61,6 +61,19 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-D1 Tabs: open/close/reorder/duplicate/restore; crash of one tab ≠ app crash (P4 isolation) or clear error (pre-P4).
 - FR-D2 History/bookmarks persist across restarts (**SQLite** for history via rusqlite, JSON tree for bookmarks, atomic writes per DATA-MODEL §5).
 - FR-D3 Find-in-page: highlight all, count, next/prev, case-insensitive.
+  Engine leg (D5 cursor): `WebView::find(query)` selects the first
+  match and returns `FindResults { matches, current }` (total +
+  selected index) over the same case-insensitive scan as
+  `find_matches()`; `find_step(backward)` moves the selection with
+  wraparound; `find_current()` revalidates against the live document
+  (JS DOM mutation clamps or clears a stranded selection, never a
+  stale index); `clear_find()` drops the cursor. The cursor resets
+  on every load and on `close`, mirroring the G1 focus cursor.
+  Shell `--find=` prints offsets + `find: I of N`; `--find-next`/
+  `--find-prev` step before printing (both together = usage error).
+  Highlight painting of all/selected matches, the windowed find bar,
+  and shell E2E remain follow-ups — D5 stays IN_PROGRESS, no PASS
+  claim.
 - FR-D4 Downloads: progress, pause/cancel, open-when-done, save-dialog.
 - FR-D5 Zoom 25–500%, per-origin memory optional.
 - FR-D7 Settings/profiles/themes (D7 leg): shell-owned settings

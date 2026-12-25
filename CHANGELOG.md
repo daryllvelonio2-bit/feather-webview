@@ -58,6 +58,18 @@ RELEASE.md.
   NOT verified until CI is green (code-only leg; `cargo fmt` only
   locally). Shell E2E, manual QA, `x5_checks` manual legs, and the
   FR-X1 both-schemes corpus remain follow-ups — G3 IN_PROGRESS only.
+- **D5 find cursor engine + shell leg (feat/p3-lane7-d5-findcursor):**
+  `WebView::find()` selects the first match and returns
+  `FindResults { matches, current }` (total + selected index) over
+  the existing case-insensitive scan; `find_step(backward)` moves
+  the selection with wraparound; `find_current()` revalidates
+  against the live document (JS DOM mutation clamps/clears a
+  stranded selection); `clear_find()` drops the cursor; reset on
+  load/`close` mirroring the G1 focus cursor. Shell `--find=`
+  prints offsets + `find: I of N`; `--find-next`/`--find-prev` step
+  before printing (both = usage error). D5 stays IN_PROGRESS only
+  (E-029) — no PASS claimed; highlight painting, windowed find bar,
+  and shell E2E remain follow-ups.
 - **C3 in-memory HTTP cache engine + shell leg (feat/p3-nextleg10-c3-cache, IN_PROGRESS — pending CI, E-028 renumbered after E-026 G3 + E-027 B7 on origin/main d57ad88):**
   bounded RFC 9111-subset `HttpCache` in `feather-net` — only final GET
   responses with explicit freshness (`max-age`/`s-maxage`, future

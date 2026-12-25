@@ -596,6 +596,31 @@ pub struct FindMatch {
     pub end: usize,
 }
 
+/// Result of one find-in-page search with an active cursor (D5, FR-D3):
+/// every match in document order plus the currently selected index.
+/// `current` is `Some(index)` only when `matches` is non-empty and a
+/// next/prev step (or the search itself) has selected a match; the
+/// shell renders its `current + 1 of total` count from these fields
+/// and highlights `matches[current]` (mapping the node to paint
+/// geometry is shell work — BOUNDARY §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindResults {
+    pub matches: Vec<FindMatch>,
+    pub current: Option<usize>,
+}
+
+impl FindResults {
+    /// Total number of matches (the `of N` in a find-bar count).
+    pub fn total(&self) -> usize {
+        self.matches.len()
+    }
+
+    /// Currently selected match, if any (index in `matches`).
+    pub fn current_match(&self) -> Option<&FindMatch> {
+        self.current.and_then(|i| self.matches.get(i))
+    }
+}
+
 /// Platform-neutral a11y node (G2). Hosts map role/name to platform APIs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct A11yNode {
@@ -1595,6 +1620,14 @@ pub struct WebView {
     /// tab order so a cursor stranded by JS DOM mutation reads as
     /// unfocused instead of pointing at a vanished node.
     focused_node_id: Option<feather_dom::NodeId>,
+    /// D5 find cursor (FR-D3): `(trimmed query, selected index,
+    /// snapshot of the matches the index refers to)`. Mirrors the G1
+    /// focus cursor: reset on every load and on `close`; the accessors
+    /// revalidate against a fresh `find_in_page` scan so a cursor
+    /// stranded by JS DOM mutation reads as no selection instead of
+    /// pointing at a vanished match. Highlight painting of the
+    /// selected match is shell work (BOUNDARY §4).
+    find_cursor: Option<(String, usize, Vec<FindMatch>)>,
     stylesheet_snapshot: feather_css::Stylesheet,
     /// B7 Web Storage (WHATWG): origin-partitioned local/session
     /// areas. Local areas mirror `<data_dir>/storage/local.json`
@@ -1667,6 +1700,7 @@ impl WebView {
             min_font_size: sanitize_min_font_size(builder.min_font_size),
             proxy: builder.proxy.clone(),
             focused_node_id: None,
+            find_cursor: None,
             stylesheet_snapshot: feather_css::Stylesheet::default(),
             #[cfg(feature = "js")]
             web_storage: feather_js::WebStorage {
@@ -2052,6 +2086,9 @@ impl WebView {
         // focus (HTML autofocus processing). Stale ids from the
         // previous document can never leak into the new one.
         self.focused_node_id = autofocus_target(&self.document, &self.styles);
+        // D5 find cursor: stale matches from the previous document
+        // can never leak into the new one (mirrors the focus reset).
+        self.find_cursor = None;
         if let Some(title) = &found_title {
             if self.title.as_deref() != Some(title.as_str()) {
                 self.emit(WebViewEvent::TitleChanged(title.clone()));
@@ -2425,6 +2462,7 @@ impl WebView {
         self.closed = true;
         self.pending_permissions.clear();
         self.focused_node_id = None;
+        self.find_cursor = None;
     }
 
     /// Whether JavaScript is enabled for this webview.
@@ -2898,6 +2936,111 @@ impl WebView {
     /// engine leg supplies the matches only. Empty query => none.
     pub fn find_matches(&self, query: &str) -> Vec<FindMatch> {
         find_in_page(&self.document, &self.styles, query)
+    }
+
+    /// Run a find-in-page search and select the first match (D5,
+    /// FR-D3): stores the cursor, selects index 0 when there is at
+    /// least one match, and returns every match plus the selection so
+    /// the shell can render its count (`1 of N`) without rescanning.
+    /// An empty/whitespace-only query or a page with no matches
+    /// stores no cursor (`current` is `None`). Case-insensitive,
+    /// non-overlapping, per-text-node — same scan as
+    /// [`WebView::find_matches`]; highlight painting stays shell work.
+    pub fn find(&mut self, query: &str) -> FindResults {
+        let matches = self.find_matches(query);
+        let needle = query.trim().to_owned();
+        self.find_cursor = if matches.is_empty() || needle.is_empty() {
+            None
+        } else {
+            Some((needle, 0, matches.clone()))
+        };
+        FindResults {
+            current: self.find_cursor.as_ref().map(|(_, i, _)| *i),
+            matches,
+        }
+    }
+
+    /// Current find results (D5, FR-D3): the matches for the stored
+    /// query plus the selected index, revalidated against the live
+    /// document. When JS DOM mutation changed the matches since the
+    /// cursor was stored, the selection is clamped to the last live
+    /// match (or cleared when none remain) instead of pointing at a
+    /// vanished node — the G1 focus-cursor rule applied to find.
+    /// Before any [`WebView::find`], after a load/`close`, or for an
+    /// empty query this returns no matches and no selection.
+    pub fn find_current(&self) -> FindResults {
+        if self.closed {
+            return FindResults {
+                matches: Vec::new(),
+                current: None,
+            };
+        }
+        let Some((query, index, _snapshot)) = &self.find_cursor else {
+            return FindResults {
+                matches: Vec::new(),
+                current: None,
+            };
+        };
+        let matches = self.find_matches(query);
+        let current = if matches.is_empty() {
+            None
+        } else {
+            Some((*index).min(matches.len() - 1))
+        };
+        FindResults { matches, current }
+    }
+
+    /// Advance the find selection (D5, FR-D3): `false` = find-next,
+    /// `true` = find-previous, wrapping at both ends (no keyboard
+    /// trap, mirroring G1 `move_focus`). Returns the full results
+    /// with the newly selected index. With no stored search (no
+    /// prior [`WebView::find`], after a load/`close`, or an empty
+    /// query) this stores nothing and returns no matches. The shell
+    /// maps its find-bar next/prev keys here and highlights
+    /// `current_match()`.
+    pub fn find_step(&mut self, backward: bool) -> FindResults {
+        if self.closed {
+            self.find_cursor = None;
+            return FindResults {
+                matches: Vec::new(),
+                current: None,
+            };
+        }
+        let Some((query, index, _snapshot)) = &self.find_cursor else {
+            return FindResults {
+                matches: Vec::new(),
+                current: None,
+            };
+        };
+        let query = query.clone();
+        let index = *index;
+        let matches = self.find_matches(&query);
+        if matches.is_empty() {
+            self.find_cursor = None;
+            return FindResults {
+                matches,
+                current: None,
+            };
+        }
+        let clamped = index.min(matches.len() - 1);
+        let next = match (backward, clamped) {
+            (false, i) if i + 1 < matches.len() => i + 1,
+            (false, _) => 0,
+            (true, 0) => matches.len() - 1,
+            (true, i) => i - 1,
+        };
+        self.find_cursor = Some((query, next, matches.clone()));
+        FindResults {
+            matches,
+            current: Some(next),
+        }
+    }
+
+    /// Clear the find selection (D5, FR-D3): Esc / find-bar-close
+    /// path. The next [`WebView::find`] starts again at the first
+    /// match; [`WebView::find_step`] after a clear finds nothing.
+    pub fn clear_find(&mut self) {
+        self.find_cursor = None;
     }
 
     /// Sample the current page's animations at `elapsed_ms` (A9).

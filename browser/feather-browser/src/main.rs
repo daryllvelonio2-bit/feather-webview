@@ -29,7 +29,9 @@ Options:
   --headless               render without a window (foundation stub)
   --dump-dom               print the DOM of the loaded page (P0)
   --reader                 print reader-mode text and exit (D8)
-  --find=QUERY             print find-in-page match offsets and exit (D5)
+  --find=QUERY             print find-in-page match offsets, count and current selection, and exit (D5)
+  --find-next              with --find: advance selection one match (wraps) before printing (D5)
+  --find-prev              with --find: move selection back one match (wraps) before printing (D5)
   --focus-order            print Tab-order node ids and exit (G1)
   --history                print shell history (newest first) and exit (D4)
   --bookmarks              print shell bookmarks and exit (D4)
@@ -67,6 +69,8 @@ struct Options {
     dump_dom: bool,
     reader: bool,
     find: Option<String>,
+    find_next: bool,
+    find_prev: bool,
     focus_order: bool,
     history: bool,
     bookmarks: bool,
@@ -111,6 +115,10 @@ fn parse_args(args: &[String]) -> Result<Options, ()> {
             opts.reader = true;
         } else if let Some(v) = arg.strip_prefix("--find=") {
             opts.find = Some(v.to_owned());
+        } else if arg == "--find-next" {
+            opts.find_next = true;
+        } else if arg == "--find-prev" {
+            opts.find_prev = true;
         } else if arg == "--focus-order" {
             opts.focus_order = true;
         } else if arg == "--history" {
@@ -423,11 +431,28 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // D5 find leg (shell): engine matches only; the windowed find bar
-    // (next/prev, highlight painting) lands with the P3 shell UI.
+    // D5 find leg (shell): engine cursor only (count + next/prev);
+    // the windowed find bar and highlight painting land with the
+    // P3 shell UI. --find-next/--find-prev step the selection
+    // (wrapping) before printing; both together is a usage error
+    // (exit 2) — silently picking one direction would lie.
     if let Some(query) = &opts.find {
-        for m in webview.find_matches(query) {
+        if opts.find_next && opts.find_prev {
+            eprintln!("feather-browser: --find-next and --find-prev are mutually exclusive");
+            return ExitCode::from(2);
+        }
+        let mut results = webview.find(query);
+        if opts.find_next {
+            results = webview.find_step(false);
+        } else if opts.find_prev {
+            results = webview.find_step(true);
+        }
+        for m in &results.matches {
             println!("{}:{}..{}", m.node, m.start, m.end);
+        }
+        match results.current {
+            Some(index) => println!("find: {} of {}", index + 1, results.total()),
+            None => println!("find: 0 of {}", results.total()),
         }
         return ExitCode::SUCCESS;
     }
@@ -691,6 +716,29 @@ mod tests {
         assert!(!plain.history);
         assert!(!plain.bookmarks);
         assert!(!plain.bookmark);
+    }
+
+    #[test]
+    fn parses_d5_find_flags() {
+        // D5 shell leg: --find=<query> plus optional --find-next/
+        // --find-prev stepping; absent → no find dump.
+        let opts = parse_args(&[
+            "--find=needle".into(),
+            "--find-next".into(),
+            "https://example.org".into(),
+        ])
+        .expect("parse");
+        assert_eq!(opts.find.as_deref(), Some("needle"));
+        assert!(opts.find_next);
+        assert!(!opts.find_prev);
+        let opts =
+            parse_args(&["--find-prev".into(), "https://example.org".into()]).expect("parse");
+        assert!(opts.find_prev);
+        assert!(!opts.find_next);
+        let plain = parse_args(&["https://example.org".into()]).expect("parse");
+        assert!(plain.find.is_none());
+        assert!(!plain.find_next);
+        assert!(!plain.find_prev);
     }
 
     #[test]
