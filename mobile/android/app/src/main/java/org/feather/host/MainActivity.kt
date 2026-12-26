@@ -106,6 +106,7 @@ class MainActivity : Activity() {
     private var trackersLabel: TextView? = null
     private var httpsOnly: Boolean = true
     private var allowThirdPartyCookies: Boolean = false
+    private var highContrast: Boolean = false
     private var textScalePct: Int = 100
     private val globalHistory: MutableList<String> = mutableListOf()
     private var scaleDetector: ScaleGestureDetector? = null
@@ -810,6 +811,7 @@ class MainActivity : Activity() {
             "Third-party cookies",
             "Downloads",
             if (privateMode) "Private tabs: on" else "Private tabs: off",
+            if (highContrast) "High contrast: on" else "High contrast: off",
             "Check for updates · v" + currentVersionName(),
             "New tab",
         )
@@ -842,7 +844,8 @@ class MainActivity : Activity() {
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
-                    11 -> checkForUpdate()
+                    11 -> toggleContrast()
+                    12 -> checkForUpdate()
                     else -> openTab()
                 }
             }
@@ -1057,6 +1060,19 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun toggleContrast() {
+        val tab = activeTab ?: return
+        highContrast = !highContrast
+        savePrefs()
+        nativeSetContrast(tab.handle, if (highContrast) "more" else "no-preference")
+        Toast.makeText(
+            this,
+            if (highContrast) "High contrast on" else "High contrast off",
+            Toast.LENGTH_SHORT,
+        ).show()
+        render()
+    }
+
     private fun showTrackersDialog() {
         AlertDialog.Builder(this)
             .setTitle("Trackers blocked")
@@ -1122,6 +1138,7 @@ class MainActivity : Activity() {
         activeIndex = tabs.lastIndex
         nativeSetHttpsOnly(handle, if (httpsOnly) 1 else 0)
         nativeSetColorScheme(handle, if (darkMode) "dark" else "light")
+        nativeSetContrast(handle, if (highContrast) "more" else "no-preference")
         nativeSetTextScale(handle, textScalePct / 100f)
         nativeSetThirdPartyCookies(handle, if (allowThirdPartyCookies) 1 else 0)
         nativeSetDownloadsEnabled(handle, if (isPrivate) 0 else 1)
@@ -1235,6 +1252,7 @@ class MainActivity : Activity() {
         trackersBlocked += 1
         if (url.isNotBlank() && url != HOME_URL && !tab.isPrivate) {
             globalHistory.add(url)
+            persistHistory()
             refreshRecents()
         }
         syncTab(tab)
@@ -1810,6 +1828,11 @@ class MainActivity : Activity() {
     private fun prefs(): SharedPreferences =
         getSharedPreferences("feather_prefs", Context.MODE_PRIVATE)
 
+    private fun persistHistory() {
+        val joined = globalHistory.takeLast(200).joinToString("\n")
+        prefs().edit().putString("globalHistory", joined).apply()
+    }
+
     private fun loadPrefs() {
         val sp = prefs()
         darkMode = sp.getBoolean("darkMode", false)
@@ -1817,6 +1840,12 @@ class MainActivity : Activity() {
         allowThirdPartyCookies = sp.getBoolean("allowThirdPartyCookies", false)
         textScalePct = sp.getInt("textScalePct", 100)
         privateMode = sp.getBoolean("privateMode", false)
+        highContrast = sp.getBoolean("highContrast", false)
+        val hist = sp.getString("globalHistory", "") ?: ""
+        if (hist.isNotBlank()) {
+            globalHistory.clear()
+            globalHistory.addAll(hist.split("\n").filter { it.isNotBlank() })
+        }
     }
 
     private fun savePrefs() {
@@ -1826,6 +1855,7 @@ class MainActivity : Activity() {
             .putBoolean("allowThirdPartyCookies", allowThirdPartyCookies)
             .putInt("textScalePct", textScalePct)
             .putBoolean("privateMode", privateMode)
+            .putBoolean("highContrast", highContrast)
             .apply()
     }
 
@@ -1871,6 +1901,7 @@ class MainActivity : Activity() {
     private external fun nativeFindStep(handle: Long, backward: Int): String?
     private external fun nativeClearFind(handle: Long): Int
     private external fun nativeSetColorScheme(handle: Long, value: String): Int
+    private external fun nativeSetContrast(handle: Long, value: String): Int
     private external fun nativeReload(handle: Long): Int
     private external fun nativeScrollOffset(handle: Long): Float
     private external fun nativeSetHttpsOnly(handle: Long, on: Int): Int

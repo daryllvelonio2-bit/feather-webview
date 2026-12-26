@@ -699,6 +699,26 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetSize(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetContrast(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    value: jstring,
+) -> jint {
+    let Some(value) = jstring_to_string(&mut env, value) else {
+        return -1;
+    };
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        let pref = feather_webview::ContrastPreference::from_host_value(&value);
+        webview.set_contrast_preference(pref);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetPaused(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,

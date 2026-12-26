@@ -980,6 +980,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of Swift/Kotlin/Rust on any target, gesture interplay, Files/share presentation, DM polling on device, X3 protocol. Phone runs `d15b639`; CI jobs remain the compile proof when builds resume.
 - Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
 
+### E-074 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (High-contrast pref wiring + persisted global history; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `792405a` (E-073) plus this tick. **NOT verified: zero CI/cargo/gradle/xcodebuild runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean; seam counts (Kotlin 30 externals all resolve, JNI 33 defs; iOS C 31 = Swift silgen 31).
+- Result (code landed, unverified): (1) G3 high-contrast end-to-end: engine `set_contrast_preference` already existed; JNI `nativeSetContrast` + C `feather_set_contrast` added (`ContrastPreference::from_host_value`); Android dots-menu toggle (persisted `highContrast`, inherited by new tabs, renders immediately) and Swift Aa-menu toggle (`setContrast` + refresh). (2) Global-history persistence: `globalHistory` saved on every recorded load (`persistHistory`, newline-joined, last 200) and restored in `loadPrefs` at `onCreate` (private tabs still excluded). Dots-menu indices re-verified (0 Find … 10 Private, 11 Contrast, 12 Updates, else New tab). All rows **IN_PROGRESS** \u2014 **no PASS claimed**.
+- NOT verified (honest): compilation of Swift/Kotlin/Rust on any target, contrast media flipping on device/simulator, prefs/history restore across restarts, X3 protocol. Phone runs `d15b639`; CI jobs remain the compile proof when builds resume.
+- Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |

@@ -234,6 +234,22 @@ pub extern "C" fn feather_set_size(handle: *mut c_void, width: u32, height: u32)
     })
 }
 
+/// Set G3 contrast preference from host value ("more"/"custom"/"no-preference").
+#[unsafe(no_mangle)]
+pub extern "C" fn feather_set_contrast(handle: *mut c_void, value: *const c_char) -> c_int {
+    let Some(value) = cstr_to_string(value) else {
+        return -1;
+    };
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        let pref = feather_webview::ContrastPreference::from_host_value(&value);
+        webview.set_contrast_preference(pref);
+        0
+    })
+}
+
 /// Set zoom scale (hosts clamp display-side; engine clamps 0.25-5.0).
 #[unsafe(no_mangle)]
 pub extern "C" fn feather_set_zoom(handle: *mut c_void, scale: f32) -> c_int {

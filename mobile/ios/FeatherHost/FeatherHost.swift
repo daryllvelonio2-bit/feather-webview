@@ -31,6 +31,7 @@ typealias FeatherHandle = UnsafeMutableRawPointer
 @_silgen_name("feather_find_rects") func feather_find_rects(_ handle: FeatherHandle?) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("feather_set_text_scale") func feather_set_text_scale(_ handle: FeatherHandle?, _ scale: Float) -> Int32
 @_silgen_name("feather_set_color_scheme") func feather_set_color_scheme(_ handle: FeatherHandle?, _ value: UnsafePointer<CChar>?) -> Int32
+@_silgen_name("feather_set_contrast") func feather_set_contrast(_ handle: FeatherHandle?, _ value: UnsafePointer<CChar>?) -> Int32
 @_silgen_name("feather_reload") func feather_reload(_ handle: FeatherHandle?) -> Int32
 @_silgen_name("feather_scroll_offset") func feather_scroll_offset(_ handle: FeatherHandle?) -> Float
 @_silgen_name("feather_set_https_only") func feather_set_https_only(_ handle: FeatherHandle?, _ on: Int32) -> Int32
@@ -57,6 +58,7 @@ final class FeatherTab: ObservableObject {
     @Published var httpsOnly = true
     @Published var allowCookies = false
     @Published var dark = false
+    @Published var highContrast = false
     @Published var textScale: Double = 1.0
     var history: [String] = []
     var forwardHistory: [String] = []
@@ -168,6 +170,11 @@ final class FeatherTab: ObservableObject {
         dark = on
         let value = on ? "dark" : "light"
         _ = value.withCString { feather_set_color_scheme(handle, $0) }
+    }
+    func setContrast(_ on: Bool) {
+        highContrast = on
+        let value = on ? "more" : "no-preference"
+        _ = value.withCString { feather_set_contrast(handle, $0) }
     }
     func setHttps(_ on: Bool) { httpsOnly = on; _ = feather_set_https_only(handle, on ? 1 : 0) }
     func syncHttps() { httpsOnly = feather_get_https_only(handle) != 0 }
@@ -325,6 +332,7 @@ struct FeatherHostView: View {
                         Button("Text \(Int(s * 100))%") { tab.setTextScale(s) }
                     }
                     Button(tab.dark ? "Light mode" : "Dark mode") { tab.setDark(!tab.dark); refreshRender() }
+                    Button(tab.highContrast ? "High contrast: on" : "High contrast: off") { tab.setContrast(!tab.highContrast); refreshRender() }
                     Button(tab.httpsOnly ? "HTTPS-only: on" : "HTTPS-only: off") { tab.setHttps(!tab.httpsOnly); tab.reload() }
                     Button(tab.allowCookies ? "Cookies: allow" : "Cookies: block") { tab.setCookies(!tab.allowCookies) }
                 }
