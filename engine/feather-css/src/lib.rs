@@ -2511,7 +2511,7 @@ fn parse_compound(text: &str) -> Option<Compound> {
     // from `text`, so its lifetime must be tied to `text` alone --
     // a closure with two input refs gets the wrong elided lifetime
     // (CI run 51878724125: "lifetime may not live long enough").
-    fn read_ident<'t>(bytes: &[u8], text: &'t str, i: &mut usize) -> String {
+    fn read_ident(bytes: &[u8], text: &str, i: &mut usize) -> String {
         // CSS identifier with backslash escapes (Tailwind utilities
         // such as `.sm\:m-1`, `.w-1\/2`, `.\32 xl`): `\X` yields the
         // literal character X; `\HHHHHH ` (1–6 hex digits + optional
@@ -2639,7 +2639,6 @@ fn parse_compound(text: &str) -> Option<Compound> {
             // Rightmost compound: split on top-level combinators and
             // take the last non-empty piece.
             let mut inner_depth = 0i32;
-            let mut last_start = 0usize;
             let mut last = chunk;
             let cbytes = chunk.as_bytes();
             for (idx, &b) in cbytes.iter().enumerate() {
@@ -2647,8 +2646,7 @@ fn parse_compound(text: &str) -> Option<Compound> {
                     b'(' | b'[' => inner_depth += 1,
                     b')' | b']' => inner_depth -= 1,
                     b'>' | b'+' | b'~' if inner_depth == 0 => {
-                        last_start = idx + 1;
-                        last = chunk[last_start..].trim();
+                        last = chunk[idx + 1..].trim();
                     }
                     _ => {}
                 }
@@ -2772,27 +2770,19 @@ fn parse_compound(text: &str) -> Option<Compound> {
                         i = close + 1;
                     }
                     "where" => {
-                        let Some(arg) = read_paren_arg(bytes, text, &mut i) else {
-                            return None;
-                        };
+                        let arg = read_paren_arg(bytes, text, &mut i)?;
                         pseudos.push(Pseudo::Where(parse_inner_compounds(arg)));
                     }
                     "is" => {
-                        let Some(arg) = read_paren_arg(bytes, text, &mut i) else {
-                            return None;
-                        };
+                        let arg = read_paren_arg(bytes, text, &mut i)?;
                         pseudos.push(Pseudo::Is(parse_inner_compounds(arg)));
                     }
                     "not" => {
-                        let Some(arg) = read_paren_arg(bytes, text, &mut i) else {
-                            return None;
-                        };
+                        let arg = read_paren_arg(bytes, text, &mut i)?;
                         pseudos.push(Pseudo::Not(parse_inner_compounds(arg)));
                     }
                     "has" => {
-                        let Some(arg) = read_paren_arg(bytes, text, &mut i) else {
-                            return None;
-                        };
+                        let arg = read_paren_arg(bytes, text, &mut i)?;
                         let trimmed = arg.trim();
                         let child_only = trimmed.starts_with('>');
                         let inner_arg = if child_only {
@@ -3415,6 +3405,7 @@ fn parse_media_length_px(value: &str) -> Option<f32> {
 /// - `(width <op> LEN)` / `(LEN <op> width)` — single comparison
 /// - `(LEN1 <op1> width <op2> LEN2)` — chained range
 /// - bare `(hover)` / `(pointer)` — true (fine pointer present)
+///
 /// Anything else (including `>=` in the wrong direction that would
 /// invert, `>`/`>=` chains with three terms, unknown features)
 /// returns `false`.

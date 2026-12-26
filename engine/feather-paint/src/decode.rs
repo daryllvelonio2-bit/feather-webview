@@ -354,33 +354,32 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// case and render black-on-transparent, correct at 1x).
 #[cfg(feature = "svg")]
 pub fn decode_svg(bytes: &[u8]) -> Result<ImageData, Error> {
-    let tree = resvg::Tree::from_data(bytes, &resvg::Options::default())
+    // resvg 0.45 API: `usvg::Tree::from_data` parses, `tree.size()`
+    // gives the intrinsic `Size`, `resvg::render` rasterizes through
+    // the re-exported `tiny_skia` types.
+    let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default())
         .map_err(|e| Error::Decode(format!("svg parse: {e}")))?;
     let size = tree.size();
-    let (mut w, mut h) = (size.width(), size.height());
+    let (w, h) = (size.width(), size.height());
     if w <= 0.0 || h <= 0.0 {
         return Err(Error::Decode("svg zero size".into()));
     }
     // Upscale tiny dimensionless icons so nearest-neighbor paint
     // does not crush them; cap by the shared pixel budget.
-    let scale_to_fit = |mut w: f32, mut h: f32| -> (f32, f32) {
-        let longest = w.max(h);
-        if longest > 0.0 && longest < 24.0 {
-            let s = 24.0 / longest;
-            w *= s;
-            h *= s;
-        }
-        (w, h)
-    };
-    let (fw, fh) = scale_to_fit(w, h);
+    let (mut fw, mut fh) = (w, h);
+    let longest = fw.max(fh);
+    if longest > 0.0 && longest < 24.0 {
+        let s = 24.0 / longest;
+        fw *= s;
+        fh *= s;
+    }
     let mut iw = fw.round().max(1.0) as u32;
     let mut ih = fh.round().max(1.0) as u32;
-    // Enforce the hostile-image pixel cap by downscaling uniformly.
     while u64::from(iw) * u64::from(ih) > MAX_DECODED_PIXELS && (iw > 1 || ih > 1) {
         iw = (iw / 2).max(1);
         ih = (ih / 2).max(1);
     }
-    let transform = resvg::Transform::from_scale(iw as f32 / w, ih as f32 / h);
+    let transform = resvg::tiny_skia::Transform::from_scale(iw as f32 / w, ih as f32 / h);
     let mut pixmap = resvg::tiny_skia::Pixmap::new(iw, ih)
         .ok_or_else(|| Error::Decode("svg pixmap alloc".into()))?;
     pixmap.fill(resvg::tiny_skia::Color::TRANSPARENT);
