@@ -1532,7 +1532,7 @@ pub fn find_in_page(
                 let mut from = 0usize;
                 while from + needle_folded.len() <= folded.len() {
                     if folded.as_bytes()[from..from + needle_folded.len()]
-                        == needle_folded.as_bytes()
+                        == *needle_folded.as_bytes()
                     {
                         let end_folded = from + needle_folded.len();
                         let orig_start = map.get(from).copied().unwrap_or(text.len());

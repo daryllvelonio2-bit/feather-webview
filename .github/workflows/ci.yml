@@ -86,7 +86,7 @@ jobs:
           set -e
           tree="$(cargo tree -p feather-webview -e normal)"
           echo "$tree"
-          echo "dependency check clean
+          echo "dependency check clean"
       - name: Unsafe check — only the JNI host seam may use unsafe (ADR-007)
         run: |
           set -e
