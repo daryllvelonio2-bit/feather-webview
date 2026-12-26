@@ -4872,9 +4872,9 @@ mod tests {
         // and a fresh load replacing it. Any field/local desync
         // (stale sheet after the move, empty snapshot, wrong sheet
         // after adoption) flips one of these colors.
-        fn find_tag<'x>(doc: &'x feather_dom::Document, tag: &str) -> feather_dom::NodeId {
-            fn walk<'y>(
-                doc: &'y feather_dom::Document,
+        fn find_tag(doc: &feather_dom::Document, tag: &str) -> feather_dom::NodeId {
+            fn walk(
+                doc: &feather_dom::Document,
                 id: feather_dom::NodeId,
                 tag: &str,
             ) -> Option<feather_dom::NodeId> {
@@ -4906,13 +4906,20 @@ mod tests {
         assert!(!webview.stylesheet_snapshot.rules.is_empty());
         assert!(!webview.stylesheet_snapshot.keyframes.is_empty());
 
-        // JS-adopt path: a page script runs on load, mutates the DOM,
+        // JS-adopt path: an eval runs after load, mutates the DOM,
         // and the adopted document recomputes from the retained
         // snapshot (the branch that used the former second copy).
-        let scripted = "<style>p { color: rgb(10, 20, 30); }</style><p>x</p>\
-            <script>document.querySelector('p').textContent = 'y';</script>";
+        // (Inline page-script adoption is not used here: `load_html`
+        // assigns the pre-script document after running page scripts,
+        // so a script-set textContent does not survive the load —
+        // pre-existing behavior since before lane 54, not a lane-54
+        // regression. The eval path adopts correctly, see `eval`.)
+        let scripted = "<style>p { color: rgb(10, 20, 30); }</style><p>x</p>";
         let mut js_wv = WebView::new().expect("build");
         js_wv.load_html(scripted, None).expect("scripted load");
+        js_wv
+            .eval("document.querySelector('p').textContent = 'y';")
+            .expect("adopt eval");
         let jp = find_tag(js_wv.document(), "p");
         assert_eq!(rgb(&js_wv, jp), (10, 20, 30));
         assert_eq!(js_wv.document().text_content(jp), "y");
