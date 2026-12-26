@@ -324,6 +324,163 @@ pub enum Error {
     BudgetExceeded,
 }
 
+/// Strip top-level `import`/`export` statements from a module script
+/// so it can run as a classic script (forgiving fallback for bundles
+/// whose imports cannot be resolved by this engine). Handles:
+/// `import x from '...'`, `import '...'`, `import(...)` (dynamic —
+/// left alone, it is valid classic syntax), `export const/function/
+/// class/default ...`, `export { ... }`, `export * ...`.
+/// Brace-balanced for `export { }`/`export default function(){}`.
+/// Strings/comments are skipped conservatively (a `// import` in a
+/// string is not a statement start unless at line start).
+fn strip_module_syntax(script: &str) -> String {
+    let bytes = script.as_bytes();
+    let mut out = String::with_capacity(script.len());
+    let mut i = 0usize;
+    let mut at_line_start = true;
+    while i < bytes.len() {
+        // Skip whitespace tracking line-start state.
+        if bytes[i] == b'\n' {
+            out.push('\n');
+            i += 1;
+            at_line_start = true;
+            continue;
+        }
+        if bytes[i].is_ascii_whitespace() {
+            out.push(bytes[i] as char);
+            i += 1;
+            continue;
+        }
+        let rest = &script[i..];
+        if at_line_start {
+            let low = rest.to_ascii_lowercase();
+            let is_import = low.starts_with("import ")
+                || low.starts_with("import\t")
+                || low.starts_with("import\'")
+                || low.starts_with("import\"")
+                || low.starts_with("import{")
+                || low.starts_with("import*");
+            let is_export = low.starts_with("export ")
+                || low.starts_with("export\t")
+                || low.starts_with("export{")
+                || low.starts_with("export*")
+                || low.starts_with("export\'")
+                || low.starts_with("export\"");
+            if is_import || is_export {
+                // Consume the statement: to the terminating ';' or
+                // newline at brace-depth 0 (import/export declarations
+                // without ';' end at newline).
+                let (consumed, keep_prefix) = consume_module_stmt(rest, is_export);
+                if is_export {
+                    // `export default <expr>` / `export const x` /
+                    // `export function f` keep their payload.
+                    out.push_str(keep_prefix);
+                }
+                i += consumed;
+                at_line_start = false;
+                continue;
+            }
+        }
+        // Copy one non-statement chunk (string/comment aware enough:
+        // copy until newline or string end).
+        let ch = bytes[i] as char;
+        if ch == '"' || ch == '\'' || ch == '`' {
+            let quote = bytes[i];
+            out.push(ch);
+            i += 1;
+            while i < bytes.len() {
+                let c = bytes[i] as char;
+                out.push(c);
+                i += 1;
+                if c == '\\' && i < bytes.len() {
+                    out.push(bytes[i] as char);
+                    i += 1;
+                    continue;
+                }
+                if bytes[i - 1] == quote {
+                    break;
+                }
+            }
+            at_line_start = false;
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+        if ch != ' ' && ch != '\t' && ch != '\r' {
+            at_line_start = false;
+        }
+    }
+    out
+}
+
+/// Consume one import/export statement from `rest` (statement start
+/// at 0). Returns `(bytes_consumed, payload_to_keep)` where the
+/// payload is empty for pure imports and the declaration/expression
+/// for exports (`export const` → `const`, `export default` → the
+/// expression text).
+fn consume_module_stmt(rest: &str, is_export: bool) -> (usize, &str) {
+    let bytes = rest.as_bytes();
+    // Find statement end: ';' or newline at depth 0, skipping strings.
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    let mut in_str: u8 = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str != 0 {
+            if b == b'\\' {
+                i += 1;
+            } else if b == in_str {
+                in_str = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => in_str = b,
+            b'{' | b'(' | b'[' => depth += 1,
+            b'}' | b')' | b']' => {
+                if depth == 0 && b == b'}' {
+                    // Closing brace of `export { ... };` — statement
+                    // continues to ';' or newline; keep scanning.
+                } else {
+                    depth -= 1;
+                    if depth < 0 {
+                        depth = 0;
+                    }
+                }
+            }
+            b';' if depth == 0 => {
+                i += 1;
+                break;
+            }
+            b'\n' if depth == 0 => break,
+            _ => {}
+        }
+        i += 1;
+    }
+    if !is_export {
+        return (i, "");
+    }
+    // Export payload: strip `export`, `export default`, `export *`.
+    let stmt = &rest[..i];
+    let after_kw = stmt.trim_start_matches(|c: char| c.is_whitespace());
+    let after_export = &after_kw[6.min(after_kw.len())..];
+    let payload = after_export.trim_start();
+    if let Some(p) = payload.strip_prefix("default") {
+        if p.is_empty() || p.starts_with(|c: char| c.is_whitespace() || c == '{' || c == '(') {
+            return (i, p.trim_start());
+        }
+    }
+    if payload.starts_with('*') {
+        return (i, "");
+    }
+    if payload.starts_with('{') {
+        // `export { a, b };` — no runtime payload.
+        return (i, "");
+    }
+    (i, payload)
+}
+
 /// The scripting engine behind which Boa (MVP) or a future VM sits.
 pub trait JsEngine {
     /// Evaluate `script`, returning its completion value as JSON text.
@@ -333,6 +490,13 @@ pub trait JsEngine {
     /// Returns [`Error::Script`] on a script exception and
     /// [`Error::BudgetExceeded`] when the step budget is exhausted.
     fn eval(&mut self, script: &str) -> Result<String, Error>;
+
+    /// Evaluate `script` as an ES module (`<script type="module">`
+    /// entry chunks). Default: classic eval (implementations without
+    /// module support degrade forgivingly).
+    fn eval_module(&mut self, script: &str) -> Result<String, Error> {
+        self.eval(script)
+    }
 }
 
 /// Default per-eval wall budget: an infinite `while(1){}` must fail
@@ -923,6 +1087,65 @@ impl BoaEngine {
     }
 }
 
+impl BoaEngine {
+    /// Module evaluation (B6 follow-up): parse as a module so
+    /// top-level `import`/`export` syntax is legal, link (no
+    /// external specifier resolution — imports of unknown modules
+    /// fail the link and fall back to classic eval of import-stripped
+    /// source), evaluate, and pump jobs so async module bodies run.
+    fn eval_module_impl(&mut self, script: &str) -> Result<String, Error> {
+        let Some(context) = self.context.as_mut() else {
+            return Err(Error::Disabled);
+        };
+        self.eval_deadline = Some(Instant::now() + DEFAULT_EVAL_BUDGET);
+        ACTIVE_BRIDGE.with(|cell| {
+            *cell.borrow_mut() = Some(Arc::clone(&self.bridge));
+        });
+        let result = (|| -> Result<String, Error> {
+            let module = boa_engine::module::Module::parse(
+                boa_engine::Source::from_bytes(script),
+                None,
+                context,
+            )
+            .map_err(|e| Error::Script(e.to_string()))?;
+            module
+                .link(None, context)
+                .map_err(|e| Error::Script(e.to_string()))?;
+            let promise = module
+                .evaluate(context)
+                .map_err(|e| Error::Script(e.to_string()))?;
+            let _ = promise;
+            // Pump microtasks/jobs (module evaluate is promise-based).
+            let _ = context.run_jobs();
+            Ok("null".to_string())
+        })();
+        ACTIVE_BRIDGE.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+        let timed_out = self
+            .eval_deadline
+            .map(|d| Instant::now() >= d)
+            .unwrap_or(false);
+        self.eval_deadline = None;
+        match result {
+            Ok(v) => {
+                if timed_out {
+                    Err(Error::BudgetExceeded)
+                } else {
+                    Ok(v)
+                }
+            }
+            Err(e) => {
+                if timed_out {
+                    Err(Error::BudgetExceeded)
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+}
+
 impl Default for BoaEngine {
     fn default() -> Self {
         Self::new()
@@ -932,6 +1155,28 @@ impl Default for BoaEngine {
 impl JsEngine for BoaEngine {
     fn eval(&mut self, script: &str) -> Result<String, Error> {
         self.eval_internal(script)
+    }
+
+    fn eval_module(&mut self, script: &str) -> Result<String, Error> {
+        match self.eval_module_impl(script) {
+            Ok(v) => Ok(v),
+            Err(module_err) => {
+                // Fallback: many production bundles are already
+                // transpiled to import-free payloads with a few
+                // residual export statements. Strip top-level
+                // import/export lines and run classic. If that also
+                // fails, surface the module error (logged by caller).
+                let stripped = strip_module_syntax(script);
+                if stripped != script {
+                    match self.eval_internal(&stripped) {
+                        Ok(v) => Ok(v),
+                        Err(_) => Err(module_err),
+                    }
+                } else {
+                    Err(module_err)
+                }
+            }
+        }
     }
 }
 
@@ -3069,6 +3314,39 @@ fn query_selector_all(doc: &Document, selector: &str) -> Vec<NodeId> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn module_syntax_stripped_for_classic_fallback() {
+        let src = "import React from 'react';\nimport './x.js';\nexport const answer = 42;\nexport default function f() { return 1; }\nconst y = 2;";
+        let stripped = strip_module_syntax(src);
+        assert!(
+            !stripped.contains("import React"),
+            "imports stripped: {stripped}"
+        );
+        assert!(!stripped.contains("./x.js"));
+        assert!(
+            stripped.contains("const answer = 42"),
+            "export const keeps payload: {stripped}"
+        );
+        assert!(
+            stripped.contains("function f()"),
+            "export default keeps fn: {stripped}"
+        );
+        // Classic eval of the stripped text must succeed.
+        let mut engine = BoaEngine::new();
+        engine.eval(&stripped).expect("stripped evals classic");
+        assert_eq!(engine.eval("answer").expect("answer"), "42");
+    }
+
+    #[test]
+    fn eval_module_runs_self_contained_bundle() {
+        let mut engine = BoaEngine::new();
+        engine
+            .eval_module("export const z = 7; globalThis.__modz = z;")
+            .expect("module eval");
+        assert_eq!(engine.eval("globalThis.__modz").expect("modz"), "7");
+    }
+
     use super::*;
 
     #[test]

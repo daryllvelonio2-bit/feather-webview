@@ -119,6 +119,9 @@ pub struct Layout {
     pub root: LayoutBox,
     /// Viewport width used.
     pub viewport_width: f32,
+    /// Page height (root border-box bottom, px) for
+    /// bottom-anchored out-of-flow placement and scroll clamps.
+    pub page_height: f32,
 }
 
 /// Length → px with containing-width percent fallback and auto → 0.
@@ -399,11 +402,13 @@ pub fn layout(
     let default_style = ComputedStyle::default();
     let root_style = styles.get(&html).unwrap_or(&default_style);
     let mut root = layout_block(doc, styles, html, root_style, 0.0, 0.0, vw, vw, vw);
+    let page_height = (root.rect.y + root.rect.height).max(0.0);
     apply_relative_offsets(&mut root, styles, doc, vw, vw);
     apply_transforms(&mut root, styles, 16.0);
     Layout {
         root,
         viewport_width: vw,
+        page_height,
     }
 }
 
@@ -457,10 +462,7 @@ fn apply_relative_offsets(
 ) {
     if matches!(doc.node(b.node).map(|n| &n.data), Ok(NodeData::Element(_))) {
         if let Some(style) = styles.get(&b.node) {
-            if matches!(
-                style.position,
-                Position::Relative | Position::Absolute | Position::Fixed
-            ) {
+            if matches!(style.position, Position::Relative) {
                 let dx = match (
                     opt_len_px(
                         style.left,
@@ -512,6 +514,87 @@ fn apply_relative_offsets(
     }
 }
 
+/// CSS2.1 §9.3/§10.3 out-of-flow positioning (absolute/fixed):
+/// children with `position: absolute|fixed` are removed from flow
+/// (no height contribution) and placed against their containing
+/// block — the padding box of the nearest positioned ancestor for
+/// `absolute`, the viewport rect (0,0,viewport_w,viewport_h) for
+/// `fixed` (page-space approximation: fixed boxes anchor to the
+/// viewport top in page coords; scroll-sticky behavior is a paint
+/// concern, and `position: sticky` stays in-flow here).
+/// `left`/`right`/`top`/`bottom` resolve against the containing
+/// block; `auto` offsets fall back to the static-ish position
+/// (parent content origin). Shrink-to-fit width uses the intrinsic
+/// measure when no explicit width is set.
+#[allow(clippy::too_many_arguments)]
+fn layout_out_of_flow(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    id: NodeId,
+    style: &ComputedStyle,
+    cb_x: f32,
+    cb_y: f32,
+    cb_w: f32,
+    cb_h: f32,
+    static_x: f32,
+    static_y: f32,
+    viewport_h: f32,
+    viewport_w: f32,
+) -> LayoutBox {
+    // Width: explicit, else intrinsic shrink-to-fit.
+    let mut eff_style;
+    let eff = if matches!(
+        style.width,
+        feather_css::Length::Auto | feather_css::Length::NoneKw
+    ) {
+        let intrinsic = intrinsic_content_width(doc, styles, id, style).max(0.0);
+        eff_style = style.clone();
+        eff_style.width = feather_css::Length::Px(intrinsic);
+        &eff_style
+    } else {
+        style
+    };
+    let probe = layout_block(
+        doc,
+        styles,
+        id,
+        eff,
+        0.0,
+        0.0,
+        cb_w.max(1.0),
+        viewport_h,
+        viewport_w,
+    );
+    let bw = probe.rect.width;
+    let bh = probe.rect.height;
+    let cm = margins(eff, cb_w, viewport_h, viewport_w);
+    let left_v = opt_len_px(style.left, style.font_size, cb_w, viewport_h, viewport_w);
+    let right_v = opt_len_px(style.right, style.font_size, cb_w, viewport_h, viewport_w);
+    let top_v = opt_len_px(style.top, style.font_size, cb_h, viewport_h, viewport_w);
+    let bottom_v = opt_len_px(style.bottom, style.font_size, cb_h, viewport_h, viewport_w);
+    let bx = match (left_v, right_v) {
+        (Some(l), _) => cb_x + l + cm.3,
+        (None, Some(r)) => cb_x + cb_w - r - cm.1 - bw,
+        (None, None) => static_x,
+    };
+    let by = match (top_v, bottom_v) {
+        (Some(tv), _) => cb_y + tv + cm.0,
+        (None, Some(bv)) => cb_y + cb_h - bv - cm.2 - bh,
+        (None, None) => static_y,
+    };
+    layout_block(
+        doc,
+        styles,
+        id,
+        eff,
+        bx,
+        by,
+        cb_w.max(1.0),
+        viewport_h,
+        viewport_w,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_block(
     doc: &Document,
@@ -535,6 +618,7 @@ fn layout_block(
         viewport_h,
         viewport_w,
         &[],
+        (0.0, 0.0),
     )
 }
 
@@ -550,6 +634,7 @@ fn layout_block_ctx(
     viewport_h: f32,
     viewport_w: f32,
     inherited_floats: &[FloatRect],
+    abs_cb: (f32, f32),
 ) -> LayoutBox {
     let pad = paddings(style, containing_w, viewport_h, viewport_w);
     let mar = margins(style, containing_w, viewport_h, viewport_w);
@@ -589,6 +674,20 @@ fn layout_block_ctx(
 
     let content_x = x + mar.3 + border.3 + pad.3;
     let content_y = y + mar.0 + border.0 + pad.0;
+
+    // Containing block for absolutely-positioned descendants:
+    // this box's padding-box origin when positioned, else inherited.
+    let child_abs_cb = if matches!(
+        style.position,
+        feather_css::Position::Relative
+            | feather_css::Position::Absolute
+            | feather_css::Position::Fixed
+            | feather_css::Position::Sticky
+    ) {
+        (x + mar.3 + border.3, y + mar.0 + border.0)
+    } else {
+        abs_cb
+    };
 
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
     let is_grid = matches!(style.display, Display::Grid | Display::InlineGrid);
@@ -652,6 +751,7 @@ fn layout_block_ctx(
             viewport_h,
             viewport_w,
             inherited_floats,
+            child_abs_cb,
             &mut children,
         )
     };
@@ -856,6 +956,7 @@ fn layout_block_children(
     viewport_h: f32,
     viewport_w: f32,
     inherited_floats: &[FloatRect],
+    abs_cb: (f32, f32),
     children: &mut Vec<LayoutBox>,
 ) -> f32 {
     let line_h = feather_text::line_height_px(parent_style.font_size, parent_style.line_height);
@@ -1044,6 +1145,33 @@ fn layout_block_children(
                     continue;
                 }
                 let cm = margins(child_ref, content_w, viewport_h, viewport_w);
+                // Out-of-flow (absolute/fixed): removed from flow —
+                // no cursor advance, no height contribution. Placed
+                // against the containing block (fixed: viewport;
+                // absolute: nearest positioned ancestor via abs_cb,
+                // falling back to this parent's content origin).
+                if matches!(
+                    child_ref.position,
+                    feather_css::Position::Absolute | feather_css::Position::Fixed
+                ) {
+                    let (cb_x, cb_y, cb_w, cb_h) =
+                        if matches!(child_ref.position, feather_css::Position::Fixed) {
+                            (0.0, 0.0, viewport_w.max(1.0), viewport_h.max(1.0))
+                        } else {
+                            (abs_cb.0, abs_cb.1, content_w.max(1.0), viewport_h.max(0.0))
+                        };
+                    let b = layout_out_of_flow(
+                        doc, styles, child_id, child_ref, cb_x, cb_y,
+                        // For absolute with a positioned ancestor the CB
+                        // width is the ancestor padding width; content_w
+                        // is the forgiving approximation (ancestor width
+                        // not threaded) — width resolution inside uses
+                        // explicit/intrinsic sizes for the common cases.
+                        cb_w, cb_h, content_x, cursor_y, viewport_h, viewport_w,
+                    );
+                    children.push(b);
+                    continue;
+                }
                 if child_ref.float != Float::None {
                     flush_inline(
                         children,
@@ -1247,6 +1375,7 @@ fn layout_block_children(
                         viewport_h,
                         viewport_w,
                         &floats,
+                        abs_cb,
                     );
                     cursor_y = b.rect.y + b.rect.height;
                     prev_bottom_margin = cm.2;
@@ -1463,7 +1592,13 @@ fn layout_grid(
             matches!(doc.node(cid).map(|n| &n.data), Ok(NodeData::Element(_)))
                 && styles
                     .get(&cid)
-                    .map(|s| s.display != Display::None)
+                    .map(|s| {
+                        s.display != Display::None
+                            && !matches!(
+                                s.position,
+                                feather_css::Position::Absolute | feather_css::Position::Fixed
+                            )
+                    })
                     .unwrap_or(true)
         })
         .collect();
@@ -1537,7 +1672,13 @@ fn layout_table_row(
             matches!(doc.node(cid).map(|n| &n.data), Ok(NodeData::Element(_)))
                 && styles
                     .get(&cid)
-                    .map(|s| s.display != Display::None)
+                    .map(|s| {
+                        s.display != Display::None
+                            && !matches!(
+                                s.position,
+                                feather_css::Position::Absolute | feather_css::Position::Fixed
+                            )
+                    })
                     .unwrap_or(true)
         })
         .collect();
@@ -1604,6 +1745,7 @@ fn layout_flex(
     let wrap = parent_style.flex_wrap == FlexWrap::Wrap;
 
     let mut items: Vec<FlexItem<'_>> = Vec::new();
+    let mut deferred: Vec<NodeId> = Vec::new();
     let default_style = ComputedStyle::default();
     for &child_id in doc.children_of(parent_id) {
         let Ok(child) = doc.node(child_id) else {
@@ -1614,6 +1756,15 @@ fn layout_flex(
         }
         let child_ref = styles.get(&child_id).unwrap_or(&default_style);
         if child_ref.display == Display::None {
+            continue;
+        }
+        // Out-of-flow flex children (absolute/fixed) are not flex
+        // items: defer to the end of layout_flex (placed below).
+        if matches!(
+            child_ref.position,
+            feather_css::Position::Absolute | feather_css::Position::Fixed
+        ) {
+            deferred.push(child_id);
             continue;
         }
         let cm = margins(child_ref, content_w, viewport_h, viewport_w);
@@ -1709,7 +1860,7 @@ fn layout_flex(
         parent_style.justify_content
     };
 
-    if vertical {
+    let laid_h = if vertical {
         layout_flex_column(
             doc,
             styles,
@@ -1741,7 +1892,27 @@ fn layout_flex(
             viewport_w,
             children,
         )
+    };
+    // Deferred out-of-flow children: placed against the viewport
+    // (fixed) or this container's content origin (absolute static
+    // approximation; containing-block threading through flex is the
+    // follow-up leg). Height contribution: none.
+    for child_id in deferred {
+        let default_style = ComputedStyle::default();
+        let child_ref = styles.get(&child_id).unwrap_or(&default_style);
+        let (cb_x, cb_y, cb_w, cb_h) = if matches!(child_ref.position, feather_css::Position::Fixed)
+        {
+            (0.0, 0.0, viewport_w.max(1.0), viewport_h.max(1.0))
+        } else {
+            (content_x, content_y, content_w.max(1.0), laid_h.max(0.0))
+        };
+        let b = layout_out_of_flow(
+            doc, styles, child_id, child_ref, cb_x, cb_y, cb_w, cb_h, content_x, content_y,
+            viewport_h, viewport_w,
+        );
+        children.push(b);
     }
+    laid_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2010,6 +2181,56 @@ fn layout_flex_column(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn absolute_child_out_of_flow() {
+        // A `position:absolute` child with explicit offsets is
+        // removed from flow: parent height ignores it and it lands
+        // at the containing-block offset.
+        let mut doc = feather_dom::Document::new();
+        let root = doc.document_node();
+        let parent = doc.append_element(root, "div", vec![]).expect("parent");
+        let abs = doc
+            .append_element(
+                parent,
+                "div",
+                vec![(
+                    "style".into(),
+                    "position:absolute;left:30px;top:40px;width:50px;height:60px".into(),
+                )],
+            )
+            .expect("abs");
+        let sibling = doc
+            .append_element(parent, "div", vec![("style".into(), "height:10px".into())])
+            .expect("sibling");
+        let _ = abs;
+        let _ = sibling;
+        let sheet = feather_css::parse_stylesheet("", 800);
+        let styles = feather_css::compute_styles(&doc, &sheet, 800);
+        let lay = layout(&doc, &styles, 800.0);
+        fn find<'a>(b: &'a LayoutBox, node: feather_dom::NodeId) -> Option<&'a LayoutBox> {
+            if b.node == node {
+                return Some(b);
+            }
+            for c in &b.children {
+                if let Some(x) = find(c, node) {
+                    return Some(x);
+                }
+            }
+            None
+        }
+        let abs_box = find(&lay.root, abs).expect("abs box laid out");
+        assert_eq!(abs_box.rect.x, 30.0);
+        assert_eq!(abs_box.rect.y, 40.0);
+        assert_eq!(abs_box.rect.width, 50.0);
+        assert_eq!(abs_box.rect.height, 60.0);
+        let sib_box = find(&lay.root, sibling).expect("sibling box");
+        assert_eq!(sib_box.rect.y, 0.0);
+        let parent_box = find(&lay.root, parent).expect("parent box");
+        // Parent height = sibling only (10px), absolute adds nothing.
+        assert_eq!(parent_box.rect.height, 10.0);
+    }
+
     use super::*;
     use feather_css::parse_stylesheet;
 
