@@ -263,7 +263,7 @@ fn lane52_persist_text_byte_identical_and_map_survives_persist() {
         .expect("eval");
     wv.eval("localStorage.setItem('a-key','first')")
         .expect("eval");
-    wv.eval(r#"localStorage.setItem('esc','qu"ote\back')"#)
+    wv.eval(r#"localStorage.setItem('esc','qu"ote\\back')"#)
         .expect("eval");
     // Eval persists (adopt + persist after every eval turn).
     let path = dir.join("storage").join("local.json");
