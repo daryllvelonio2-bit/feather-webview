@@ -668,6 +668,7 @@ ix count assertion — the fixture now filters real HTTP paths and treats the ex
 - NOT verified (honest): CI run for this branch, clippy/docs/standalone/boundary jobs, all new/existing tests' execution, bench/RSS numbers (no before/after median claimed — allocation removal is structural), screenshot fidelity (FR-X1), and manual QA. No device/emulator verification attempted (code-only leg, 2.8G free).
 - Follow-up: on green CI, record the run URL in this entry; X3 quiet-machine budgets (≤3 MB idle RSS, 0% idle CPU, <100 ms cold start, heavy-page ≤20 MB) before any PASS consideration.
 - CI fix 2026-12-26 (run 51879216528 at 845c608 rebased onto c515be1 (#86 lane-37 + #87 lane-38 merged; CHANGELOG conflict unioned): clippy `-D warnings` FAILED `clippy::needless_borrow` at lib.rs:2384/2386/2401 — `&prelude`/`&block` passed to `&str` params (lane-25 legacy calls kept compiling because the old locals were owned `String`s; the borrowed slices made the `&` redundant). Dropped the three redundant borrows; no behavior change. Rows stay IN_PROGRESS — **follow-up CI NOT verified**, no PASS claimed.
+- **Follow-up CI run 51879727317 SUCCESS (all 10 jobs: fmt, clippy, engine-standalone, boundary, tests, heavy-fidelity, size, audit, docs, android) — https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/51879727317** at head 964cde1. Rows stay IN_PROGRESS — no PASS claimed.
 
 ### E-029 — 2026-12-25 — E3/H3 — IN_PROGRESS (console-capture engine+shell leg; CI pending at writing)
 
