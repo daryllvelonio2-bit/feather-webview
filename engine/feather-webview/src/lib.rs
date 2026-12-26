@@ -701,19 +701,52 @@ struct LocalStorageFile {
 }
 
 impl LocalStorageFile {
-    fn to_json(&self) -> serde_json::Value {
-        let mut origins = serde_json::Map::new();
-        for (origin, area) in &self.origins {
-            let mut entries = serde_json::Map::new();
-            for (key, value) in area.iter() {
-                let _ = entries.insert(key.clone(), serde_json::Value::String(value.clone()));
+    /// Serialize the file document (lane-52): write the JSON text
+    /// by borrowing `origins` instead of the legacy path — clone
+    /// the whole map into a `LocalStorageFile`, build a second
+    /// full `serde_json::Value` tree cloning every origin/key/
+    /// value string again, then serialize (2× copies of all
+    /// stored text per persist, on every load/eval/close).
+    /// Output is byte-identical: same key order (`schema` first,
+    /// then `origins`; BTreeMap-sorted origins and entries),
+    /// same per-string escaping via `serde_json::to_string`
+    /// (FR-B7, FR-X2; pinned by the `web_storage.rs` on-disk
+    /// shape tests + the lane-52 persist pin below).
+    fn to_text(origins: &std::collections::BTreeMap<String, StorageArea>) -> String {
+        // Size hint: schema framing + per-entry quotes/colons;
+        // avoids repeated reallocation on large local stores.
+        let approx: usize = origins
+            .values()
+            .map(|area| {
+                area.iter()
+                    .map(|(k, v)| k.len() + v.len() + 4)
+                    .sum::<usize>()
+            })
+            .sum();
+        let mut out = String::with_capacity(approx + 32);
+        out.push_str("{\"schema\":1,\"origins\":{");
+        let mut first_origin = true;
+        for (origin, area) in origins {
+            if !first_origin {
+                out.push(',');
             }
-            let _ = origins.insert(origin.clone(), serde_json::Value::Object(entries));
+            first_origin = false;
+            out.push_str(&serde_json::to_string(origin).unwrap_or_else(|_| "\"\"".to_owned()));
+            out.push_str(":{");
+            let mut first_entry = true;
+            for (key, value) in area.iter() {
+                if !first_entry {
+                    out.push(',');
+                }
+                first_entry = false;
+                out.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_owned()));
+                out.push(':');
+                out.push_str(&serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned()));
+            }
+            out.push('}');
         }
-        let mut root = serde_json::Map::new();
-        let _ = root.insert("schema".to_owned(), serde_json::Value::from(self.schema));
-        let _ = root.insert("origins".to_owned(), serde_json::Value::Object(origins));
-        serde_json::Value::Object(root)
+        out.push_str("}}");
+        out
     }
 
     fn from_json(text: &str) -> Option<Self> {
@@ -822,13 +855,10 @@ fn persist_local_storage(
             return;
         }
     }
-    let file = LocalStorageFile {
-        schema: 1,
-        origins: local.clone(),
-    };
-    let Ok(text) = serde_json::to_string(&file.to_json()) else {
-        return;
-    };
+    // Lane-52: stream the live map straight to text — no cloned
+    // `LocalStorageFile`, no second full `Value` tree copy of
+    // every stored string (was 2× copies per persist).
+    let text = LocalStorageFile::to_text(local);
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, text).is_err() {
         return;
@@ -2306,10 +2336,10 @@ impl WebView {
             protocol_handlers: HashMap::new(),
             stylesheet_snapshot: feather_css::Stylesheet::default(),
             #[cfg(feature = "js")]
-            web_storage: feather_js::WebStorage {
-                local: persisted_local,
-                session: std::collections::BTreeMap::new(),
-            },
+            web_storage: feather_js::WebStorage::from_maps(
+                persisted_local,
+                std::collections::BTreeMap::new(),
+            ),
             ipc_handlers: std::collections::HashSet::new(),
             pending_ipc: std::collections::HashMap::new(),
             downloads: Vec::new(),

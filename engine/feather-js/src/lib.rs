@@ -40,14 +40,121 @@ pub struct WebStorage {
     pub local: BTreeMap<String, StorageArea>,
     /// Session areas keyed by origin; never written to disk.
     pub session: BTreeMap<String, StorageArea>,
+    /// Lane-52 usage cache: `usage_cache[local]` maps origin →
+    /// char usage of that area, and `local_total` sums the local
+    /// entries. Private so every mutation path (bridge ops, host
+    /// seeding via [`WebStorage::from_maps`]) keeps it exact.
+    /// `None`/stale-shaped caches are rebuilt from the maps by
+    /// [`WebStorage::usage_of`] on first use, so a struct literal
+    /// with `..Default::default()` still quotas correctly.
+    usage_cache: Option<(BTreeMap<String, usize>, BTreeMap<String, usize>, usize)>,
 }
 
 impl WebStorage {
+    /// Build from raw origin maps (host seeding). Computes the
+    /// lane-52 usage cache once per load instead of rescanning
+    /// every area on every `setItem`.
+    pub fn from_maps(
+        local: BTreeMap<String, StorageArea>,
+        session: BTreeMap<String, StorageArea>,
+    ) -> Self {
+        let mut storage = Self {
+            local,
+            session,
+            usage_cache: None,
+        };
+        storage.rebuild_usage_cache();
+        storage
+    }
+
+    /// Recompute the per-origin + local-total usage cache from the
+    /// maps (O(total chars), once per seeding/snapshot adopt).
+    fn rebuild_usage_cache(&mut self) {
+        let local_usage: BTreeMap<String, usize> = self
+            .local
+            .iter()
+            .map(|(origin, area)| (origin.clone(), Self::usage(area)))
+            .sum();
+        let session_usage: BTreeMap<String, usize> = self
+            .session
+            .iter()
+            .map(|(origin, area)| (origin.clone(), Self::usage(area)))
+            .sum();
+        let local_total = local_usage.values().sum();
+        self.usage_cache = Some((local_usage, session_usage, local_total));
+    }
+
+    /// Ensure the cache exists (struct-literal construction path).
+    fn ensure_usage_cache(&mut self) {
+        if self.usage_cache.is_none() {
+            self.rebuild_usage_cache();
+        }
+    }
+
+    /// Cached usage of `origin`'s area in the selected partition
+    /// (`0` when absent). Callers holding `&mut` (quota path in
+    /// `storage_set`) get O(1) lookup; the rescan fallback only
+    /// fires on a cache-less literal.
+    fn area_usage(&mut self, local: bool, origin: &str) -> usize {
+        self.ensure_usage_cache();
+        let (local_cache, session_cache, _) = self.usage_cache.as_ref().expect("cache built");
+        let cache = if local { local_cache } else { session_cache };
+        cache.get(origin).copied().unwrap_or(0)
+    }
+
+    /// Cached local-total usage (all local origins).
+    fn local_total(&mut self) -> usize {
+        self.ensure_usage_cache();
+        self.usage_cache.as_ref().expect("cache built").2
+    }
+
+    /// Adjust cached usage after a bridge mutation. `delta` may be
+    /// negative (overwrite shrink / remove / clear); saturating
+    /// ops keep a hypothetically drifted cache from wrapping —
+    /// the pin test asserts exact equality with a rescan.
+    fn adjust_usage(&mut self, local: bool, origin: &str, delta: i128) {
+        self.ensure_usage_cache();
+        let (local_cache, session_cache, local_total) =
+            self.usage_cache.as_mut().expect("cache built");
+        let cache = if local { local_cache } else { session_cache };
+        let entry = cache.entry(origin.to_owned()).or_insert(0);
+        *entry = (*entry as i128 + delta).max(0) as usize;
+        if local {
+            *local_total = (*local_total as i128 + delta).max(0) as usize;
+        }
+    }
+
+    /// Drop `origin`'s cached usage (area cleared / removed wholesale).
+    fn drop_usage(&mut self, local: bool, origin: &str) {
+        self.ensure_usage_cache();
+        let (local_cache, session_cache, local_total) =
+            self.usage_cache.as_mut().expect("cache built");
+        let cache = if local { local_cache } else { session_cache };
+        if let Some(old) = cache.remove(origin) {
+            if local {
+                *local_total = local_total.saturating_sub(old);
+            }
+        }
+    }
+
     /// Total UTF-16-ish usage (key + value chars) of one area.
     pub fn usage(area: &StorageArea) -> usize {
         area.iter()
             .map(|(k, v)| k.chars().count() + v.chars().count())
             .sum()
+    }
+
+    /// Cached total for one origin area (public host view; builds
+    /// the cache on first use). Equals [`WebStorage::usage`] of
+    /// the live area — pinned by `lane52_web_storage_usage_cache_lossless`.
+    pub fn usage_of(&mut self, local: bool, origin: &str) -> usize {
+        self.area_usage(local, origin)
+    }
+
+    /// Cached local-total (public host view). Equals the sum of
+    /// [`WebStorage::usage`] over every local area.
+    pub fn local_total_usage(&mut self) -> usize {
+        self.local_total()
     }
 
     /// The local or session origin map selected by `local`.
@@ -341,27 +448,26 @@ impl DomBridge {
         let origin_guard = self.page_origin_locked();
         let origin: &str = &origin_guard;
         let mut guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
-        // Compute both quota projections from immutable borrows
-        // BEFORE taking the mutable area borrow (E0502 otherwise:
-        // `area` mutably borrows `guard` while the local-total scan
-        // needs `guard.local`).
-        let area_usage = guard
-            .local_or_session(local)
-            .get(origin)
-            .map(WebStorage::usage)
-            .unwrap_or(0);
+        // Lane-52: quota projections read the maintained usage
+        // cache (O(1)) instead of rescanning every entry of the
+        // area — and, for local, every origin — on every setItem
+        // (was O(area) + O(all-local) per write, O(n²) per burst).
+        // `replaced` still needs the old value's char count; one
+        // map probe, no scan. Cache is rebuilt lazily for
+        // cache-less struct literals, so decisions are identical.
+        let area_usage = guard.area_usage(local, origin);
         let replaced = guard
             .local_or_session(local)
             .get(origin)
             .and_then(|a| a.get(&key))
-            .map(|old| old.chars().count())
+            .map(|old| key.chars().count() + old.chars().count())
             .unwrap_or(0);
         let added = key.chars().count() + value.chars().count();
         if area_usage - replaced + added > MAX_STORAGE_CHARS {
             return Err("quota exceeded");
         }
         if local {
-            let total: usize = guard.local.values().map(WebStorage::usage).sum::<usize>();
+            let total = guard.local_total();
             if total - replaced + added > MAX_LOCAL_TOTAL_CHARS {
                 return Err("quota exceeded");
             }
@@ -383,6 +489,7 @@ impl DomBridge {
                 areas.insert(origin.to_owned(), area);
             }
         }
+        guard.adjust_usage(local, origin, added as i128 - replaced as i128);
         Ok(())
     }
 
@@ -390,6 +497,13 @@ impl DomBridge {
         let origin_guard = self.page_origin_locked();
         let origin: &str = &origin_guard;
         let mut guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
+        // Lane-52: capture the removed entry's chars before the
+        // delete so the cache decrements exactly (no rescan).
+        let removed_chars = guard
+            .local_or_session(local)
+            .get(origin)
+            .and_then(|a| a.get(key))
+            .map(|v| key.chars().count() + v.chars().count());
         let areas = if local {
             &mut guard.local
         } else {
@@ -397,6 +511,9 @@ impl DomBridge {
         };
         if let Some(area) = areas.get_mut(origin) {
             area.remove(key);
+        }
+        if let Some(chars) = removed_chars {
+            guard.adjust_usage(local, origin, -(chars as i128));
         }
     }
 
@@ -412,6 +529,7 @@ impl DomBridge {
         if let Some(area) = areas.get_mut(origin) {
             area.clear();
         }
+        guard.drop_usage(local, origin);
     }
 
     fn storage_key(&self, local: bool, index: usize) -> Option<String> {
@@ -2246,5 +2364,130 @@ mod tests {
         assert_eq!(drained.len(), 2);
         assert_eq!(drained[0].1, "a 1 true null");
         assert_eq!(drained[1].1, "only");
+    }
+
+    /// Lane-52 pin: cached quota usage must equal a full rescan
+    /// (`WebStorage::usage`) after every mutation shape — set,
+    /// overwrite-shrink/grow, remove (hit + miss), clear, session
+    /// independence, cache-less literal seeding, and `from_maps`
+    /// seeding — and quota decisions must match the legacy
+    /// rescan projections at the 5M/area boundary (FR-B7, FR-X2).
+    #[test]
+    fn lane52_web_storage_usage_cache_lossless() {
+        fn rescan(storage: &WebStorage, local: bool, origin: &str) -> usize {
+            storage
+                .local_or_session(local)
+                .get(origin)
+                .map(WebStorage::usage)
+                .unwrap_or(0)
+        }
+        fn assert_cache_exact(storage: &mut WebStorage, origins: &[&str]) {
+            for origin in origins {
+                for local in [true, false] {
+                    assert_eq!(
+                        storage.usage_of(local, origin),
+                        rescan(storage, local, origin),
+                        "usage cache drift local={local} origin={origin}"
+                    );
+                }
+            }
+            let expected_total: usize =
+                storage.local.values().map(WebStorage::usage).sum::<usize>();
+            assert_eq!(storage.local_total_usage(), expected_total);
+        }
+
+        let bridge = DomBridge::new();
+        bridge.set_page_origin_and_storage(
+            "https://lane52.example".to_owned(),
+            WebStorage::default(),
+        );
+        let origins = ["https://lane52.example", "https://other.example"];
+
+        // Burst of sets, then a shrink-overwrite and a grow-overwrite.
+        for i in 0..40 {
+            bridge
+                .storage_set(true, format!("k{i}"), "x".repeat(i))
+                .expect("set");
+        }
+        bridge
+            .storage_set(true, "k39".to_owned(), "y".to_owned())
+            .expect("shrink overwrite");
+        bridge
+            .storage_set(true, "k0".to_owned(), "z".repeat(500))
+            .expect("grow overwrite");
+        bridge
+            .storage_set(false, "sk".to_owned(), "session-value".to_owned())
+            .expect("session set");
+        // Remove hit + miss (miss must not move the cache).
+        bridge.storage_remove(true, "k10");
+        bridge.storage_remove(true, "absent");
+        {
+            let mut guard = bridge.storage.lock().unwrap_or_else(|e| e.into_inner());
+            assert_cache_exact(&mut guard, &origins);
+        }
+
+        // Clear drops the origin's cache entry; other partition intact.
+        bridge.storage_clear(true);
+        {
+            let mut guard = bridge.storage.lock().unwrap_or_else(|e| e.into_inner());
+            assert_cache_exact(&mut guard, &origins);
+            assert_eq!(guard.usage_of(false, "https://lane52.example"), 2 + 13);
+        }
+
+        // Quota boundary via the cache: fill just under 5M, then a
+        // set that crosses must throw and leave the prior value.
+        bridge
+            .storage_set(true, "fill".to_owned(), "f".repeat(1_000))
+            .expect("fill set");
+        bridge
+            .storage_set(
+                true,
+                "big".to_owned(),
+                "b".repeat(MAX_STORAGE_CHARS - 1_004),
+            )
+            .expect("boundary set fills area to exactly quota");
+        assert_eq!(
+            bridge.storage_set(true, "one".to_owned(), "1".to_owned()),
+            Err("quota exceeded"),
+            "one more char crosses the 5M area quota"
+        );
+        assert_eq!(
+            bridge.storage_get(true, "big").map(|v| v.len()),
+            Some(MAX_STORAGE_CHARS - 1_004),
+            "rejected set left prior value intact"
+        );
+        // Shrink-overwrite frees room: the same key now fits.
+        bridge
+            .storage_set(true, "big".to_owned(), "s".to_owned())
+            .expect("shrink frees quota");
+        bridge
+            .storage_set(true, "one".to_owned(), "1".to_owned())
+            .expect("set fits after shrink");
+        {
+            let mut guard = bridge.storage.lock().unwrap_or_else(|e| e.into_inner());
+            assert_cache_exact(&mut guard, &origins);
+        }
+
+        // Cache-less struct literal (legacy construction): first
+        // quota read rebuilds, decisions identical to a rescan.
+        let mut literal = WebStorage::default();
+        literal
+            .local
+            .entry("https://lane52.example".to_owned())
+            .or_default()
+            .insert("seed".to_owned(), "12345".to_owned());
+        assert_eq!(literal.usage_of(true, "https://lane52.example"), 4 + 5);
+        assert_eq!(literal.local_total_usage(), 9);
+
+        // from_maps seeding carries an exact cache from the start,
+        // and a snapshot round-trip through the bridge preserves it.
+        let mut seeded = WebStorage::from_maps(literal.local.clone(), literal.session.clone());
+        assert_cache_exact(&mut seeded, &origins);
+        bridge.set_page_origin_and_storage("https://lane52.example".to_owned(), seeded);
+        bridge
+            .storage_set(true, "seed".to_owned(), "1234567".to_owned())
+            .expect("overwrite seeded");
+        let mut snap = bridge.storage_snapshot();
+        assert_cache_exact(&mut snap, &origins);
     }
 }
