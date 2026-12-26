@@ -616,15 +616,23 @@ impl Loader {
         // stale entries, this one is only peeked (kept) so a `304`
         // can serve its stored body. Caller-supplied conditional
         // headers win; `cache_revalidate=false` opts out.
-        let mut stale_hit: Option<Response> = None;
+        // Lane 47 (C3): arm the conditional from borrowed validators
+        // only — no full stale-response clone on the non-304 paths.
+        // The full clone is taken lazily only on a `304` hit below.
+        let mut arm_etag: Option<String> = None;
+        let mut arm_last_modified: Option<String> = None;
         if self.cache.enabled()
             && self.options.cache_revalidate
             && !cache_request_no_store(extra_headers)
             && !caller_sent_conditional(extra_headers)
         {
-            stale_hit = self
+            if let Some((etag, lm)) = self
                 .cache
-                .peek_stale(&strip_fragment(&current), extra_headers);
+                .peek_stale_validator(&strip_fragment(&current), extra_headers)
+            {
+                arm_etag = etag;
+                arm_last_modified = lm;
+            }
         }
         // The chain's first hop defines the effective top-site when
         // the caller supplied none (bare `get` stays first-party).
@@ -651,14 +659,10 @@ impl Loader {
             // `redirects == 0`, so a redirect chain never serves the
             // stale body even if a later hop answers `304`.
             if redirects == 0 {
-                if let Some(stored) = &stale_hit {
-                    if let Some(etag) = stored.header("etag") {
-                        let etag = etag.to_owned();
-                        request = request.header("If-None-Match", etag.as_str());
-                    } else if let Some(lm) = stored.header("last-modified") {
-                        let lm = lm.to_owned();
-                        request = request.header("If-Modified-Since", lm.as_str());
-                    }
+                if let Some(etag) = &arm_etag {
+                    request = request.header("If-None-Match", etag.as_str());
+                } else if let Some(lm) = &arm_last_modified {
+                    request = request.header("If-Modified-Since", lm.as_str());
                 }
             }
             let mut response = request.call().map_err(map_ureq_error)?;
@@ -716,7 +720,16 @@ impl Loader {
             // freshness in place (stale entry replaced by re-store;
             // if no longer storable it is simply dropped).
             if status == 304 && redirects == 0 {
-                if let Some(stored) = stale_hit.take() {
+                // Lane 47 (C3): the full stale clone is taken lazily,
+                // only here on the `304` serve path (was: cloned on
+                // every revalidation attempt, incl. non-304).
+                let stale_hit = if arm_etag.is_some() || arm_last_modified.is_some() {
+                    self.cache
+                        .peek_stale(&strip_fragment(&current), extra_headers)
+                } else {
+                    None
+                };
+                if let Some(stored) = stale_hit {
                     // Drain the body so the connection is not left
                     // dangling; the stored body is what we serve.
                     let _ = response.body_mut().with_config().limit(1).read_to_vec();
@@ -772,8 +785,9 @@ impl Loader {
             }
             // A revalidation that returned non-`304` replaced the stale
             // entry on store, or left it invalid if not storable.
-            if stale_hit.is_some() {
-                let _ = stale_hit.take();
+            // Lane 47: keyed on the armed conditional (was the cloned
+            // `stale_hit`); the entry stays for `store` to replace it.
+            if arm_etag.is_some() || arm_last_modified.is_some() {
                 self.cache.remove_url(&strip_fragment(&current));
             }
             return Ok(result);
@@ -969,6 +983,10 @@ impl HttpCache {
     /// validator, cloned for a conditional revalidation. Not
     /// removed here — the caller consumes it via `remove_url` +
     /// `store` once the outcome is known. Fresh entries: `None`.
+    /// Lane 47 (C3): `peek_stale_validator` returns only the
+    /// borrowed-validators the caller needs to arm the conditional;
+    /// this full-clone peek remains only for the `304` serve path,
+    /// which consumes the stored body/headers/status on a hit.
     fn peek_stale(&self, url: &str, request_headers: &[(String, String)]) -> Option<Response> {
         if !self.enabled() || cache_request_no_store(request_headers) {
             return None;
@@ -983,6 +1001,44 @@ impl HttpCache {
                     && has_validator(&e.response)
             })
             .map(|e| e.response.clone())
+    }
+
+    /// Lane 47 (C3): borrowed validator for the stale entry
+    /// `peek_stale` would arm — no body/header clone. `Some((etag,
+    /// None))` when an `ETag` wins, `Some((None, last_modified))`
+    /// for the `Last-Modified` fallback, `None` when no stale
+    /// validated entry matches (exactly the `peek_stale` predicate).
+    /// A validator that is blank after trim is not returned, mirroring
+    /// `has_validator` (peek requires a non-empty validator).
+    fn peek_stale_validator(
+        &self,
+        url: &str,
+        request_headers: &[(String, String)],
+    ) -> Option<(Option<String>, Option<String>)> {
+        if !self.enabled() || cache_request_no_store(request_headers) {
+            return None;
+        }
+        let now = SystemTime::now();
+        let entry = self.entries.iter().find(|e| {
+            e.response.final_url == url
+                && e.fresh_until <= now
+                && vary_matches(e, request_headers)
+                && has_validator(&e.response)
+        })?;
+        // `has_validator` guarantees one non-blank value exists.
+        if let Some(etag) = entry
+            .response
+            .header("etag")
+            .filter(|v| !v.trim().is_empty())
+        {
+            return Some((Some(etag.to_owned()), None));
+        }
+        let lm = entry
+            .response
+            .header("last-modified")
+            .filter(|v| !v.trim().is_empty())
+            .map(str::to_owned)?;
+        Some((None, Some(lm)))
     }
 
     /// Drop every entry for `url` (all `Vary` variants).
@@ -1019,7 +1075,11 @@ impl HttpCache {
         }
         let now = SystemTime::now();
         let fresh_until = fresh_until_for(response, now);
-        let vary_headers = vary_header_names(&response.headers);
+        // Lane 47 (C3): single borrowed `Vary` scan for the retained
+        // secondary keys (one owned String per vary name — the stored
+        // key bytes themselves, exactly as `captured_secondary` built
+        // them from the former owned `vary_header_names` Vec).
+        let (_, vary_headers) = vary_scan(&response.headers);
         let vary_values = captured_secondary(&vary_headers, request_headers);
         // Replace same-key entry so refetches don't duplicate.
         if let Some(pos) = self.entries.iter().position(|e| {
@@ -1066,7 +1126,9 @@ impl HttpCache {
         }
         let now = SystemTime::now();
         let fresh_until = fresh_until_for(&response, now);
-        let vary_headers = vary_header_names(&response.headers);
+        // Lane 47 (C3): single borrowed `Vary` scan (see
+        // `store_for_response`); retained keys byte-identical.
+        let (_, vary_headers) = vary_scan(&response.headers);
         let vary_values = captured_secondary(&vary_headers, request_headers);
         response
             .headers
@@ -1285,8 +1347,9 @@ fn cacheable_response(response: &Response, request_headers: &[(String, String)])
     {
         return false;
     }
-    let vary = vary_header_names(&response.headers);
-    if vary.iter().any(|n| n == "*") {
+    // Lane 47 (C3): borrowed `Vary: *` probe — no owned name Vec on
+    // the gate; only token trim + `*` equality (identical decision).
+    if vary_has_star(&response.headers) {
         return false;
     }
     let has_freshness_signal =
@@ -1316,14 +1379,40 @@ fn cacheable_copy(response: &Response, request_headers: &[(String, String)]) -> 
     Some(copy)
 }
 
-fn vary_header_names(headers: &[(String, String)]) -> Vec<String> {
+/// Lane 47 (C3): one borrowed scan of the `Vary` header values —
+/// trimmed, ASCII-lowercased *comparison* in place, no Vec of owned
+/// names for the gate and no second scan for capture. `*` is reported
+/// via `has_star`; callers that retain keys still own one lowercased
+/// `String` per vary name (the stored key, same bytes as before).
+fn vary_scan(headers: &[(String, String)]) -> (bool, Vec<String>) {
+    let mut has_star = false;
+    let mut names: Vec<String> = Vec::new();
+    for (n, v) in headers {
+        if !n.eq_ignore_ascii_case("vary") {
+            continue;
+        }
+        for part in v.split(',') {
+            let name = part.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if name == "*" {
+                has_star = true;
+            }
+            names.push(name.to_ascii_lowercase());
+        }
+    }
+    (has_star, names)
+}
+
+/// Lane 47 (C3): allocation-free `Vary: *` probe for the store gate
+/// (trimmed token equality — exactly the former owned-name `*` test).
+fn vary_has_star(headers: &[(String, String)]) -> bool {
     headers
         .iter()
         .filter(|(n, _)| n.eq_ignore_ascii_case("vary"))
         .flat_map(|(_, v)| v.split(','))
-        .map(|n| n.trim().to_ascii_lowercase())
-        .filter(|n| !n.is_empty())
-        .collect()
+        .any(|part| part.trim() == "*")
 }
 
 fn captured_secondary(
@@ -2509,5 +2598,95 @@ mod tests {
             ("Accept-Language", "fr"),
             ("Accept-Language", "en")
         ]));
+    }
+
+    #[test]
+    fn lane47_vary_scan_and_validator_peek_lossless() {
+        // Lane 47 (C3): the borrowed `Vary` probe / single-scan
+        // capture and the validator-only revalidation peek must be
+        // observably identical to the former owned-name Vec gate +
+        // full-response peek clone.
+        // Vary:* gate equivalence (borrowed probe, same decision).
+        let mut star = stored_response(Some("\"v1\""));
+        star.headers = vec![
+            ("cache-control".into(), "max-age=3600".into()),
+            ("vary".into(), " Accept-Language , * ".into()),
+        ];
+        assert!(vary_has_star(&star.headers));
+        assert!(!cacheable_response(&star, &[]));
+        assert!(cacheable_copy(&star, &[]).is_none());
+        let mut no_star = stored_response(Some("\"v1\""));
+        no_star.headers = vec![
+            ("cache-control".into(), "max-age=3600".into()),
+            ("vary".into(), "Accept-Language".into()),
+        ];
+        assert!(!vary_has_star(&no_star.headers));
+        assert!(cacheable_response(&no_star, &[]));
+        // Single-scan capture == legacy captured keys (lowercased,
+        // trimmed, first-value-wins values, empty when absent).
+        let (flag, names) = vary_scan(&no_star.headers);
+        assert!(!flag);
+        assert_eq!(names, vec!["accept-language".to_owned()]);
+        let req = vec![("Accept-Language".into(), " en ".into())];
+        assert_eq!(
+            captured_secondary(&names, &req),
+            vec![("accept-language".to_owned(), "en".to_owned())]
+        );
+        assert_eq!(
+            captured_secondary(&names, &[]),
+            vec![("accept-language".to_owned(), String::new())]
+        );
+        // Validator peek == arming headers of the full peek clone.
+        // Deterministic staleness: past `Expires` (fresh_until == now
+        // at store, stale on any later peek). `stored_response` uses
+        // max-age=0, whose fresh_until is also `now`, so the same
+        // trick applies — replace its cache-control with the past
+        // Expires to keep the entry storable (freshness signal) yet
+        // immediately stale.
+        let mut stale_resp = stored_response(Some("\"v1\""));
+        stale_resp.headers = vec![
+            ("expires".into(), "Wed, 21 Oct 2015 07:28:00 GMT".into()),
+            ("etag".into(), "\"v1\"".into()),
+        ];
+        let mut stale_cache = HttpCache::new(8, 1 << 20);
+        stale_cache.store_for_response(&stale_resp, &[]);
+        assert_eq!(stale_cache.len(), 1);
+        let peeked = stale_cache
+            .peek_stale(&stale_resp.final_url, &[])
+            .expect("stale validated entry peeked");
+        let (e, lm) = stale_cache
+            .peek_stale_validator(&stale_resp.final_url, &[])
+            .expect("validator peek");
+        assert_eq!(e.as_deref(), peeked.header("etag"));
+        assert_eq!(lm, None);
+        // Last-Modified-only fallback arms the same way.
+        let mut lm_resp = stored_response(None);
+        lm_resp.headers = vec![
+            ("expires".into(), "Wed, 21 Oct 2015 07:28:00 GMT".into()),
+            (
+                "last-modified".into(),
+                "Wed, 21 Oct 2015 07:28:00 GMT".into(),
+            ),
+        ];
+        let mut lm_cache = HttpCache::new(8, 1 << 20);
+        lm_cache.store_for_response(&lm_resp, &[]);
+        assert_eq!(lm_cache.len(), 1);
+        let peeked_lm = lm_cache
+            .peek_stale(&lm_resp.final_url, &[])
+            .expect("stale lm entry peeked");
+        let (e2, lm2) = lm_cache
+            .peek_stale_validator(&lm_resp.final_url, &[])
+            .expect("lm validator peek");
+        assert_eq!(e2, None);
+        assert_eq!(lm2.as_deref(), peeked_lm.header("last-modified"));
+        // No store/no-store bypass: validator peek stays closed.
+        let blocked = vec![("authorization".into(), "Bearer x".into())];
+        assert_eq!(
+            stale_cache.peek_stale_validator(&stale_resp.final_url, &blocked),
+            None
+        );
+        assert!(stale_cache
+            .peek_stale(&stale_resp.final_url, &blocked)
+            .is_none());
     }
 }
