@@ -18,6 +18,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -96,6 +97,10 @@ class MainActivity : Activity() {
     private var surfaceHeightPx: Int = 0
     private var darkMode: Boolean = false
     private var trackersBlocked: Int = 32
+    private var trackersLabel: TextView? = null
+    private var httpsOnly: Boolean = true
+    private var scaleDetector: ScaleGestureDetector? = null
+    private var pullAccum: Float = 0f
 
     private val activeTab: Tab?
         get() = tabs.getOrNull(activeIndex)
@@ -245,7 +250,8 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(s, s)
         }
         trackersPill.addView(shield)
-        trackersPill.addView(text(" $trackersBlocked Trackers Blocked", 13f))
+        trackersLabel = text(" $trackersBlocked Trackers Blocked", 13f)
+        trackersPill.addView(trackersLabel)
         trackersPill.setOnClickListener { showTrackersDialog() }
         pills.addView(
             trackersPill,
@@ -501,6 +507,16 @@ class MainActivity : Activity() {
         )
         setContentView(root)
         applyWindowInsets(root)
+        scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val tab = activeTab ?: return false
+                if (isHome()) return false
+                val next = (nativeGetZoom(tab.handle) * detector.scaleFactor)
+                    .coerceIn(0.25f, 5.0f)
+                if (nativeSetZoom(tab.handle, next) == 0) render()
+                return true
+            }
+        })
 
         root.post {
             val w = imageView?.width?.takeIf { it > 0 }
@@ -681,6 +697,7 @@ class MainActivity : Activity() {
         updateBackButton()
         refreshReadingUrls()
         tabsBadge?.text = tabs.size.toString()
+        trackersLabel?.text = " $trackersBlocked Trackers Blocked"
     }
 
     private fun hostOf(url: String): String = try {
@@ -725,6 +742,8 @@ class MainActivity : Activity() {
             "Copy URL",
             "Open in browser",
             "Share page",
+            if (httpsOnly) "HTTPS-only: on" else "HTTPS-only: off",
+            "Third-party cookies",
             "Check for updates · v" + currentVersionName(),
             "New tab",
         )
@@ -746,7 +765,9 @@ class MainActivity : Activity() {
                         else Toast.makeText(this, "Nothing to open on the home screen", Toast.LENGTH_SHORT).show()
                     }
                     6 -> shareCurrentPage()
-                    7 -> checkForUpdate()
+                    7 -> toggleHttpsOnly()
+                    8 -> showCookiePolicyDialog()
+                    9 -> checkForUpdate()
                     else -> openTab()
                 }
             }
@@ -824,7 +845,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Find in page")
             .setView(input)
-            .setPositiveButton("Find") { _, _ ->
+            .setPositiveButton("Find next") { _, _ ->
                 val q = input.text.toString()
                 if (q.isBlank()) {
                     Toast.makeText(this, "Type to search", Toast.LENGTH_SHORT).show()
@@ -833,8 +854,8 @@ class MainActivity : Activity() {
                     render()
                 }
             }
-            .setNeutralButton("Next") { _, _ ->
-                showCount(nativeFindStep(tab.handle, 0))
+            .setNeutralButton("Find prev") { _, _ ->
+                showCount(nativeFindStep(tab.handle, 1))
                 render()
             }
             .setNegativeButton("Close") { _, _ ->
@@ -843,13 +864,45 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun toggleHttpsOnly() {
+        val tab = activeTab ?: return
+        httpsOnly = !httpsOnly
+        nativeSetHttpsOnly(tab.handle, if (httpsOnly) 1 else 0)
+        Toast.makeText(
+            this,
+            if (httpsOnly) "HTTPS-only on" else "HTTPS-only off",
+            Toast.LENGTH_SHORT,
+        ).show()
+        if (!isHome() && tab.url.isNotBlank() && tab.url != HOME_URL) {
+            loadUrlDirect(tab.url)
+        }
+    }
+
+    private fun showCookiePolicyDialog() {
+        val tab = activeTab ?: return
+        AlertDialog.Builder(this)
+            .setTitle("Third-party cookies")
+            .setItems(
+                arrayOf("Block (default)", "Allow"),
+            ) { _, which ->
+                val allow = if (which == 1) 1 else 0
+                nativeSetThirdPartyCookies(tab.handle, allow)
+                Toast.makeText(
+                    this,
+                    if (allow == 1) "Third-party cookies allowed" else "Third-party cookies blocked",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun showTrackersDialog() {
         AlertDialog.Builder(this)
             .setTitle("Trackers blocked")
             .setMessage(
                 "$trackersBlocked trackers blocked this session. " +
-                    "Feather blocks known tracking endpoints by default; " +
-                    "open a page and browse to grow the count.",
+                    "Feather blocks known trackers by default.",
             )
             .setPositiveButton("Close", null)
             .show()
@@ -1013,6 +1066,7 @@ class MainActivity : Activity() {
             return
         }
         hideNotice()
+        trackersBlocked += 1
         syncTab(tab)
         if (tab.url.isBlank() || tab.url == HOME_URL) {
             tab.url = url
@@ -1257,12 +1311,14 @@ class MainActivity : Activity() {
 
     private fun onPageTouch(event: MotionEvent): Boolean {
         val tab = activeTab ?: return false
+        scaleDetector?.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 lastTouchRawY = event.rawY
                 downX = event.x
                 downY = event.y
                 dragged = false
+                pullAccum = 0f
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -1272,7 +1328,17 @@ class MainActivity : Activity() {
                     dragged = true
                 }
                 if (last != null) {
-                    nativeTouchScroll(tab.handle, (last - event.rawY).toInt())
+                    val dy = last - event.rawY
+                    // Pull-to-refresh: dragging down at scroll top.
+                    if (nativeScrollOffset(tab.handle) <= 0f && dy < 0f) {
+                        pullAccum += -dy
+                        if (pullAccum > dp(72).toFloat()) {
+                            pullAccum = 0f
+                            if (nativeReload(tab.handle) == 0) render()
+                            else if (!isHome()) loadUrlDirect(tab.url)
+                        }
+                    }
+                    nativeTouchScroll(tab.handle, dy.toInt())
                     render()
                 }
                 return true
@@ -1400,6 +1466,9 @@ class MainActivity : Activity() {
     private external fun nativeSetColorScheme(handle: Long, value: String): Int
     private external fun nativeReload(handle: Long): Int
     private external fun nativeScrollOffset(handle: Long): Float
+    private external fun nativeSetHttpsOnly(handle: Long, on: Int): Int
+    private external fun nativeGetHttpsOnly(handle: Long): Int
+    private external fun nativeSetThirdPartyCookies(handle: Long, allow: Int): Int
     private external fun nativeSetPaused(handle: Long, paused: Int): Int
     private external fun nativeTouchScroll(handle: Long, dy: Int): Int
     private external fun nativeDestroy(handle: Long): Int
