@@ -4197,8 +4197,9 @@ input, textarea { display: inline-block; border: 1px solid #8c959f; padding: 6px
 button { display: inline-block; border: 1px solid #8c959f; padding: 6px; background-color: #f6f8fa; color: #1f2328; border-radius: 4px; } \
 [hidden] { display: none; } \
 [popover] { display: none; } \
+[slot=\"dropdown\"] { display: none; } \
 center { text-align: center; } \
-table { text-align: left; } \
+table, td, th { text-align: left; } \
 ";
 
 /// Built-in UA stylesheet, parsed once per process (lane 53).
@@ -4450,6 +4451,12 @@ pub fn compute_styles(
                 apply_declaration(&mut style, property.as_ref(), &resolved, parent_font_size);
             } else {
                 apply_declaration(&mut style, property.as_ref(), value, parent_font_size);
+            }
+        }
+        // HTML presentational `bgcolor` fallback (e.g. Hacker News).
+        if style.background_color.a == 0 {
+            if let Some(bg) = doc.get_attr(id, "bgcolor").and_then(parse_color) {
+                style.background_color = bg;
             }
         }
         computed.insert(id, style);

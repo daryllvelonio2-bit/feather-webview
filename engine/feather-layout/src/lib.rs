@@ -1148,13 +1148,13 @@ fn layout_block_children(
                     children.push(placed);
                     continue;
                 }
-                fn has_block_descendant(
+                fn has_media_or_table_descendant(
                     doc: &Document,
                     styles: &HashMap<NodeId, ComputedStyle>,
                     id: NodeId,
                     depth: usize,
                 ) -> bool {
-                    if depth > 24 {
+                    if depth > 12 {
                         return false;
                     }
                     for &cid in doc.children_of(id) {
@@ -1172,17 +1172,13 @@ fn layout_block_children(
                             {
                                 continue;
                             }
-                            if matches!(
-                                ds,
-                                Display::Block
-                                    | Display::Flex
-                                    | Display::InlineFlex
-                                    | Display::Grid
-                                    | Display::InlineGrid
-                                    | Display::Table
-                                    | Display::TableRow
-                                    | Display::TableCell
-                            ) || has_block_descendant(doc, styles, cid, depth + 1)
+                            let tag = doc.tag_name(cid);
+                            if tag.eq_ignore_ascii_case("img")
+                                || tag.eq_ignore_ascii_case("table")
+                                || tag.eq_ignore_ascii_case("tr")
+                                || tag.eq_ignore_ascii_case("td")
+                                || tag.eq_ignore_ascii_case("th")
+                                || has_media_or_table_descendant(doc, styles, cid, depth + 1)
                             {
                                 return true;
                             }
@@ -1201,7 +1197,7 @@ fn layout_block_children(
                         | Display::Table
                         | Display::TableRow
                         | Display::TableCell
-                ) || has_block_descendant(doc, styles, child_id, 0);
+                ) || has_media_or_table_descendant(doc, styles, child_id, 0);
                 if is_block {
                     flush_inline(
                         children,
