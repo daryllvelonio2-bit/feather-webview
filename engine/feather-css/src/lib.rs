@@ -3562,7 +3562,7 @@ fn compound_matches(doc: &Document, id: NodeId, compound: &Compound) -> bool {
         };
         match (want_val, op) {
             (None, _) => {}
-            (Some(want), AttrOp::Exists | AttrOp::Equals) if actual == want.as_str() => {}
+            (Some(want), AttrOp::Exists | AttrOp::Equalsuals) if actual == want.as_str() => {}
             (Some(want), AttrOp::IncludesToken) => {
                 if !actual.split_whitespace().any(|t| t == want.as_str()) {
                     return false;
@@ -3705,7 +3705,7 @@ fn find_attr_operator(inner: &str) -> (AttrOp, Option<usize>) {
     for (idx, &b) in bytes.iter().enumerate() {
         if b == b'=' {
             let op = if idx == 0 {
-                AttrOp::Equals
+                AttrOp::Equalsuals
             } else {
                 match bytes[idx - 1] {
                     b'~' => AttrOp::IncludesToken,
@@ -3713,10 +3713,14 @@ fn find_attr_operator(inner: &str) -> (AttrOp, Option<usize>) {
                     b'^' => AttrOp::Prefix,
                     b'$' => AttrOp::Suffix,
                     b'*' => AttrOp::Substring,
-                    _ => AttrOp::Equals,
+                    _ => AttrOp::Equalsuals,
                 }
             };
-            let pos = if op == AttrOp::Equals { idx } else { idx - 1 };
+            let pos = if op == AttrOp::Equalsuals {
+                idx
+            } else {
+                idx - 1
+            };
             return (op, Some(pos));
         }
     }
@@ -5915,7 +5919,11 @@ mod tests {
         assert_eq!(c.classes, vec!["card".to_string()]);
         assert_eq!(
             c.attrs,
-            vec![("data-x".to_string(), Some("a b".to_string()), AttrOp::Eq)]
+            vec![(
+                "data-x".to_string(),
+                Some("a b".to_string()),
+                AttrOp::Equals
+            )]
         );
         assert_eq!(c.pseudos, vec![Pseudo::NthChild(2, 1)]);
         assert_eq!(full.specificity, (1, 3, 1));
@@ -5938,18 +5946,22 @@ mod tests {
         let a = parse_selector("[ DATA-X ]").expect("attr presence");
         assert_eq!(
             a.parts[0].0.attrs,
-            vec![("data-x".to_string(), None, AttrOp::Exact)]
+            vec![("data-x".to_string(), None, AttrOp::Exists)]
         );
         let a = parse_selector("[ href = /x ]").expect("attr value");
         assert_eq!(
             a.parts[0].0.attrs,
-            vec![("href".to_string(), Some("/x".to_string()), AttrOp::Eq)]
+            vec![("href".to_string(), Some("/x".to_string()), AttrOp::Equals)]
         );
         // Multibyte attr value kept verbatim (bytes never split a scalar).
         let a = parse_selector("[href='héllo']").expect("attr multibyte");
         assert_eq!(
             a.parts[0].0.attrs,
-            vec![("href".to_string(), Some("héllo".to_string()), AttrOp::Eq)]
+            vec![(
+                "href".to_string(),
+                Some("héllo".to_string()),
+                AttrOp::Equals
+            )]
         );
         // nth-child variants.
         assert_eq!(

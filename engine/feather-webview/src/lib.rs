@@ -6043,15 +6043,13 @@ fn collect_images(
             } else {
                 resolve_resource(base_url, s)
             };
-            abs.and_then(|a| prefetched.get(&a).cloned()).or_else(|| {
-                fetch_subresource(
-                    loader_slot.as_deref_mut(),
-                    src,
-                    base_url,
-                    https_only,
-                    protocol_handlers,
-                )
-            })
+            // Prefetched batch covers every http(s) ref; data:/
+            // protocol/file refs decode directly below (the loader
+            // was consumed by the batch scope above).
+            abs.and_then(|a| prefetched.get(&a).cloned())
+                .or_else(|| dispatch_protocol(protocol_handlers, s))
+                .or_else(|| decode_data_uri(src))
+                .or_else(|| resolve_file_resource(src, base_url))
         };
         #[cfg(not(feature = "net"))]
         let bytes = dispatch_protocol(protocol_handlers, src.trim())
