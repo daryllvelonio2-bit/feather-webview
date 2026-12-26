@@ -1859,12 +1859,13 @@ mod tests {
             .copied()
             .find(|&id| doc.tag_name(id).eq_ignore_ascii_case("p"))
             .expect("p node");
-        let oracle: Vec<&str> = doc.text_content(p_node).split_whitespace().collect();
+        let oracle_text = doc.text_content(p_node);
+        let oracle: Vec<&str> = oracle_text.split_whitespace().collect();
         assert_eq!(oracle.join(" "), joined);
 
         // Empty inline elements contribute no text and no separator:
         // a paragraph of only an empty <span> lays out no text lines.
-        let (doc2, lay2) = build(
+        let (_doc2, lay2) = build(
             "<p><span></span><b></b></p><p>kept</p>",
             "p { width: 200px; margin: 0; }",
         );
