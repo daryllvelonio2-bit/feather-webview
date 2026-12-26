@@ -697,10 +697,21 @@ impl Loader {
         }
         // The chain's first hop defines the effective top-site when
         // the caller supplied none (bare `get` stays first-party).
-        // Lane 59 (C3/F3, FR-X2): borrow the supplied host in place;
-        // the self-host fallback borrows the parsed first URL too —
-        // no owned `chain_top` copy on either path.
-        let chain_top: &str = top_host.unwrap_or_else(|| current.host_str().unwrap_or(""));
+        // Lane 59 (C3/F3, FR-X2): the supplied host is borrowed in
+        // place (no owned copy); the self-host fallback materializes
+        // the first hop's host once — borrowing it from `current`
+        // instead would conflict with the loop's `current = next`
+        // reassignment (E0506, rebased-head CI 51897339817). One
+        // first-hop copy replaces the per-hop owned copy the former
+        // code built once here too; decisions are identical.
+        let chain_top_owned: String;
+        let chain_top: &str = match top_host {
+            Some(host) => host,
+            None => {
+                chain_top_owned = current.host_str().unwrap_or("").to_owned();
+                &chain_top_owned
+            }
+        };
         let mut visited: Vec<String> = vec![strip_fragment(&current)];
         let mut redirects: u32 = 0;
         loop {
