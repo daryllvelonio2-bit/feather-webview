@@ -865,12 +865,20 @@ fn layout_block_children(
                         content_x,
                         content_w,
                     );
-                    let mut float_style = child_ref.clone();
-                    if matches!(child_ref.width, Length::Auto | Length::NoneKw) {
+                    // Borrow the computed style when the float already
+                    // has a definite width; clone only to force the
+                    // intrinsic auto width on an owned copy.
+                    let owned_float_style;
+                    let float_style = if matches!(child_ref.width, Length::Auto | Length::NoneKw) {
                         let intrinsic = intrinsic_content_width(doc, styles, child_id, child_ref);
-                        float_style.box_sizing = BoxSizing::ContentBox;
-                        float_style.width = Length::Px(intrinsic.max(0.0));
-                    }
+                        let mut s = child_ref.clone();
+                        s.box_sizing = BoxSizing::ContentBox;
+                        s.width = Length::Px(intrinsic.max(0.0));
+                        owned_float_style = s;
+                        &owned_float_style
+                    } else {
+                        child_ref
+                    };
                     let probe = layout_block(
                         doc,
                         styles,
@@ -1035,10 +1043,14 @@ fn layout_block_children(
     (cursor_y - content_y).max(0.0)
 }
 
+/// One flex item during layout. `style` borrows the computed style
+/// from the styles map (or the hoisted default in `layout_flex`) —
+/// only `compose_item_style` clones, where layout needs to mutate
+/// width/height/box-sizing on an owned copy.
 #[derive(Debug, Clone)]
-struct FlexItem {
+struct FlexItem<'a> {
     id: NodeId,
-    style: ComputedStyle,
+    style: &'a ComputedStyle,
     margin: (f32, f32, f32, f32),
     pad: (f32, f32, f32, f32),
     border: (f32, f32, f32, f32),
@@ -1061,7 +1073,11 @@ fn effective_align(container: &ComputedStyle, item: &ComputedStyle) -> AlignItem
     }
 }
 
-fn compose_item_style(item: &FlexItem, content_w: f32, content_h: Option<f32>) -> ComputedStyle {
+fn compose_item_style(
+    item: &FlexItem<'_>,
+    content_w: f32,
+    content_h: Option<f32>,
+) -> ComputedStyle {
     let mut s = item.style.clone();
     s.box_sizing = BoxSizing::ContentBox;
     s.width = Length::Px(content_w.max(0.0));
@@ -1100,7 +1116,7 @@ fn justify_spacing(justify: JustifyContent, free: f32, count: usize) -> (f32, f3
     }
 }
 
-fn apply_flex_factors(items: &mut [FlexItem], indices: &[usize], free: f32) {
+fn apply_flex_factors(items: &mut [FlexItem<'_>], indices: &[usize], free: f32) {
     if free > 0.0 {
         let total_grow: f32 = indices.iter().map(|&i| items[i].grow).sum();
         if total_grow > 0.0 {
@@ -1123,7 +1139,7 @@ fn apply_flex_factors(items: &mut [FlexItem], indices: &[usize], free: f32) {
     }
 }
 
-fn outer_main_of(item: &FlexItem) -> f32 {
+fn outer_main_of(item: &FlexItem<'_>) -> f32 {
     item.content_main + item.outer_extra_main
 }
 
@@ -1154,7 +1170,8 @@ fn layout_flex(
     );
     let wrap = parent_style.flex_wrap == FlexWrap::Wrap;
 
-    let mut items: Vec<FlexItem> = Vec::new();
+    let mut items: Vec<FlexItem<'_>> = Vec::new();
+    let default_style = ComputedStyle::default();
     for &child_id in doc.children_of(parent_id) {
         let Ok(child) = doc.node(child_id) else {
             continue;
@@ -1162,7 +1179,6 @@ fn layout_flex(
         if !matches!(child.data, NodeData::Element(_)) {
             continue;
         }
-        let default_style = ComputedStyle::default();
         let child_ref = styles.get(&child_id).unwrap_or(&default_style);
         if child_ref.display == Display::None {
             continue;
@@ -1194,7 +1210,7 @@ fn layout_flex(
             } else {
                 let probe_item = FlexItem {
                     id: child_id,
-                    style: child_ref.clone(),
+                    style: child_ref,
                     margin: cm,
                     pad: cp,
                     border: cb,
@@ -1234,7 +1250,7 @@ fn layout_flex(
         };
         items.push(FlexItem {
             id: child_id,
-            style: child_ref.clone(),
+            style: child_ref,
             margin: cm,
             pad: cp,
             border: cb,
@@ -1300,7 +1316,7 @@ fn layout_flex_row(
     doc: &Document,
     styles: &HashMap<NodeId, ComputedStyle>,
     parent_style: &ComputedStyle,
-    mut items: Vec<FlexItem>,
+    mut items: Vec<FlexItem<'_>>,
     content_x: f32,
     content_y: f32,
     content_w: f32,
@@ -1416,7 +1432,7 @@ fn layout_flex_column(
     doc: &Document,
     styles: &HashMap<NodeId, ComputedStyle>,
     parent_style: &ComputedStyle,
-    mut items: Vec<FlexItem>,
+    mut items: Vec<FlexItem<'_>>,
     content_x: f32,
     content_y: f32,
     content_w: f32,
@@ -1651,6 +1667,61 @@ mod tests {
         assert_eq!(col.children.len(), 2);
         assert!(col.children[0].rect.height > 100.0);
         assert!(col.children[1].rect.y > col.children[0].rect.y);
+    }
+
+    #[test]
+    fn lane32_borrowed_flex_styles_preserve_geometry() {
+        // Lane 32 perf pin: flex items borrow their computed style
+        // (clone only in compose_item_style); sized floats borrow
+        // too. Geometry must match the pre-change cloning layout:
+        // row side-by-side, column grow splits leftover height,
+        // explicit widths survive the borrowed float path.
+        let (doc, lay) = build(
+            "<div class=row><span>a</span><span>b</span></div>",
+            ".row { display: flex; } span { width: 40px; height: 10px; }",
+        );
+        let row = find(&lay.root, "div", &doc).expect("row");
+        assert_eq!(row.kind, BoxKind::Flex);
+        assert_eq!(row.children.len(), 2);
+        assert!(row.children[0].rect.x < row.children[1].rect.x);
+        assert_eq!(row.children[0].rect.width, 40.0);
+        assert_eq!(row.children[1].rect.width, 40.0);
+
+        let (doc2, lay2) = build(
+            "<div class=col><div class=a>a</div><div class=b>b</div></div>",
+            ".col { display: flex; flex-direction: column; width: 100px; height: 200px; } .a { flex: 1; } .b { height: 20px; }",
+        );
+        let col = find(&lay2.root, "div", &doc2).expect("col");
+        assert_eq!(col.children.len(), 2);
+        assert!(col.children[0].rect.height > 100.0);
+        assert!(col.children[1].rect.y > col.children[0].rect.y);
+
+        // Column probe path (no explicit height on the grow item):
+        // content_main comes from a probe layout_block on the
+        // composed style, still borrowed at FlexItem construction.
+        let (doc3, lay3) = build(
+            "<div class=col><div class=a>aaaa</div><div class=b>b</div></div>",
+            ".col { display: flex; flex-direction: column; width: 100px; } .a { flex-basis: auto; }",
+        );
+        let col3 = find(&lay3.root, "div", &doc3).expect("col");
+        assert_eq!(col3.children.len(), 2);
+        assert!(col3.children[0].rect.height > 0.0);
+        assert!(col3.children[1].rect.y > col3.children[0].rect.y);
+
+        // Explicit-width float takes the borrowed-style path and
+        // keeps its exact width; auto-width float takes the clone path.
+        let (doc4, lay4) = build(
+            "<div class=fl>flt</div><p>after float text here</p>",
+            ".fl { float: left; width: 60px; }",
+        );
+        let fl = find(&lay4.root, "div", &doc4).expect("float");
+        assert_eq!(fl.rect.width, 60.0);
+        let (doc5, lay5) = build(
+            "<div class=fl>flt</div><p>after float text here</p>",
+            ".fl { float: left; }",
+        );
+        let fl5 = find(&lay5.root, "div", &doc5).expect("float");
+        assert!(fl5.rect.width > 0.0 && fl5.rect.width < 800.0);
     }
 
     #[test]
