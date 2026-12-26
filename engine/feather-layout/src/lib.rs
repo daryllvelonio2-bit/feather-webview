@@ -883,7 +883,7 @@ fn layout_block_children(
                         doc,
                         styles,
                         child_id,
-                        &float_style,
+                        float_style,
                         content_x,
                         cursor_y,
                         content_w,
@@ -940,7 +940,7 @@ fn layout_block_children(
                         doc,
                         styles,
                         child_id,
-                        &float_style,
+                        float_style,
                         place_x,
                         top,
                         content_w,
@@ -1383,7 +1383,7 @@ fn layout_flex_row(
         let mut cursor_x = content_x + initial;
         for (pos, &i) in line.iter().enumerate() {
             let item = &items[i];
-            let align = effective_align(parent_style, &item.style);
+            let align = effective_align(parent_style, item.style);
             let explicit_h = item.explicit_h;
             let stretch = align == AlignItems::Stretch && explicit_h.is_none();
             let content_h = if stretch {
@@ -1497,8 +1497,7 @@ fn layout_flex_column(
                 + item.border.1
                 + item.margin.3
                 + item.margin.1;
-            if item.auto_width && effective_align(parent_style, &item.style) == AlignItems::Stretch
-            {
+            if item.auto_width && effective_align(parent_style, item.style) == AlignItems::Stretch {
                 outer_w = outer_w.max(content_w);
             }
             outer_widths.push(outer_w);
@@ -1512,7 +1511,7 @@ fn layout_flex_column(
         let mut cursor_y = content_y + initial_y;
         for (pos, &i) in line.iter().enumerate() {
             let item = &items[i];
-            let align = effective_align(parent_style, &item.style);
+            let align = effective_align(parent_style, item.style);
             let mut cross_w = item.cross_content_w;
             if item.auto_width && align == AlignItems::Stretch {
                 cross_w = (line_cross
