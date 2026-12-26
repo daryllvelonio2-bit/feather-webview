@@ -288,9 +288,15 @@ class MainActivity : Activity() {
             "https://developer.mozilla.org/"))
 
         // ---- Bottom stack (shared): search/float row + nav row ----
+        // Clearance floor: the virtual-display system navigation bar
+        // overlays the bottom ~53 px and window-inset padding on the
+        // root did not lift Gravity.BOTTOM children out of it on this
+        // device (icons measured at y≈1480-1510, taps changed 0 px).
+        // Reserve bottom space on the stack itself so the nav row
+        // always sits above the system bar.
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(6), dp(16), dp(6))
+            setPadding(dp(16), dp(6), dp(16), dp(6) + dp(28))
         }
         root.addView(
             bottom,
