@@ -23,6 +23,16 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+/// One queued JS `fetch(url, init)` request (B5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchRequest {
+    pub id: u64,
+    pub url: String,
+    pub method: String,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
 /// Web Storage area (B7, WHATWG): a string→string map at one origin.
 pub type StorageArea = BTreeMap<String, String>;
 
@@ -370,7 +380,7 @@ pub struct DomBridge {
     /// Pending JS `fetch(url)` requests (B5): `(id, raw_url)`.
     /// Drained by `feather-webview` through `feather-net` (honoring
     /// HTTPS-only, mixed-content, cookies, cache, and custom schemes).
-    fetch_queue: Mutex<VecDeque<(u64, String)>>,
+    fetch_queue: Mutex<VecDeque<FetchRequest>>,
     fetch_seq: Mutex<u64>,
 }
 
@@ -387,17 +397,17 @@ impl DomBridge {
         *seq
     }
 
-    /// Queue a JS `fetch(url)` request (bounded at [`MAX_QUEUED_IPC`]).
-    pub fn push_fetch(&self, id: u64, url: String) {
+    /// Queue a JS `fetch(url, init)` request (bounded at [`MAX_QUEUED_IPC`]).
+    pub fn push_fetch(&self, req: FetchRequest) {
         let mut q = self.fetch_queue.lock().unwrap_or_else(|e| e.into_inner());
         if q.len() >= MAX_QUEUED_IPC {
             q.pop_front();
         }
-        q.push_back((id, url));
+        q.push_back(req);
     }
 
-    /// Drain all queued JS `fetch(url)` requests in FIFO order.
-    pub fn drain_fetches(&self) -> Vec<(u64, String)> {
+    /// Drain all queued JS `fetch(url, init)` requests in FIFO order.
+    pub fn drain_fetches(&self) -> Vec<FetchRequest> {
         let mut q = self.fetch_queue.lock().unwrap_or_else(|e| e.into_inner());
         q.drain(..).collect()
     }
@@ -1485,10 +1495,22 @@ const WEB_API_SHIM: &str = r##"
     f.reject(new Error(String(msg || "fetch failed")));
   };
   if (typeof g.fetch !== "function") {
-    g.fetch = function(input) {
+    g.fetch = function(input, init) {
       var url = (typeof input === "string") ? input : (input && input.url ? String(input.url) : String(input));
+      var opts = init && typeof init === "object" ? init : {};
+      var method = opts.method ? String(opts.method).toUpperCase() : "GET";
+      var ct = "";
+      if (opts.headers && typeof opts.headers === "object") {
+        for (var hk in opts.headers) {
+          if (Object.prototype.hasOwnProperty.call(opts.headers, hk) && hk.toLowerCase() === "content-type") {
+            ct = String(opts.headers[hk]);
+            break;
+          }
+        }
+      }
+      var body = (opts.body !== undefined && opts.body !== null) ? String(opts.body) : "";
       return new Promise(function(resolve, reject) {
-        var id = g.__featherRawFetch(url);
+        var id = g.__featherRawFetch(url, method, ct, body);
         if (!id) { reject(new Error("fetch unavailable")); return; }
         fetches[id] = { resolve: resolve, reject: reject };
       });
@@ -2063,9 +2085,23 @@ fn global_raw_fetch(
     let Some(url) = arg_string(args, 0).filter(|s| !s.trim().is_empty()) else {
         return Ok(JsValue::from(0));
     };
+    let method = arg_string(args, 1)
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "GET".to_owned());
+    let content_type = arg_string(args, 2)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let body = arg_string(args, 3).unwrap_or_default().into_bytes();
     let id = with_bridge(|bridge| {
         let id = bridge.next_fetch_id();
-        bridge.push_fetch(id, url);
+        bridge.push_fetch(FetchRequest {
+            id,
+            url,
+            method,
+            content_type,
+            body,
+        });
         id
     });
     Ok(JsValue::from(id.unwrap_or(0) as f64))
@@ -3784,14 +3820,23 @@ mod tests {
             .expect("fetch queue");
         let queued = engine.bridge().lock().unwrap().drain_fetches();
         assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].method, "GET");
         engine.resolve_fetch(
-            queued[0].0,
+            queued[0].id,
             200,
             "application/json",
             "https://example.com/a.json",
             "{\"x\":42}",
         );
         assert_eq!(engine.eval("globalThis.fval").expect("fval"), "42");
+        engine
+            .eval("fetch('https://example.com/api', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{\"ok\":true}' });")
+            .expect("post fetch queue");
+        let post_q = engine.bridge().lock().unwrap().drain_fetches();
+        assert_eq!(post_q.len(), 1);
+        assert_eq!(post_q[0].method, "POST");
+        assert_eq!(post_q[0].content_type.as_deref(), Some("application/json"));
+        assert_eq!(post_q[0].body, b"{\"ok\":true}");
         assert_eq!(
             engine
                 .eval("new URL('/p?a=1', 'https://example.com/dir/x').searchParams.get('a')")

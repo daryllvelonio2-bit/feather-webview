@@ -264,6 +264,16 @@ pub enum Display {
     Flex,
     /// `inline-flex`.
     InlineFlex,
+    /// `grid` container (equal-track row-wrapping subset).
+    Grid,
+    /// `inline-grid`.
+    InlineGrid,
+    /// `table` container.
+    Table,
+    /// `table-row`.
+    TableRow,
+    /// `table-cell`.
+    TableCell,
 }
 
 /// `box-sizing` computed value.
@@ -957,6 +967,16 @@ impl Display {
             Some(Self::Flex)
         } else if kw_eq(v, "inline-flex") {
             Some(Self::InlineFlex)
+        } else if kw_eq(v, "grid") {
+            Some(Self::Grid)
+        } else if kw_eq(v, "inline-grid") {
+            Some(Self::InlineGrid)
+        } else if kw_eq(v, "table") {
+            Some(Self::Table)
+        } else if kw_eq(v, "table-row") {
+            Some(Self::TableRow)
+        } else if kw_eq(v, "table-cell") {
+            Some(Self::TableCell)
         } else {
             None
         }
@@ -1076,6 +1096,8 @@ pub struct ComputedStyle {
     pub line_through: bool,
     /// `z-index` stacking order (`None` = auto / 0).
     pub z_index: Option<i32>,
+    /// Column count parsed from `grid-template-columns` (0 = auto).
+    pub grid_columns: usize,
 }
 
 /// Default UA display per tag (very small P0 table).
@@ -1085,6 +1107,15 @@ pub fn ua_display(tag: &str) -> Display {
         &["head", "title", "meta", "link", "base", "script", "style"],
     ) {
         return Display::None;
+    }
+    if kw_matches(tag, &["table", "thead", "tbody", "tfoot"]) {
+        return Display::Table;
+    }
+    if kw_eq(tag, "tr") {
+        return Display::TableRow;
+    }
+    if kw_matches(tag, &["td", "th"]) {
+        return Display::TableCell;
     }
     if kw_matches(
         tag,
@@ -1110,7 +1141,6 @@ pub fn ua_display(tag: &str) -> Display {
             "nav",
             "blockquote",
             "pre",
-            "table",
             "form",
             "fieldset",
             "figure",
@@ -1191,6 +1221,7 @@ impl Default for ComputedStyle {
             underline: false,
             line_through: false,
             z_index: None,
+            grid_columns: 0,
         }
     }
 }
@@ -2927,6 +2958,45 @@ const INHERITED: &[&str] = &[
     "direction",
 ];
 
+fn parse_grid_columns(value: &str) -> usize {
+    let v = value.trim();
+    if v.is_empty() || kw_eq(v, "none") {
+        return 0;
+    }
+    let lower = v.to_ascii_lowercase();
+    if let Some(idx) = lower.find("repeat(") {
+        let rest = &v[idx + 7..];
+        if let Some(first) = rest.split(',').next().map(str::trim) {
+            if let Ok(n) = first.parse::<usize>() {
+                return n.clamp(1, 24);
+            }
+        }
+    }
+    // Count top-level space-separated tracks (skip inside parens).
+    let mut depth = 0usize;
+    let mut count = 0usize;
+    let mut in_tok = false;
+    for ch in v.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                if !in_tok && depth == 1 {
+                    count += 1;
+                    in_tok = true;
+                }
+            }
+            ')' => depth = depth.saturating_sub(1),
+            c if c.is_whitespace() && depth == 0 => in_tok = false,
+            _ if depth == 0 && !in_tok => {
+                count += 1;
+                in_tok = true;
+            }
+            _ => {}
+        }
+    }
+    count.min(24)
+}
+
 fn extract_gradient_color(value: &str) -> Option<Color> {
     let lower = value.to_ascii_lowercase();
     let idx = lower.find("gradient(")?;
@@ -3305,6 +3375,9 @@ fn apply_declaration(
             } else if let Ok(z) = v.parse::<i32>() {
                 style.z_index = Some(z);
             }
+        }
+        "grid-template-columns" => {
+            style.grid_columns = parse_grid_columns(value);
         }
         "box-shadow" => {
             let v = value.trim();
@@ -5831,5 +5904,23 @@ mod tests {
         assert_eq!(d.width, Length::Px(40.0));
         assert_eq!(d.z_index, Some(9));
         assert_eq!(d.background_color, Color::rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn grid_and_table_display_parse() {
+        assert_eq!(ua_display("tr"), Display::TableRow);
+        assert_eq!(ua_display("td"), Display::TableCell);
+        assert_eq!(ua_display("table"), Display::Table);
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let g = doc.append_element(html, "div", vec![]).expect("g");
+        let css = parse_stylesheet(
+            "div { display: grid; grid-template-columns: repeat(3, 1fr); }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        assert_eq!(cs.get(&g).expect("g").display, Display::Grid);
+        assert_eq!(cs.get(&g).expect("g").grid_columns, 3);
     }
 }

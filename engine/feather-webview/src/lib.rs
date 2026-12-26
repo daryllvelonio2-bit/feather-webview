@@ -2714,21 +2714,52 @@ impl WebView {
             if !hrefs.is_empty() {
                 let page_is_https = starts_with_ignore_case(&url, "https://");
                 if let Some(loader) = self.loader.as_mut() {
-                    for href in hrefs {
+                    let mut resolved_list: Vec<(String, Option<String>)> =
+                        Vec::with_capacity(hrefs.len());
+                    let mut batch: Vec<String> = Vec::new();
+                    for href in &hrefs {
                         let href = href.trim();
-                        if href.is_empty() {
+                        if href.is_empty()
+                            || (page_is_https && starts_with_ignore_case(href, "http://"))
+                        {
                             continue;
                         }
-                        if page_is_https && starts_with_ignore_case(href, "http://") {
-                            continue; // mixed content blocked (SECURITY §6)
+                        if href.starts_with("data:")
+                            || dispatch_protocol(&self.protocol_handlers, href).is_some()
+                        {
+                            resolved_list.push((href.to_owned(), None));
+                            continue;
                         }
-                        if let Some(bytes) = fetch_subresource(
-                            Some(loader),
-                            href,
-                            &url,
-                            self.https_only,
-                            &self.protocol_handlers,
-                        ) {
+                        let abs = if starts_with_ignore_case(href, "http://")
+                            || starts_with_ignore_case(href, "https://")
+                        {
+                            Some(href.to_owned())
+                        } else {
+                            resolve_resource(&url, href)
+                        };
+                        if let Some(a) = abs {
+                            if (page_is_https || self.https_only)
+                                && starts_with_ignore_case(&a, "http://")
+                            {
+                                continue;
+                            }
+                            batch.push(a.clone());
+                            resolved_list.push((href.to_owned(), Some(a)));
+                        }
+                    }
+                    let fetched_map = loader.get_many_for_top_site(&batch, &url, 16 * 1024 * 1024);
+                    for (raw, abs_opt) in resolved_list {
+                        let bytes = match abs_opt {
+                            Some(abs) => fetched_map.get(&abs).cloned(),
+                            None => fetch_subresource(
+                                Some(loader),
+                                &raw,
+                                &url,
+                                self.https_only,
+                                &self.protocol_handlers,
+                            ),
+                        };
+                        if let Some(bytes) = bytes {
                             css_text.push_str(&String::from_utf8_lossy(&bytes));
                             css_text.push('\n');
                         }
@@ -2828,6 +2859,38 @@ impl WebView {
             let mut scripts = Vec::with_capacity(script_refs.len());
             if self.javascript_enabled {
                 let page_is_https = starts_with_ignore_case(&url, "https://");
+                #[cfg(feature = "net")]
+                let prefetched_scripts: HashMap<String, Vec<u8>> = {
+                    let mut batch = Vec::new();
+                    for entry in &script_refs {
+                        if let ScriptRef::External(src) = entry {
+                            if page_is_https && starts_with_ignore_case(src, "http://") {
+                                continue;
+                            }
+                            let abs = if starts_with_ignore_case(src, "http://")
+                                || starts_with_ignore_case(src, "https://")
+                            {
+                                Some(src.clone())
+                            } else if src.starts_with("data:") {
+                                None
+                            } else {
+                                resolve_resource(&url, src)
+                            };
+                            if let Some(a) = abs {
+                                if !((page_is_https || self.https_only)
+                                    && starts_with_ignore_case(&a, "http://"))
+                                {
+                                    batch.push(a);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(loader) = self.loader.as_mut() {
+                        loader.get_many_for_top_site(&batch, &url, 16 * 1024 * 1024)
+                    } else {
+                        HashMap::new()
+                    }
+                };
                 for entry in script_refs {
                     match entry {
                         ScriptRef::Inline(body) => scripts.push(body),
@@ -2836,13 +2899,25 @@ impl WebView {
                                 continue; // mixed content blocked (SECURITY §6)
                             }
                             #[cfg(feature = "net")]
-                            let fetched = fetch_subresource(
-                                self.loader.as_mut(),
-                                &src,
-                                &url,
-                                self.https_only,
-                                &self.protocol_handlers,
-                            );
+                            let fetched = {
+                                let abs = if starts_with_ignore_case(&src, "http://")
+                                    || starts_with_ignore_case(&src, "https://")
+                                {
+                                    Some(src.clone())
+                                } else {
+                                    resolve_resource(&url, &src)
+                                };
+                                abs.and_then(|a| prefetched_scripts.get(&a).cloned())
+                                    .or_else(|| {
+                                        fetch_subresource(
+                                            self.loader.as_mut(),
+                                            &src,
+                                            &url,
+                                            self.https_only,
+                                            &self.protocol_handlers,
+                                        )
+                                    })
+                            };
                             #[cfg(not(feature = "net"))]
                             let fetched = dispatch_protocol(&self.protocol_handlers, &src)
                                 .or_else(|| resolve_file_resource(&src, &url));
@@ -3442,8 +3517,10 @@ impl WebView {
             .unwrap_or_else(|| "about:blank".to_owned());
         let page_is_https = starts_with_ignore_case(&base_url, "https://");
         let https_only = self.https_only;
-        for (id, raw_url) in pending.into_iter().take(MAX_FETCHES_PER_TURN) {
-            let target = raw_url.trim().to_owned();
+        for req in pending.into_iter().take(MAX_FETCHES_PER_TURN) {
+            let id = req.id;
+            let target = req.url.trim().to_owned();
+            let is_post = req.method.eq_ignore_ascii_case("POST");
             if page_is_https && starts_with_ignore_case(&target, "http://") {
                 if let Some(engine) = self.js_engine.as_mut() {
                     engine.reject_fetch(id, "mixed content blocked");
@@ -3494,9 +3571,21 @@ impl WebView {
                             .as_mut()
                             .ok_or_else(|| "network loader unavailable".to_owned())
                             .and_then(|loader| {
-                                loader
-                                    .get_for_top_site(&abs_url, &base_url, &[])
-                                    .map_err(|e| e.to_string())
+                                if is_post {
+                                    loader
+                                        .post_for_top_site(
+                                            &abs_url,
+                                            &base_url,
+                                            req.content_type.as_deref(),
+                                            &req.body,
+                                            &[],
+                                        )
+                                        .map_err(|e| e.to_string())
+                                } else {
+                                    loader
+                                        .get_for_top_site(&abs_url, &base_url, &[])
+                                        .map_err(|e| e.to_string())
+                                }
                             });
                         match resp {
                             Ok(r) => {
@@ -3754,6 +3843,177 @@ impl WebView {
                 }
             }
             node = self.document.parent_of(node)?;
+        }
+    }
+
+    /// Hit-test a tap at `(x, y)` in device px: dispatches a JS `click`
+    /// event on the target (adopting DOM mutations), handles `<form>`
+    /// submit buttons (GET URL or POST via `feather-net`), and falls back
+    /// to returning the enclosing `<a href>` target.
+    pub fn tap_at(&mut self, x: f32, y: f32) -> Option<String> {
+        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+            return None;
+        }
+        if self.linked_layout.borrow().is_none() {
+            let layout_w = self.css_viewport_width() as f32;
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
+                &self.document,
+                &self.styles,
+                layout_w,
+            ));
+        }
+        let page_x = x / self.zoom;
+        let page_y = y / self.zoom + self.scroll_y;
+        let mut best: Option<(feather_dom::NodeId, f32)> = None;
+        fn walk_hit(
+            bx: &feather_layout::LayoutBox,
+            px: f32,
+            py: f32,
+            best: &mut Option<(feather_dom::NodeId, f32)>,
+        ) {
+            let r = bx.rect;
+            if px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height {
+                let area = r.width * r.height;
+                if best.is_none_or(|(_, a)| area <= a) {
+                    *best = Some((bx.node, area));
+                }
+            }
+            for child in &bx.children {
+                walk_hit(child, px, py, best);
+            }
+        }
+        let target = {
+            let guard = self.linked_layout.borrow();
+            let lay = guard.as_ref()?;
+            walk_hit(&lay.root, page_x, page_y, &mut best);
+            best?.0
+        };
+        #[cfg(feature = "js")]
+        if self.javascript_enabled && self.js_engine.is_some() {
+            let script = format!(
+                "typeof globalThis.__featherDispatchEvent === 'function' ? globalThis.__featherDispatchEvent('el:{target}', 'click') : true"
+            );
+            let _ = self.eval(&script);
+        }
+        let mut cur = target;
+        let mut is_submit = false;
+        let mut link_url: Option<String> = None;
+        loop {
+            let tag = self.document.tag_name(cur);
+            if link_url.is_none() && tag.eq_ignore_ascii_case("a") {
+                if let Some(href) = self.document.get_attr(cur, "href") {
+                    link_url = self.resolve_url(href);
+                }
+            }
+            if tag.eq_ignore_ascii_case("button") {
+                let ty = self.document.get_attr(cur, "type").unwrap_or("submit");
+                if ty.eq_ignore_ascii_case("submit") {
+                    is_submit = true;
+                }
+            } else if tag.eq_ignore_ascii_case("input") {
+                let ty = self.document.get_attr(cur, "type").unwrap_or("text");
+                if ty.eq_ignore_ascii_case("submit") {
+                    is_submit = true;
+                }
+            } else if is_submit && tag.eq_ignore_ascii_case("form") {
+                return self.submit_form_node(cur);
+            }
+            match self.document.parent_of(cur) {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        link_url
+    }
+
+    fn submit_form_node(&mut self, form_id: feather_dom::NodeId) -> Option<String> {
+        let action_raw = self
+            .document
+            .get_attr(form_id, "action")
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let method = self
+            .document
+            .get_attr(form_id, "method")
+            .unwrap_or("GET")
+            .trim()
+            .to_ascii_uppercase();
+        let action = if action_raw.is_empty() {
+            self.current_url.clone()?
+        } else {
+            self.resolve_url(&action_raw)?
+        };
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        fn collect_fields(
+            doc: &feather_dom::Document,
+            id: feather_dom::NodeId,
+            out: &mut Vec<(String, String)>,
+        ) {
+            let tag = doc.tag_name(id);
+            if tag.eq_ignore_ascii_case("input") || tag.eq_ignore_ascii_case("textarea") {
+                if let Some(name) = doc.get_attr(id, "name").filter(|n| !n.is_empty()) {
+                    let val = if tag.eq_ignore_ascii_case("textarea") {
+                        doc.text_content(id)
+                    } else {
+                        doc.get_attr(id, "value").unwrap_or("").to_owned()
+                    };
+                    out.push((name.to_owned(), val));
+                }
+            }
+            for &c in doc.children_of(id) {
+                collect_fields(doc, c, out);
+            }
+        }
+        collect_fields(&self.document, form_id, &mut pairs);
+        let encode = |s: &str| {
+            let mut out = String::with_capacity(s.len());
+            for b in s.bytes() {
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                    out.push(b as char);
+                } else if b == b' ' {
+                    out.push('+');
+                } else {
+                    out.push_str(&format!("%{b:02X}"));
+                }
+            }
+            out
+        };
+        let encoded = pairs
+            .into_iter()
+            .map(|(k, v)| format!("{}={}", encode(&k), encode(&v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        if method == "POST" {
+            #[cfg(feature = "net")]
+            {
+                let post_resp = if let Some(loader) = self.loader.as_mut() {
+                    let top = self.current_url.clone().unwrap_or_else(|| action.clone());
+                    loader
+                        .post_for_top_site(
+                            &action,
+                            &top,
+                            Some("application/x-www-form-urlencoded"),
+                            encoded.as_bytes(),
+                            &[],
+                        )
+                        .ok()
+                } else {
+                    None
+                };
+                if let Some(resp) = post_resp {
+                    let html = String::from_utf8_lossy(&resp.body).into_owned();
+                    let _ = self.load_html(&html, Some(&resp.final_url));
+                }
+            }
+            return None;
+        }
+        if encoded.is_empty() {
+            Some(action)
+        } else if action.contains('?') {
+            Some(format!("{action}&{encoded}"))
+        } else {
+            Some(format!("{action}?{encoded}"))
         }
     }
 

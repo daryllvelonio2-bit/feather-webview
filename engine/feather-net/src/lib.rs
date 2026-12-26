@@ -766,6 +766,125 @@ impl Loader {
         }
     }
 
+    /// Fetch multiple subresource URLs in parallel (capped at 6 workers)
+    /// using cloned `ureq::Agent`s, returning raw bytes keyed by input URL.
+    /// Respects `third_party_cookies` gating and `max_body_bytes` cap.
+    pub fn get_many_for_top_site(
+        &mut self,
+        urls: &[String],
+        top_url: &str,
+        max_bytes: u64,
+    ) -> std::collections::HashMap<String, Vec<u8>> {
+        let mut out = std::collections::HashMap::new();
+        if urls.is_empty() {
+            return out;
+        }
+        let top_host = parse_http_url(top_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        let allow_3p = self.options.third_party_cookies.allows_cross_site();
+        let mut misses: Vec<(String, Option<String>)> = Vec::new();
+        for raw in urls {
+            if out.contains_key(raw) {
+                continue;
+            }
+            if let Ok(parsed) = parse_http_url(raw) {
+                if self.cache.enabled() {
+                    if let Some(hit) = self.cache.get_url(&parsed, &[]) {
+                        if hit.body.len() as u64 <= max_bytes {
+                            out.insert(raw.clone(), hit.body);
+                            continue;
+                        }
+                    }
+                }
+                let cross_site = !allow_3p
+                    && top_host
+                        .as_deref()
+                        .is_some_and(|th| !same_site(parsed.host_str().unwrap_or(""), th));
+                let cookie = if !cross_site {
+                    self.jar.cookie_header_for(&parsed)
+                } else {
+                    None
+                };
+                misses.push((raw.clone(), cookie));
+            }
+        }
+        if misses.is_empty() {
+            return out;
+        }
+        if misses.len() == 1 {
+            let (raw, _) = &misses[0];
+            if let Ok(resp) = self.get_for_top_site(raw, top_url, &[]) {
+                if resp.body.len() as u64 <= max_bytes {
+                    out.insert(raw.clone(), resp.body);
+                }
+            }
+            return out;
+        }
+        let cap = max_bytes.min(self.options.max_body_bytes);
+        let agent = self.agent.clone();
+        let chunk_size = misses.len().div_ceil(6).max(1);
+        type RawFetchItem = (String, Vec<(String, String)>, Vec<u8>);
+        let results: Vec<RawFetchItem> = std::thread::scope(|s| {
+            let handles: Vec<_> = misses
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    let ag = agent.clone();
+                    s.spawn(move || {
+                        let mut local = Vec::with_capacity(chunk.len());
+                        for (url, cookie) in chunk {
+                            let mut req = ag
+                                .get(url.as_str())
+                                .header("Accept", "text/css,*/*;q=0.8")
+                                .header("Accept-Language", "en-US,en;q=0.9");
+                            if let Some(c) = cookie {
+                                req = req.header("Cookie", c.as_str());
+                            }
+                            if let Ok(mut resp) = req.call() {
+                                let headers: Vec<(String, String)> = resp
+                                    .headers()
+                                    .iter()
+                                    .map(|(n, v)| {
+                                        (
+                                            n.as_str().to_ascii_lowercase(),
+                                            v.to_str().unwrap_or("").to_owned(),
+                                        )
+                                    })
+                                    .collect();
+                                if let Ok(bytes) =
+                                    resp.body_mut().with_config().limit(cap).read_to_vec()
+                                {
+                                    local.push((url.clone(), headers, bytes));
+                                }
+                            }
+                        }
+                        local
+                    })
+                })
+                .collect();
+            let mut merged = Vec::new();
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    merged.extend(part);
+                }
+            }
+            merged
+        });
+        for (url, headers, bytes) in results {
+            if let Ok(parsed) = parse_http_url(&url) {
+                let cross_site = !allow_3p
+                    && top_host
+                        .as_deref()
+                        .is_some_and(|th| !same_site(parsed.host_str().unwrap_or(""), th));
+                if !cross_site {
+                    self.jar.set_from_headers(&headers, &parsed);
+                }
+            }
+            out.insert(url, bytes);
+        }
+        out
+    }
+
     /// GET `url` with extra request headers (e.g. `Referer`).
     ///
     /// # Errors
