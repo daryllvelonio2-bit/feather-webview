@@ -21,7 +21,10 @@ image-webp = "0.2"
 # (ADR-013, gated behind the `svg` feature so static-minimal builds
 # stay under the PERFORMANCE §1 tiers; enabled by feather-webview
 # `net` builds and the mobile host).
-resvg = { version = "0.45", optional = true, default-features = false, features = ["tiny-skia"] }
+# resvg 0.45 has no `tiny-skia` feature (tiny-skia is a mandatory
+# dep); default-features=false keeps the rasterizer minimal. Pinned
+# to 0.45 for MSRV 1.88 (0.47+ needs newer rustc; see CI resolver).
+resvg = { version = "0.45", optional = true, default-features = false }
 
 feather-css = { path = "../feather-css", version = "0.1" }
 feather-layout = { path = "../feather-layout", version = "0.1" }
