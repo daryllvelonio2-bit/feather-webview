@@ -4393,10 +4393,7 @@ impl WebView {
         let paint = {
             let guard = self.linked_layout.borrow();
             let Some(lay) = guard.as_ref() else {
-                let len = (width as usize)
-                    .saturating_mul(height as usize)
-                    .saturating_mul(4);
-                return (width, height, vec![0; len]);
+                return Err(Error::Parse("layout unavailable".into()));
             };
             feather_paint::build_paint_list_with_images(&lay.root, &self.images)
         };

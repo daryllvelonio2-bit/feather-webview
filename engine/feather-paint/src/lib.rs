@@ -194,6 +194,7 @@ pub fn build_paint_list_with_images(
             })
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         b: &LayoutBox,
         images: &HashMap<u32, Arc<ImageData>>,
