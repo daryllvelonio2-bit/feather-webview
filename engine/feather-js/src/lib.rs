@@ -32,6 +32,16 @@ pub type StorageArea = BTreeMap<String, String>;
 /// `char` counts — a documented simplification for this leg; see
 /// the PR body). `localStorage`/`sessionStorage` objects handed to
 /// scripts are thin views over this store.
+/// Lane-52 maintained usage cache (private; factored out of the
+/// field tuple to satisfy `clippy::type_complexity`): per-origin
+/// char usage for each partition plus the local grand total.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct UsageCache {
+    local: BTreeMap<String, usize>,
+    session: BTreeMap<String, usize>,
+    local_total: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WebStorage {
     /// Persistent (in-memory mirror of `<data_dir>/storage/`) areas
@@ -47,7 +57,7 @@ pub struct WebStorage {
     /// `None`/stale-shaped caches are rebuilt from the maps by
     /// [`WebStorage::usage_of`] on first use, so a struct literal
     /// with `..Default::default()` still quotas correctly.
-    usage_cache: Option<(BTreeMap<String, usize>, BTreeMap<String, usize>, usize)>,
+    usage_cache: Option<UsageCache>,
 }
 
 impl WebStorage {
@@ -81,7 +91,11 @@ impl WebStorage {
             .map(|(origin, area)| (origin.clone(), Self::usage(area)))
             .collect();
         let local_total = local_usage.values().sum();
-        self.usage_cache = Some((local_usage, session_usage, local_total));
+        self.usage_cache = Some(UsageCache {
+            local: local_usage,
+            session: session_usage,
+            local_total,
+        });
     }
 
     /// Ensure the cache exists (struct-literal construction path).
@@ -97,17 +111,19 @@ impl WebStorage {
     /// fires on a cache-less literal.
     fn area_usage(&mut self, local: bool, origin: &str) -> usize {
         self.ensure_usage_cache();
-        let Some((local_cache, session_cache, _)) = self.usage_cache.as_ref() else {
+        let Some(cache) = self.usage_cache.as_ref() else {
             return 0;
         };
-        let cache = if local { local_cache } else { session_cache };
-        cache.get(origin).copied().unwrap_or(0)
+        let partition = if local { &cache.local } else { &cache.session };
+        partition.get(origin).copied().unwrap_or(0)
     }
 
     /// Cached local-total usage (all local origins).
     fn local_total(&mut self) -> usize {
         self.ensure_usage_cache();
-        self.usage_cache.as_ref().map_or(0, |cache| cache.2)
+        self.usage_cache
+            .as_ref()
+            .map_or(0, |cache| cache.local_total)
     }
 
     /// Adjust cached usage after a bridge mutation. `delta` may be
@@ -116,27 +132,35 @@ impl WebStorage {
     /// the pin test asserts exact equality with a rescan.
     fn adjust_usage(&mut self, local: bool, origin: &str, delta: i128) {
         self.ensure_usage_cache();
-        let Some((local_cache, session_cache, local_total)) = self.usage_cache.as_mut() else {
+        let Some(cache) = self.usage_cache.as_mut() else {
             return;
         };
-        let cache = if local { local_cache } else { session_cache };
-        let entry = cache.entry(origin.to_owned()).or_insert(0);
+        let partition = if local {
+            &mut cache.local
+        } else {
+            &mut cache.session
+        };
+        let entry = partition.entry(origin.to_owned()).or_insert(0);
         *entry = (*entry as i128 + delta).max(0) as usize;
         if local {
-            *local_total = (*local_total as i128 + delta).max(0) as usize;
+            cache.local_total = (cache.local_total as i128 + delta).max(0) as usize;
         }
     }
 
     /// Drop `origin`'s cached usage (area cleared / removed wholesale).
     fn drop_usage(&mut self, local: bool, origin: &str) {
         self.ensure_usage_cache();
-        let Some((local_cache, session_cache, local_total)) = self.usage_cache.as_mut() else {
+        let Some(cache) = self.usage_cache.as_mut() else {
             return;
         };
-        let cache = if local { local_cache } else { session_cache };
-        if let Some(old) = cache.remove(origin) {
+        let partition = if local {
+            &mut cache.local
+        } else {
+            &mut cache.session
+        };
+        if let Some(old) = partition.remove(origin) {
             if local {
-                *local_total = local_total.saturating_sub(old);
+                cache.local_total = cache.local_total.saturating_sub(old);
             }
         }
     }
@@ -2440,6 +2464,8 @@ mod tests {
 
         // Quota boundary via the cache: fill just under 5M, then a
         // set that crosses must throw and leave the prior value.
+        // Usage counts key+value chars: fill = 4+1000, so big value
+        // is MAX-1007 to land at exactly MAX (3-char key counted).
         bridge
             .storage_set(true, "fill".to_owned(), "f".repeat(1_000))
             .expect("fill set");
@@ -2447,7 +2473,7 @@ mod tests {
             .storage_set(
                 true,
                 "big".to_owned(),
-                "b".repeat(MAX_STORAGE_CHARS - 1_004),
+                "b".repeat(MAX_STORAGE_CHARS - 1_007),
             )
             .expect("boundary set fills area to exactly quota");
         assert_eq!(
@@ -2457,7 +2483,7 @@ mod tests {
         );
         assert_eq!(
             bridge.storage_get(true, "big").map(|v| v.len()),
-            Some(MAX_STORAGE_CHARS - 1_004),
+            Some(MAX_STORAGE_CHARS - 1_007),
             "rejected set left prior value intact"
         );
         // Shrink-overwrite frees room: the same key now fits.
