@@ -3501,9 +3501,21 @@ impl WebView {
     /// unregistered/built-in scheme is a harmless `false`.
     pub fn unregister_protocol_handler(&mut self, scheme: &str) -> bool {
         let trimmed = scheme.trim().trim_end_matches(':');
-        self.protocol_handlers
-            .remove(&trimmed.to_ascii_lowercase())
-            .is_some()
+        // Speedup (lane 25): registration stores schemes lowercased
+        // (`normalize_protocol_scheme`), so find the key in place
+        // with `eq_ignore_ascii_case` instead of allocating a
+        // lowercased copy just to remove it. Scheme maps are tiny
+        // (host-registered, typically a handful), so the linear
+        // scan is the cheaper trade. Byte-identical behavior.
+        let key = self
+            .protocol_handlers
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(trimmed))
+            .cloned();
+        match key {
+            Some(key) => self.protocol_handlers.remove(&key).is_some(),
+            None => false,
+        }
     }
 
     /// Enable/disable F4 HTTPS-only mode (host-only; pages cannot).
@@ -4174,8 +4186,9 @@ fn normalize_protocol_scheme(scheme: &str) -> Result<String, Error> {
     Ok(lower)
 }
 
-/// E5: scheme (lowercased, before the first `:`) of a URL-like
-/// string, if present. Returns `""` for scheme-less references.
+/// E5: scheme (before the first `:`) of a URL-like string, if
+/// present. Returns `""` for scheme-less references. Borrowed slice
+/// only — case handling happens at lookup time (lane 25).
 fn url_scheme(url: &str) -> &str {
     match url.split_once(':') {
         Some((scheme, _)) if !scheme.is_empty() => scheme,
@@ -4188,8 +4201,17 @@ fn url_scheme(url: &str) -> &str {
 /// [`MAX_PROTOCOL_RESPONSE_BYTES`] (oversize = not handled), or
 /// `None` when no handler is registered / the handler declined.
 fn dispatch_protocol(handlers: &HashMap<String, ProtocolHandler>, url: &str) -> Option<Vec<u8>> {
-    let scheme = url_scheme(url).to_ascii_lowercase();
-    let handler = handlers.get(&scheme)?;
+    // Speedup (lane 25): registration stores schemes lowercased
+    // (`normalize_protocol_scheme`), so match the URL scheme in
+    // place with `eq_ignore_ascii_case` instead of allocating a
+    // lowercased copy on every top-level/subresource dispatch.
+    // Scheme maps are tiny (host-registered), so the linear scan
+    // wins. Byte-identical behavior to the lowercased lookup.
+    let scheme = url_scheme(url);
+    let handler = handlers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(scheme))
+        .map(|(_, v)| v)?;
     let bytes = handler(url)?;
     if bytes.len() > MAX_PROTOCOL_RESPONSE_BYTES {
         return None;
@@ -5106,5 +5128,84 @@ mod tests {
         // and the skipped nav excluded); case-insensitive tag tests.
         let order = webview.tab_order();
         assert_eq!(order.len(), 3, "{order:?}");
+    }
+
+    #[test]
+    fn lane25_protocol_dispatch_matches_legacy_lookup() {
+        // Keys are stored lowercased (normalize_protocol_scheme);
+        // dispatch matches the URL scheme in place (lane 25) with
+        // exactly the old lowercased-lookup semantics.
+        let mut handlers: HashMap<String, ProtocolHandler> = HashMap::new();
+        handlers.insert(
+            "app".to_string(),
+            Arc::new(|url: &str| Some(url.as_bytes().to_vec())) as ProtocolHandler,
+        );
+        handlers.insert(
+            "decline".to_string(),
+            Arc::new(|_url: &str| None) as ProtocolHandler,
+        );
+        handlers.insert(
+            "huge".to_string(),
+            Arc::new(|_url: &str| Some(vec![0u8; MAX_PROTOCOL_RESPONSE_BYTES + 1]))
+                as ProtocolHandler,
+        );
+        // Case-insensitive scheme, full URL passed through verbatim.
+        assert_eq!(
+            dispatch_protocol(&handlers, "APP://Page").expect("app ci"),
+            b"APP://Page"
+        );
+        assert_eq!(
+            dispatch_protocol(&handlers, "app://page").expect("app"),
+            b"app://page"
+        );
+        // Handler decline and oversize both read as "not handled".
+        assert!(dispatch_protocol(&handlers, "DECLINE://x").is_none());
+        assert!(dispatch_protocol(&handlers, "HUGE://x").is_none());
+        // Unknown scheme and scheme-less references miss.
+        assert!(dispatch_protocol(&handlers, "other://x").is_none());
+        assert!(dispatch_protocol(&handlers, "no-scheme").is_none());
+        assert!(dispatch_protocol(&handlers, "://x").is_none());
+        assert!(dispatch_protocol(&handlers, "").is_none());
+    }
+
+    #[test]
+    fn lane25_protocol_unregister_and_normalize_match_legacy() {
+        // Registration normalization is unchanged: trims, strips a
+        // trailing `:`, lowercases, rejects built-ins/empties/bad.
+        assert_eq!(normalize_protocol_scheme(" APP: ").expect("ok"), "app");
+        assert_eq!(
+            normalize_protocol_scheme("MyScheme").expect("ok"),
+            "myscheme"
+        );
+        assert!(normalize_protocol_scheme("").is_err());
+        assert!(normalize_protocol_scheme("https").is_err());
+        assert!(normalize_protocol_scheme("HTTP:").is_err());
+        assert!(normalize_protocol_scheme("a/b").is_err());
+        assert!(normalize_protocol_scheme("a b").is_err());
+
+        let mut webview = WebView::new().expect("build");
+        webview
+            .register_protocol_handler("MyScheme", |_url: &str| Some(b"hi".to_vec()))
+            .expect("register");
+        // Stored under the normalized lowercase key.
+        assert_eq!(webview.protocol_schemes(), vec!["myscheme".to_string()]);
+        // Unregister is case-insensitive, trims, and strips `:`.
+        assert!(webview.unregister_protocol_handler(" MYSCHEME: "));
+        assert!(webview.protocol_schemes().is_empty());
+        // Second removal and unknown/built-in clears are `false`.
+        assert!(!webview.unregister_protocol_handler("myscheme"));
+        assert!(!webview.unregister_protocol_handler("https"));
+        assert!(!webview.unregister_protocol_handler(""));
+
+        // Register + case-variant dispatch end to end (top-level
+        // load path consults the same registry).
+        let mut webview = WebView::new().expect("build");
+        webview
+            .register_protocol_handler("app", |_url: &str| {
+                Some(b"<title>Lane25</title><p>ok</p>".to_vec())
+            })
+            .expect("register");
+        webview.load_url("APP://page").expect("load");
+        assert_eq!(webview.title(), Some("Lane25"));
     }
 }
