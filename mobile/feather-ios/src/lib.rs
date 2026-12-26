@@ -110,8 +110,12 @@ pub extern "C" fn feather_load_url(handle: *mut c_void, url: *const c_char) -> c
     };
     let trimmed = url.trim();
     if trimmed.is_empty()
-        || trimmed.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("javascript:"))
-        || trimmed.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("vbscript:"))
+        || trimmed
+            .get(..11)
+            .is_some_and(|p| p.eq_ignore_ascii_case("javascript:"))
+        || trimmed
+            .get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case("vbscript:"))
     {
         return -6;
     }
@@ -148,11 +152,7 @@ pub extern "C" fn feather_load_html(handle: *mut c_void, html: *const c_char) ->
 /// Render RGBA into the caller buffer (`out_len` bytes; truncation is
 /// reported as -5, never UB). Returns 0 ok.
 #[unsafe(no_mangle)]
-pub extern "C" fn feather_render_into(
-    handle: *mut c_void,
-    out: *mut u8,
-    out_len: usize,
-) -> c_int {
+pub extern "C" fn feather_render_into(handle: *mut c_void, out: *mut u8, out_len: usize) -> c_int {
     guard(handle as *mut HostState, |state| {
         let Some(webview) = state.webview.as_ref() else {
             return -1;
@@ -366,7 +366,11 @@ pub extern "C" fn feather_find_scroll(handle: *mut c_void) -> c_int {
         let Some(webview) = state.webview.as_mut() else {
             return -1;
         };
-        if webview.find_scroll_to_current() { 0 } else { -1 }
+        if webview.find_scroll_to_current() {
+            0
+        } else {
+            -1
+        }
     })
 }
 
@@ -520,10 +524,16 @@ pub extern "C" fn feather_downloads(handle: *mut c_void) -> *mut c_char {
         };
         let mut out = String::new();
         for d in webview.downloads() {
-            let size = d.size_bytes.map_or_else(|| "-1".to_owned(), |s| s.to_string());
+            let size = d
+                .size_bytes
+                .map_or_else(|| "-1".to_owned(), |s| s.to_string());
             out.push_str(&format!(
                 "{}|{}|{}|{}|{}\n",
-                d.suggested_name, d.status, size, i32::from(d.executable_warning), d.url
+                d.suggested_name,
+                d.status,
+                size,
+                i32::from(d.executable_warning),
+                d.url
             ));
         }
         string_to_cptr(out)

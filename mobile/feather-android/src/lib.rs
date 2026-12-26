@@ -594,7 +594,9 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeDownloads(
         // Line format: suggested_name|status|size-or--1|warn(0/1)|url
         let mut out = String::new();
         for d in webview.downloads() {
-            let size = d.size_bytes.map_or_else(|| "-1".to_owned(), |s| s.to_string());
+            let size = d
+                .size_bytes
+                .map_or_else(|| "-1".to_owned(), |s| s.to_string());
             out.push_str(&format!(
                 "{}|{}|{}|{}|{}\n",
                 d.suggested_name,

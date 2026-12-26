@@ -1531,7 +1531,9 @@ pub fn find_in_page(
                 map.push(text.len());
                 let mut from = 0usize;
                 while from + needle_folded.len() <= folded.len() {
-                    if folded.as_bytes()[from..from + needle_folded.len()] == needle_folded.as_bytes() {
+                    if folded.as_bytes()[from..from + needle_folded.len()]
+                        == needle_folded.as_bytes()
+                    {
                         let end_folded = from + needle_folded.len();
                         let orig_start = map.get(from).copied().unwrap_or(text.len());
                         let orig_end = map.get(end_folded).copied().unwrap_or(text.len());
@@ -4397,6 +4399,14 @@ impl WebView {
     }
 
     /// Current find results (D5, FR-D3): the matches for the stored
+    /// query plus the selected index, revalidated against the live
+    /// document. When JS DOM mutation changed the matches since the
+    /// cursor was stored, the selection is clamped to the last live
+    /// match (or cleared when none remain) instead of pointing at a
+    /// vanished node — the G1 focus-cursor rule applied to find.
+    /// Before any [`WebView::find`], after a load/`close`, or for an
+    /// empty query this returns no matches and no selection.
+    pub fn find_current(&self) -> FindResults {
         if self.closed {
             return FindResults {
                 matches: Vec::new(),
