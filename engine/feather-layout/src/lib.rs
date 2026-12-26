@@ -1166,7 +1166,10 @@ fn layout_block_children(
                                 .get(&cid)
                                 .map(|s| s.display)
                                 .unwrap_or(Display::Inline);
-                            if ds == Display::None {
+                            if ds == Display::None
+                                || doc.get_attr(cid, "hidden").is_some()
+                                || doc.get_attr(cid, "popover").is_some()
+                            {
                                 continue;
                             }
                             if matches!(
@@ -1174,7 +1177,6 @@ fn layout_block_children(
                                 Display::Block
                                     | Display::Flex
                                     | Display::InlineFlex
-                                    | Display::InlineBlock
                                     | Display::Grid
                                     | Display::InlineGrid
                                     | Display::Table
@@ -1431,7 +1433,8 @@ fn apply_flex_factors(items: &mut [FlexItem<'_>], indices: &[usize], free: f32) 
             for &i in indices {
                 let scaled = items[i].shrink * items[i].content_main.max(1.0);
                 let cut = (-free) * scaled / total_shrink;
-                items[i].content_main = (items[i].content_main - cut).max(0.0);
+                let floor = items[i].content_main.min(28.0);
+                items[i].content_main = (items[i].content_main - cut).max(floor);
             }
         }
     }

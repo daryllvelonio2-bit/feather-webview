@@ -4210,7 +4210,7 @@ impl WebView {
                 layout_w,
             ));
         }
-        let paint = {
+        let (paint, canvas_bg) = {
             let guard = self.linked_layout.borrow();
             let Some(lay) = guard.as_ref() else {
                 let len = (width as usize)
@@ -4218,19 +4218,22 @@ impl WebView {
                     .saturating_mul(4);
                 return (width, height, vec![0; len]);
             };
-            feather_paint::build_paint_list_with_images(&lay.root, &self.images)
+            let bg = if lay.root.background.a > 0 {
+                lay.root.background
+            } else {
+                feather_css::Color::rgb(255, 255, 255)
+            };
+            (
+                feather_paint::build_paint_list_with_images(&lay.root, &self.images),
+                bg,
+            )
         };
         // D6 zoom: scale the whole paint list (and re-anchor the
         // scroll translation in zoomed space) so zoomed content
         // re-rasterizes at the zoomed size, not a stretched buffer.
         let paint = feather_paint::scaled(paint, self.zoom);
         let paint = feather_paint::translated(paint, 0.0, -self.scroll_y * self.zoom);
-        let rgba = feather_paint::rasterize_with_background(
-            &paint,
-            width,
-            height,
-            feather_css::Color::rgb(255, 255, 255),
-        );
+        let rgba = feather_paint::rasterize_with_background(&paint, width, height, canvas_bg);
         (width, height, rgba)
     }
 

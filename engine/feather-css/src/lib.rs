@@ -4195,6 +4195,10 @@ pre { background-color: #f6f8fa; padding: 8px; } \
 code { background-color: #f6f8fa; } \
 input, textarea { display: inline-block; border: 1px solid #8c959f; padding: 6px; min-width: 120px; min-height: 22px; background-color: #ffffff; color: #1f2328; border-radius: 4px; } \
 button { display: inline-block; border: 1px solid #8c959f; padding: 6px; background-color: #f6f8fa; color: #1f2328; border-radius: 4px; } \
+[hidden] { display: none; } \
+[popover] { display: none; } \
+center { text-align: center; } \
+table { text-align: left; } \
 ";
 
 /// Built-in UA stylesheet, parsed once per process (lane 53).
@@ -4310,15 +4314,26 @@ pub fn compute_styles(
     for &id in &elements {
         // Lane 27: borrow tag (no per-element String) — ua_display
         // already compares case-insensitively via kw_matches.
+        let tag = doc.tag_name(id);
+        let parent_id = doc.parent_of(id);
+        let ua_closed_dialog =
+            tag.eq_ignore_ascii_case("dialog") && doc.get_attr(id, "open").is_none();
+        let ua_closed_details_child = !tag.eq_ignore_ascii_case("summary")
+            && parent_id.is_some_and(|p| {
+                doc.tag_name(p).eq_ignore_ascii_case("details") && doc.get_attr(p, "open").is_none()
+            });
         let mut style = ComputedStyle {
-            display: ua_display(doc.tag_name(id)),
+            display: if ua_closed_dialog || ua_closed_details_child {
+                Display::None
+            } else {
+                ua_display(tag)
+            },
             ..ComputedStyle::default()
         };
 
         // Inheritance base: borrow parent computed (no full clone of
         // its strings/transitions/transform per element). Values are
         // copied into `style` below only where inherited.
-        let parent_id = doc.parent_of(id);
         let parent_font_size = parent_id
             .and_then(|p| computed.get(&p))
             .map(|p| p.font_size)
@@ -6073,5 +6088,12 @@ mod tests {
         let ps = cs.get(&p).expect("p");
         assert_eq!(ps.background_color, Color::rgb(255, 255, 255));
         assert_eq!(ps.color, Color::rgb(0, 0, 0));
+        let hidden_div = doc
+            .append_element(html, "div", vec![("hidden".into(), "".into())])
+            .expect("hidden");
+        let tbl = doc.append_element(html, "table", vec![]).expect("table");
+        let cs2 = compute_styles(&doc, &css, 1280);
+        assert_eq!(cs2.get(&hidden_div).expect("hidden").display, Display::None);
+        assert_eq!(cs2.get(&tbl).expect("table").text_align, "left");
     }
 }
