@@ -6,6 +6,21 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3 bidi/graphene slice leg (lane 45, lane45-perf-usability, IN_PROGRESS — pending CI, E-044):**
+  `feather-text` `directional_runs` / `visual_runs` and
+  `grapheme_clusters` no longer reserve `text.len()` capacity for
+  *every* run/cluster (multi-run n-char text retained O(runs × n)
+  bytes); each run/cluster is now one exact-size copy sliced
+  directly from the input at its byte-range boundary. Run
+  boundaries, neutral attachment, ZWJ/combining/skin-tone/
+  variation/tag folds, the leading-joining-char fallback, and
+  output concatenation are byte-identical to the legacy
+  push-per-char builds (FR-G4/FR-A5, FR-X2 lossless; pin test
+  `lane45_bidi_and_grapheme_slices_lossless`). Public signatures
+  unchanged (`Vec<(BidiClass, String)>` / `Vec<String>` retained).
+  Rows G4/X3 stay IN_PROGRESS — no PASS claimed. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt`
+  only).
 - **X3/C3 cache store-path leg (lane 44, lane44-perf-usability, IN_PROGRESS — pending CI, E-043):**
   `feather-net` store path clones the retained body exactly once
   (was twice: `cacheable_copy` clone + `store` clone), and the 304
