@@ -6003,7 +6003,7 @@ mod tests {
         // and unknown pseudo-classes parse but never match statically;
         // :where/:not/:is/:has match structurally.
         for forgiving in [
-            "::before",
+            "div::before",
             ":wobble",
             "div::first-line",
             "dív",
@@ -6012,6 +6012,8 @@ mod tests {
         ] {
             assert!(parse_selector(forgiving).is_some(), "selector {forgiving}");
         }
+        // Bare pseudo-element with no anchor compound stays invalid.
+        assert_eq!(parse_selector("::before"), None);
         // End-to-end: cascade matching unchanged once compounds parse.
         let (doc, _body, div) = doc_with_div(vec![("data-x".into(), "1".into())], "x");
         let css = parse_stylesheet(
