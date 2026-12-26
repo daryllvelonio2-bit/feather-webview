@@ -6,6 +6,23 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3/A3 cascade borrowed-apply leg (lane 50, lane50-perf-usability, IN_PROGRESS — pending CI, E-047):**
+  `feather-css` `apply_declaration` now takes borrowed
+  `property`/`value` `&str` slices (the logical→physical remapped
+  property rides in a local `Cow` from `mapped_property_value`)
+  instead of building an owned `Declaration` — property + value
+  `String` copies — for every winning declaration in
+  `compute_styles`. The remap was already borrowed (lane 27) but
+  the owned copy re-allocated both strings on every winner,
+  defeating it. Owned text is still retained exactly where the
+  computed style must own it (`font-family`, `text-align`,
+  `visibility`, `unicode-bidi`); all other arms read-only. No
+  public API change (`Declaration` public struct untouched).
+  Computed styles are byte-identical incl. logical border
+  remaps and RTL flips (FR-A2, FR-X2 lossless; pin test
+  `lane50_cascade_borrowed_apply_lossless`). Rows A3/X3 stay
+  IN_PROGRESS — no PASS claimed. CI-only verification (no local
+  builds per AGENTS.md §2.2; `cargo fmt` only).
 - **X3 bidi/graphene slice leg (lane 45, lane45-perf-usability, IN_PROGRESS — pending CI, E-044):**
   `feather-text` `directional_runs` / `visual_runs` and
   `grapheme_clusters` no longer reserve `text.len()` capacity for
