@@ -3609,8 +3609,10 @@ fn consider<'a>(
 /// order against physical longhands still decides who wins each side.
 /// Lane 27: returns borrowed `(property, value)` — existing strings
 /// borrowed, statics for remapped values — so applying a winner
-/// needs no `Declaration` clone/allocation unless the property itself
-/// is remapped (then one small String in `mapped_property`).
+/// needs no `Declaration` clone; lane 49/50: the caller applies the
+/// borrowed pair directly (no per-winner owned temp `Declaration`
+/// + `value.to_string()` copy).
+///   (unless the property itself is remapped — then one small String).
 fn mapped_property_value<'a>(
     direction: Direction,
     decl: &'a Declaration,
@@ -5181,6 +5183,55 @@ mod tests {
         assert_eq!(kf.keyframes.len(), 1);
         assert_eq!(kf.keyframes[0].name, "Spin");
     }
+    #[test]
+    fn lane49_apply_declaration_borrowed_lossless() {
+        // Lane 49 (X3/FR-X2 lossless): apply_declaration now takes
+        // borrowed (property, value) directly — compute_styles no
+        // longer builds an owned temp Declaration + value.to_string()
+        // per cascaded winner before applying. Same computed styles:
+        // physical + logical remap (rtl margin-inline-start, float
+        // inline-start), background first-color-token, font-family
+        // trim, unicode-bidi keyword, border side index, transform/
+        // transition/animation/box-shadow typed parses.
+        let (doc, _body, div) = doc_with_div(
+            vec![("style".into(), "direction: rtl; float: inline-start".into())],
+            "x",
+        );
+        let css = parse_stylesheet(
+            "div { margin-inline-start: 9px; background: url(x) #112233; \
+             font-family:  Arial, sans-serif ; unicode-bidi: Embed; \
+             border-top-width: 2px; border-top-style: dashed; \
+             transform: translateX(4px); \
+             transition: opacity 100ms ease; animation: spin 1s linear; \
+             box-shadow: 1px 2px 3px red; opacity: 0.5; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_right, Length::Px(9.0));
+        assert_eq!(st.margin_left, Length::Px(0.0));
+        assert_eq!(st.float, Float::Right);
+        assert_eq!(st.background_color, Color::rgb(0x11, 0x22, 0x33));
+        assert_eq!(st.font_family, "Arial, sans-serif");
+        assert_eq!(st.unicode_bidi, "embed");
+        assert_eq!(st.border_width[0], Length::Px(2.0));
+        assert_eq!(st.border_style[0], BorderStyle::Dashed);
+        assert_eq!(
+            st.transform.0,
+            vec![TransformFn::TranslateX(Length::Px(4.0))]
+        );
+        assert_eq!(st.transitions.len(), 1);
+        assert_eq!(st.transitions[0].property, "opacity");
+        let anim = st.animation.as_ref().expect("animation");
+        assert_eq!(anim.name, "spin");
+        let shadow = st.box_shadow.expect("box-shadow");
+        assert_eq!(
+            (shadow.offset_x, shadow.offset_y, shadow.blur_radius),
+            (1.0, 2.0, 3.0)
+        );
+        assert_eq!(st.opacity, 0.5);
+    }
+
     #[test]
     fn lane50_cascade_borrowed_apply_lossless() {
         // Lane 50 (A3/FR-A2, X3/FR-X2 lossless): winners now apply

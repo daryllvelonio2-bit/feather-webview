@@ -125,6 +125,27 @@ RELEASE.md.
   CI-only verification (no local builds per AGENTS.md §2.2;
   `cargo fmt` only).
   Rebased 2026-12-26 onto `origin/main` 51390d2 (#92 lane-43 feather-html merged; TEST-RECORDS dashboard/X3 conflicts unioned keeping lane-43 E-045 + lane48 E-049 (renumbered E-045→E-049); feather-net/feather-html code auto-merged, no code conflict). Rows C3/F3/X3 stay IN_PROGRESS — no PASS claimed; follow-up CI NOT verified. Re-rebased 2026-12-26 onto `origin/main` c7fc50e (#95 lane-46 feather-layout/text inline-flush wrap merged; CHANGELOG/TEST-RECORDS conflicts unioned keeping lane-46 E-048 + lane48 E-049 (renumbered E-048→E-049); feather-net code auto-merged, no code conflict). Rows C3/F3/X3 stay IN_PROGRESS — no PASS claimed; follow-up CI NOT verified.
+- **X3 CSS cascade borrowed-apply leg (lane 49, lane49-perf-usability, IN_PROGRESS — pending CI, E-054; renumbered E-053→E-054 after main E-053 lane-54; duplicate of lane50 #99 merged on main, kept as rebase pin/union record):**
+  `feather-css` `compute_styles` no longer builds an owned temp
+  `Declaration` (`property.into_owned()` + `value.to_string()`) for
+  every cascaded winner just to hand it to `apply_declaration`,
+  which only ever reads the two strings: `apply_declaration` now
+  takes borrowed `(property, value)` and the winner loop applies
+  the lane-27 `mapped_property_value` pair in place. One fewer
+  owned value copy per winner per element (plus the temp struct);
+  cascaded, inherited, and logical-remapped results — backgrounds,
+  borders, transforms/transitions/animations, box-shadow — are
+  byte-identical (FR-A2/FR-A9, FR-X2 lossless; pin test
+  `lane49_apply_declaration_borrowed_lossless`). No public API
+  change (`apply_declaration` is crate-private). Rows A3 stays
+  PASS as-is, A9/X3 stay IN_PROGRESS — no PASS claimed. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt`
+  only).
+  Rebased 2026-12-26 onto `origin/main` c7fc50e (#95 lane-46 merged; prior rebase onto 0bc3923 (#99 lane-50) — duplicate borrowed-apply unioned, lane50 `&str` form + lane49 pin test kept). Row X3 stays IN_PROGRESS — no PASS claimed.
+  Re-rebased 2026-12-26 onto `origin/main` 80fd4ee (#97 lane-48 feather-net borrowed Domain probe merged; prior rebase onto c7fc50e (#95 lane-46); CHANGELOG.md/TEST-RECORDS.md dashboard+X3/docs/01-product/FUNCTIONAL-SPEC.md conflicts unioned keeping lane-48 E-049 + lane49 renumbered E-049→E-050 after main E-049 lane-48; `engine/feather-css/src/lib.rs` auto-merged, no code conflict — lane49 pin test + doc tweak on top of lane50 borrowed-apply code). Row X3 stays IN_PROGRESS — no PASS claimed; follow-up CI NOT verified. Re-re-rebased 2026-12-26 onto `origin/main` 9506354 (#100 lane-51 feather-paint in-place translated/scaled merged; prior head 0432afb run 51890711957 SUCCESS — NOT cited for rebased head; TEST-RECORDS.md dashboard+X3/E-section conflicts unioned keeping main lane-51 E-050 + lane49 renumbered E-050→E-051 after main E-050 lane-51; `engine/feather-css/src/lib.rs` auto-merged, no code conflict — lane49 pin test on top of lane50 borrowed-apply code; feather-paint = main #100 untouched). Row X3 stays IN_PROGRESS — no PASS claimed; follow-up CI NOT verified.
+  Re-re-re-rebased 2026-12-26 onto `origin/main` d87caa6 (#103 lane-55 feather-net registrable_domain single-allocation fallback merged; prior head c8f6d8f run 51891675272 SUCCESS — NOT cited for rebased head; TEST-RECORDS.md dashboard+X3/E-section conflicts unioned keeping main lane-55 E-051 + lane49 renumbered E-051→E-052 after main E-051 lane-55; `engine/feather-css/src/lib.rs` auto-merged, no code conflict — lane49 pin test on top of lane50 borrowed-apply code; feather-net = main #103 untouched). Row X3 stays IN_PROGRESS — no PASS claimed; follow-up CI NOT verified.
+  Re-re-re-re-rebased 2026-12-26 onto `origin/main` 205bac0 (#102 lane-53 feather-css UA-sheet-once + element-position merged; prior head c605836 run 51892440512 SUCCESS — NOT cited for rebased head; TEST-RECORDS.md dashboard+X3/E-section conflicts unioned keeping main lane-53 E-052 + lane49 renumbered E-052→E-053 after main E-052 lane-53; `engine/feather-css/src/lib.rs` auto-merged, no code conflict — lane49 pin test on top of lane50 borrowed-apply + lane53 UA-once code; feather-css lane-53 code = main #102 kept). Row X3 stays IN_PROGRESS — no PASS claimed; follow-up CI NOT verified.
+  Re-re-re-re-re-rebased 2026-12-26 onto `origin/main` 4981cd9 (#104 lane-54 feather-webview stylesheet-snapshot move merged; prior head 28262c9 run 51893155191 SUCCESS — NOT cited for rebased head; TEST-RECORDS.md dashboard+X3/A3/E-section conflicts unioned keeping main lane-54 E-053 + lane49 renumbered E-053→E-054 after main E-053 lane-54; `engine/feather-css/src/lib.rs` auto-merged, no code conflict — lane49 pin test on top of lane50 borrowed-apply + lane53 UA-once code; feather-webview lane-54 code = main #104 kept). Row X3 stays IN_PROGRESS — no PASS claimed; follow-up CI NOT verified.
 - **X3 bidi/graphene slice leg (lane 45, lane45-perf-usability, IN_PROGRESS — pending CI, E-044):**
   `feather-text` `directional_runs` / `visual_runs` and
   `grapheme_clusters` no longer reserve `text.len()` capacity for
