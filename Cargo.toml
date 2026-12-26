@@ -10,13 +10,8 @@ members = [
     "engine/feather-js",
     "engine/feather-net",
     "engine/feather-webview",
-    "browser/feather-browser",
     "mobile/feather-android",
     "mobile/feather-ios",
-    "examples/minimal-webview",
-    "examples/headless-render",
-    "examples/static-viewer",
-    "benches",
 ]
 
 exclude = ["engine/fuzz"]
