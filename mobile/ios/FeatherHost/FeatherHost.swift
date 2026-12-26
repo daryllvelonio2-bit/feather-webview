@@ -166,7 +166,8 @@ final class FeatherTab: ObservableObject {
     func setTextScale(_ s: Double) { textScale = s; _ = feather_set_text_scale(handle, Float(s)) }
     func setDark(_ on: Bool) {
         dark = on
-        _ = "dark".withCString { feather_set_color_scheme(handle, on ? $0 : "light") }
+        let value = on ? "dark" : "light"
+        _ = value.withCString { feather_set_color_scheme(handle, $0) }
     }
     func setHttps(_ on: Bool) { httpsOnly = on; _ = feather_set_https_only(handle, on ? 1 : 0) }
     func syncHttps() { httpsOnly = feather_get_https_only(handle) != 0 }
@@ -212,7 +213,11 @@ struct FeatherHostView: View {
             }.padding(12)
             Text(tab.title).font(.headline).lineLimit(1)
             Text(tab.url).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            surface
+            GeometryReader { geo in
+                surface
+                    .onAppear { applySize(geo.size) }
+                    .onChange(of: geo.size) { _, newSize in applySize(newSize) }
+            }
             controls
         }
         .onAppear {
@@ -258,6 +263,7 @@ struct FeatherHostView: View {
             )
         )
         .onTapGesture { pos in
+            longPressWork?.cancel(); longPressWork = nil
             guard let u = tab.linkAt(x: pos.x, y: pos.y) else { return }
             navigate(u)
         }
@@ -308,6 +314,11 @@ struct FeatherHostView: View {
                 Button("‹ Back") { tab.goBack(); refreshRender() }
                 Button("Reload") { tab.reload(); refreshRender() }
                 Button("Downloads") { showingDownloads = true }
+                    .sheet(isPresented: $showDocumentPicker) {
+                        if let exportURL {
+                            ShareSheet(activityItems: [exportURL])
+                        }
+                    }
                     .sheet(isPresented: $showingDownloads) { Text(tab.downloadsList().joined(separator: "\n")) }
                 Menu("Aa") {
                     ForEach([1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { s in
@@ -329,6 +340,15 @@ struct FeatherHostView: View {
             .padding(.horizontal, 12)
         }
         .padding(12)
+    }
+
+    private func applySize(_ size: CGSize) {
+        let w = max(Int(size.width), 1)
+        let h = max(Int(size.height), 1)
+        if w != tab.surfaceWidth || h != tab.surfaceHeight {
+            tab.resize(w, h)
+            refreshRender()
+        }
     }
 
     private func refreshRender() {
@@ -367,6 +387,9 @@ struct FeatherHostView: View {
         refreshRender()
     }
 
+    @State private var exportURL: URL?
+    @State private var showDocumentPicker = false
+
     private func download(_ u: String) {
         _ = feather_set_downloads_enabled(tab.handle, 1)
         DispatchQueue.global(qos: .background).async {
@@ -376,13 +399,8 @@ struct FeatherHostView: View {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
             try? data.write(to: url, options: .atomic)
             DispatchQueue.main.async {
-                let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-                UIApplication.shared.connectedScenes
-                    .compactMap { $0 as? UIWindowScene }
-                    .flatMap { $0.windows }
-                    .first { $0.isKeyWindow }?
-                    .rootViewController?
-                    .present(vc, animated: true)
+                exportURL = url
+                showDocumentPicker = true
             }
         }
     }
@@ -390,6 +408,14 @@ struct FeatherHostView: View {
 
 extension Comparable {
     func clamped(to range: ClosedRange<Self>) -> Self { min(max(self, range.lowerBound), range.upperBound) }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let activityItems: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 @main

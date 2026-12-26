@@ -1730,8 +1730,47 @@ class MainActivity : Activity() {
             setAllowedOverRoaming(true)
         }
         try {
-            dm.enqueue(request)
+            val downloadId = dm.enqueue(request)
             Toast.makeText(this, "Downloading $safeName", Toast.LENGTH_SHORT).show()
+            Thread {
+                var ticks = 0
+                while (ticks < 120) {
+                    ticks++
+                    try { Thread.sleep(500) } catch (e: InterruptedException) { break }
+                    val query = DownloadManager.Query().setFilterById(downloadId)
+                    val cursor = try { dm.query(query) } catch (e: Exception) { null } ?: break
+                    cursor.use {
+                        if (!it.moveToFirst()) return@Thread
+                        val statusIdx = it.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                        val totalIdx = it.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                        val downloadedIdx = it.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                        if (statusIdx < 0) return@Thread
+                        val status = it.getInt(statusIdx)
+                        val total = if (totalIdx >= 0) it.getLong(totalIdx) else -1L
+                        val done = if (downloadedIdx >= 0) it.getLong(downloadedIdx) else 0L
+                        if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                            runOnUiThread {
+                                Toast.makeText(this, "Downloaded $safeName", Toast.LENGTH_SHORT).show()
+                            }
+                            return@Thread
+                        }
+                        if (status == DownloadManager.STATUS_FAILED) {
+                            runOnUiThread {
+                                Toast.makeText(this, "Download failed: $safeName", Toast.LENGTH_SHORT).show()
+                            }
+                            return@Thread
+                        }
+                        if (total > 0 && done >= 0) {
+                            val pct = (done * 100 / total).toInt()
+                            if (ticks % 4 == 0) {
+                                runOnUiThread {
+                                    Toast.makeText(this, "$pct% — $safeName", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                }
+            }.start()
         } catch (e: Exception) {
             Toast.makeText(this, "Download failed: ${e.message}", Toast.LENGTH_SHORT).show()
         }
