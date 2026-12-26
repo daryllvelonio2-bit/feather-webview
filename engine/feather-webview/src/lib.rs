@@ -4069,6 +4069,7 @@ impl WebView {
         );
         self.stylesheet_snapshot.clone_from(&stylesheet);
         self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
+        self.linked_layout = None;
         apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
     }
 

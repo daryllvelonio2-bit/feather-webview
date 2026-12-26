@@ -763,7 +763,7 @@ class MainActivity : Activity() {
         )
         updateBackButton()
         refreshReadingUrls()
-        tabsBadge?.text = tabs.size.toString()
+        tabsBadge?.text = tabs.filter { it.space == space }.size.toString()
         lockView?.alpha = if (httpsOnly) 1f else 0.45f
         trackersLabel?.text = " $trackersBlocked Trackers Blocked"
     }
@@ -1008,6 +1008,10 @@ class MainActivity : Activity() {
 
     private fun showDownloadsDialog() {
         val tab = activeTab ?: return
+        if (tab.isPrivate) {
+            Toast.makeText(this, "Downloads are disabled in private tabs", Toast.LENGTH_SHORT).show()
+            return
+        }
         nativeSetDownloadsEnabled(tab.handle, 1)
         val raw = nativeDownloads(tab.handle).orEmpty()
         val lines = raw.lineSequence().filter { it.isNotBlank() }.toList()

@@ -1020,6 +1020,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): Kotlin/Rust/Swift compilation on any target, resize rendering on rotation, toggle truth under drift, X3 protocol. Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
 
+### E-079 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (Contrast cache invalidation + private-download guard + space badge; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `1b98763` (E-078) plus this tick. **NOT verified: zero CI/cargo/gradle/xcodebuild runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean.
+- Result (code landed, unverified): (1) `set_contrast_preference` now clears `linked_layout` (10th invalidation site) \u2014 contrast flips recompute styles, so retained hit-test geometry was stale. (2) Private tabs refuse the downloads dialog entirely (was: dialog re-enabled recording the private-tab creation had disabled). (3) Tabs badge counts only current-space tabs (was: all tabs), matching the filtered switcher. All rows **IN_PROGRESS** \u2014 **no PASS claimed**.
+- NOT verified (honest): compilation on any target, contrast-flip hit-testing, private download refusal, badge counts on device, X3 protocol. Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |
