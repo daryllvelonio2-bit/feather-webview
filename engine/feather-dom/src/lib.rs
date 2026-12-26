@@ -307,9 +307,10 @@ impl Document {
     /// Append this subtree's text to `out` (document order),
     /// returning the number of bytes appended. Streaming form of
     /// [`text_content`](Self::text_content) for callers that already
-    /// hold a buffer (e.g. `<style>` text collection), so no
-    /// intermediate `String` is built and copied. Stale ids and
-    /// text-free subtrees append nothing and return `0`.
+    /// hold a buffer (e.g. `<style>` text collection, layout inline
+    /// flush lane 56), so no intermediate `String` is built and
+    /// copied. Stale ids and text-free subtrees append nothing and
+    /// return `0`.
     pub fn append_text_content(&self, id: NodeId, out: &mut String) -> usize {
         let before = out.len();
         self.collect_text(id, out);

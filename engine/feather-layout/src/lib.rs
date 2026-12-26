@@ -1037,11 +1037,26 @@ fn layout_block_children(
                     if inline_node.is_none() {
                         inline_node = Some(child_id);
                     }
-                    let t = doc.text_content(child_id);
-                    if !inline_text.is_empty() && !t.is_empty() {
+                    // Lane 56 (A4/FR-A3, A5, X3/FR-X2 lossless):
+                    // stream the inline subtree's text straight
+                    // into the flush buffer. The previous
+                    // `doc.text_content(child_id)` built a
+                    // throwaway exact-size String for every inline
+                    // element on every layout just to copy it into
+                    // `inline_text`. `append_text_content` appends
+                    // the same bytes in document order without
+                    // that intermediate, and returns the appended
+                    // byte count so the separator rule is unchanged:
+                    // one space iff the buffer was non-empty and
+                    // the appended text is non-empty.
+                    let needs_sep = !inline_text.is_empty();
+                    if needs_sep {
                         inline_text.push(' ');
                     }
-                    inline_text.push_str(&t);
+                    let appended = doc.append_text_content(child_id, &mut inline_text);
+                    if appended == 0 && needs_sep {
+                        inline_text.pop();
+                    }
                 }
             }
             _ => {}
@@ -1810,6 +1825,53 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert_eq!(joined4, "wrap around the float here");
+    }
+
+    #[test]
+    fn lane56_inline_element_text_streaming_lossless() {
+        // Lane 56 perf pin (A4/FR-A3, A5, X3/FR-X2): the inline
+        // flush streams each inline element's subtree text via
+        // `append_text_content` instead of building a throwaway
+        // `text_content` String per element. Line texts and
+        // geometry must match the legacy build-then-copy loop:
+        // nested inline elements contribute in document order with
+        // exactly one separator space between non-empty pieces,
+        // and empty inline elements add nothing (no stray gap).
+        fn joined_texts(b: &LayoutBox) -> Vec<String> {
+            b.children
+                .iter()
+                .filter(|c| c.kind == BoxKind::Text)
+                .map(|c| c.text.clone())
+                .collect()
+        }
+
+        // Direct text + two inline elements: pieces join in order.
+        let (doc, lay) = build(
+            "<p>alpha <span>beta</span> gamma <em>delta</em></p>",
+            "p { width: 400px; margin: 0; }",
+        );
+        let p = find(&lay.root, "p", &doc).expect("p");
+        assert_eq!(joined_texts(p).join(" "), "alpha beta gamma delta");
+        assert!(p.children[0].rect.width > 0.0);
+
+        // Nested inline elements flatten in document order.
+        let (doc2, lay2) = build(
+            "<p>one <span>two <b>three</b> four</span> five</p>",
+            "p { width: 400px; margin: 0; }",
+        );
+        let p2 = find(&lay2.root, "p", &doc2).expect("p2");
+        assert_eq!(joined_texts(p2).join(" "), "one two three four five");
+
+        // Empty inline element between pieces: no extra separator,
+        // no empty line box.
+        let (doc3, lay3) = build(
+            "<p>left<span></span>right</p>",
+            "p { width: 400px; margin: 0; }",
+        );
+        let p3 = find(&lay3.root, "p", &doc3).expect("p3");
+        let texts3 = joined_texts(p3);
+        assert!(texts3.iter().all(|t| !t.is_empty()));
+        assert_eq!(texts3.join(" "), "left right");
     }
 
     #[test]
