@@ -21,6 +21,19 @@ RELEASE.md.
   `lane44_cache_store_path_lossless`). No public API change. Row C3
   stays IN_PROGRESS — no PASS claimed. CI-only verification (no local
   builds per AGENTS.md §2.2; `cargo fmt` only).
+- **X3 paint row-blit leg (lane 42, feat/perf-lane42, IN_PROGRESS — pending CI, E-044):**
+  `feather-paint` `draw_image`, `draw_box_shadow`, and the
+  `Transformed` device blit slice each visible row-segment once
+  (`get_mut(row range)`, saturated offsets) and walk it in place
+  instead of per-pixel bounds checks + `get_mut(idx)` — the lane-41
+  text pattern applied to the remaining raster paths. Sampling,
+  opacity/coverage rounding, `a==0`/`coverage<=0` skips, blend
+  order, and off-screen/clipped behavior are byte-identical
+  (FR-A6/FR-A8/FR-A9, FR-X2 lossless; pin
+  `lane42_image_shadow_transformed_row_blits_lossless`). No public
+  API change. Rows A6/A8 stay PASS as-is, A9/X3 stay IN_PROGRESS —
+  no PASS claimed. CI-only verification (no local builds per
+  AGENTS.md §2.2; `cargo fmt` only).
 - **X3 paint/text text-run leg (lane 41, lane41-perf-usability, IN_PROGRESS — pending CI, E-041):**
   `feather-text::advance_width` sums per-char advances without
   rasterizing/caching masks (bit-identical value/order to summing
