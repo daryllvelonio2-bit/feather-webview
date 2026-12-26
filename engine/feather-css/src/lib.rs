@@ -1126,6 +1126,7 @@ pub fn ua_display(tag: &str) -> Display {
             "html",
             "body",
             "div",
+            "center",
             "p",
             "h1",
             "h2",
@@ -1136,8 +1137,12 @@ pub fn ua_display(tag: &str) -> Display {
             "ul",
             "ol",
             "li",
+            "dl",
+            "dt",
+            "dd",
             "section",
             "article",
+            "aside",
             "header",
             "footer",
             "main",
@@ -1148,6 +1153,15 @@ pub fn ua_display(tag: &str) -> Display {
             "fieldset",
             "figure",
             "figcaption",
+            "details",
+            "summary",
+            "dialog",
+            "caption",
+            "address",
+            "hgroup",
+            "search",
+            "menu",
+            "noscript",
             "hr",
         ],
     ) {
@@ -1355,6 +1369,22 @@ pub fn parse_color(value: &str) -> Option<Color> {
             c.a = (parse_alpha(ap)? * 255.0).round() as u8;
         }
         return Some(c);
+    }
+    if let Some(inner) =
+        strip_ascii_case_insensitive_prefix(v, "light-dark(").and_then(|s| s.strip_suffix(')'))
+    {
+        let mut depth = 0i32;
+        for (idx, ch) in inner.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth = (depth - 1).max(0),
+                ',' if depth == 0 => {
+                    return parse_color(&inner[..idx]);
+                }
+                _ => {}
+            }
+        }
+        return None;
     }
     named_color(v)
 }
@@ -2796,6 +2826,16 @@ fn media_matches(
     // Evaluate each comma-separated media query list entry (OR);
     // within one query, all `(feature: value)` conditions are ANDed.
     prelude.split(',').any(|branch| {
+        let lower_branch = branch.to_ascii_lowercase();
+        let has_print = lower_branch
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|tok| tok == "print");
+        let has_screen_or_all = lower_branch
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|tok| tok == "screen" || tok == "all");
+        if has_print && !has_screen_or_all {
+            return false;
+        }
         let mut ok = true;
         let mut rest = branch;
         loop {
@@ -4776,10 +4816,11 @@ mod tests {
         assert_eq!(strip_comments("a/*unterminated"), "a");
         assert_eq!(strip_comments("héllo"), "héllo");
         assert_eq!(strip_comments(""), "");
-        // Functional colors: exact arity enforced without collecting.
+        // Functional colors: CSS Color 4 accepts rgb/rgba and hsl/hsla
+        // aliases with optional 4th alpha component.
         assert_eq!(parse_color("rgb(1,2,3)"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(parse_color("rgb(1,2)"), None);
-        assert_eq!(parse_color("rgb(1,2,3,4)"), None);
+        assert_eq!(parse_color("rgb(1,2,3,4)"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(
             parse_color("rgba(1, 2, 3, 0.5)"),
             Some(Color {
@@ -4789,7 +4830,7 @@ mod tests {
                 a: 128,
             })
         );
-        assert_eq!(parse_color("rgba(1,2,3)"), None);
+        assert_eq!(parse_color("rgba(1,2,3)"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(
             parse_color("hsl(0, 100%, 50%)"),
             Some(Color::rgb(255, 0, 0))
@@ -5565,18 +5606,18 @@ mod tests {
         assert_eq!(decls.len(), 1);
         assert_eq!(decls[0].value, "blue");
         assert!(decls[0].important);
-        // rgb()/rgba()/hsl() shapes: exact arity enforced.
+        // rgb()/rgba()/hsl() shapes: CSS Color 4 optional alpha supported.
         assert_eq!(parse_color("rgb( 1 , 2 , 3 )"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(parse_color("rgb(1,2)"), None);
-        assert_eq!(parse_color("rgb(1,2,3,4)"), None);
+        assert_eq!(parse_color("rgb(1,2,3,4)"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(
             parse_color("rgba(1,2,3,0.5)"),
             parse_color("rgba(1, 2, 3, 0.5)")
         );
-        assert_eq!(parse_color("rgba(1,2,3)"), None);
+        assert_eq!(parse_color("rgba(1,2,3)"), Some(Color::rgb(1, 2, 3)));
         assert!(parse_color("hsl(120, 50%, 50%)").is_some());
         assert_eq!(parse_color("hsl(120, 50%)"), None);
-        assert_eq!(parse_color("hsl(120, 50%, 50%, 0.5)"), None);
+        assert!(parse_color("hsl(120, 50%, 50%, 0.5)").is_some());
         // Box shorthand arity: 5 values or a bad token drops the decl.
         assert!(expand_box_shorthand("margin", "1px 2px 3px 4px 5px", false).is_empty());
         assert!(expand_box_shorthand("margin", "1px bogus", false).is_empty());
@@ -6015,12 +6056,17 @@ mod tests {
         );
         assert_eq!(ua_display("template"), Display::None);
         assert_eq!(ua_display("svg"), Display::None);
+        assert_eq!(ua_display("center"), Display::Block);
+        assert_eq!(
+            parse_color("light-dark(#eeeeee, #222222)"),
+            Some(Color::rgb(238, 238, 238))
+        );
         let mut doc = Document::new();
         let root = doc.document_node();
         let html = doc.append_element(root, "html", vec![]).expect("html");
         let p = doc.append_element(html, "p", vec![]).expect("p");
         let css = parse_stylesheet(
-            ":root { --bg: #ffffff; } @supports not (color: red) { p { color: #ff0000; } } p { background-color: var(--bg); }",
+            ":root { --bg: #ffffff; } @supports not (color: red) { p { color: #ff0000; } } @media print { p { color: #00ff00; } } p { background-color: var(--bg); }",
             1280,
         );
         let cs = compute_styles(&doc, &css, 1280);

@@ -764,6 +764,10 @@ impl BoaEngine {
         let context = boa_engine::Context::builder().build().ok();
         if let Some(context) = context {
             let mut context = context;
+            // Cap JS call recursion below the OS thread stack guard so
+            // deeply nested site scripts (e.g. Facebook) throw instead
+            // of triggering SIGSEGV.
+            context.runtime_limits_mut().set_recursion_limit(128);
             install_dom(&mut context);
             Self {
                 context: Some(context),

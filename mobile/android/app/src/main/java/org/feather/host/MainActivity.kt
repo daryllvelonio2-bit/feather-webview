@@ -83,7 +83,9 @@ class MainActivity : Activity() {
         @Volatile var destroyed: Boolean = false,
     )
 
-    private val engineExec = Executors.newSingleThreadExecutor()
+    private val engineExec = Executors.newSingleThreadExecutor { r ->
+        Thread(null, r, "feather-engine", 8L * 1024 * 1024).apply { isDaemon = true }
+    }
     private var renderBuffer: ByteArray? = null
     private var renderBitmap: Bitmap? = null
 

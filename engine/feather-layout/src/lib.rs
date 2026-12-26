@@ -1024,10 +1024,18 @@ fn layout_block_children(
                 if inline_node.is_none() {
                     inline_node = Some(child_id);
                 }
-                if !inline_text.is_empty() && !text.is_empty() {
-                    inline_text.push(' ');
+                let t = text.trim();
+                if !t.is_empty() {
+                    let starts_punct = t.starts_with([
+                        ',', '.', ':', ';', '!', '?', ')', ']', '}', '%', '\u{2019}', '\u{201D}',
+                    ]);
+                    let ends_opener = inline_text
+                        .ends_with([' ', '(', '[', '{', '\u{2018}', '\u{201C}', '-', '/']);
+                    if !inline_text.is_empty() && !starts_punct && !ends_opener {
+                        inline_text.push(' ');
+                    }
+                    inline_text.push_str(t);
                 }
-                inline_text.push_str(text);
             }
             NodeData::Element(_) => {
                 let default_style = ComputedStyle::default();
@@ -1140,6 +1148,46 @@ fn layout_block_children(
                     children.push(placed);
                     continue;
                 }
+                fn has_block_descendant(
+                    doc: &Document,
+                    styles: &HashMap<NodeId, ComputedStyle>,
+                    id: NodeId,
+                    depth: usize,
+                ) -> bool {
+                    if depth > 24 {
+                        return false;
+                    }
+                    for &cid in doc.children_of(id) {
+                        let Ok(cn) = doc.node(cid) else {
+                            continue;
+                        };
+                        if matches!(cn.data, NodeData::Element(_)) {
+                            let ds = styles
+                                .get(&cid)
+                                .map(|s| s.display)
+                                .unwrap_or(Display::Inline);
+                            if ds == Display::None {
+                                continue;
+                            }
+                            if matches!(
+                                ds,
+                                Display::Block
+                                    | Display::Flex
+                                    | Display::InlineFlex
+                                    | Display::InlineBlock
+                                    | Display::Grid
+                                    | Display::InlineGrid
+                                    | Display::Table
+                                    | Display::TableRow
+                                    | Display::TableCell
+                            ) || has_block_descendant(doc, styles, cid, depth + 1)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                    false
+                }
                 let is_block = matches!(
                     child_ref.display,
                     Display::Block
@@ -1151,7 +1199,7 @@ fn layout_block_children(
                         | Display::Table
                         | Display::TableRow
                         | Display::TableCell
-                );
+                ) || has_block_descendant(doc, styles, child_id, 0);
                 if is_block {
                     flush_inline(
                         children,
@@ -1238,7 +1286,13 @@ fn layout_block_children(
                             if trimmed.is_empty() {
                                 return 0;
                             }
-                            if !out.is_empty() && !out.ends_with(' ') {
+                            let starts_punct = trimmed.starts_with([
+                                ',', '.', ':', ';', '!', '?', ')', ']', '}', '%', '\u{2019}',
+                                '\u{201D}',
+                            ]);
+                            let ends_opener = out
+                                .ends_with([' ', '(', '[', '{', '\u{2018}', '\u{201C}', '-', '/']);
+                            if !out.is_empty() && !starts_punct && !ends_opener {
                                 out.push(' ');
                             }
                             let before = out.len();
@@ -1491,12 +1545,22 @@ fn layout_table_row(
     if cells.is_empty() {
         return 0.0;
     }
-    let cell_w = (content_w / cells.len() as f32).max(1.0);
+    let default_style = ComputedStyle::default();
+    let weights: Vec<f32> = cells
+        .iter()
+        .map(|&cid| {
+            let cs = styles.get(&cid).unwrap_or(&default_style);
+            let iw = intrinsic_content_width(doc, styles, cid, cs);
+            iw.clamp(36.0, content_w * 0.85)
+        })
+        .collect();
+    let total_w: f32 = weights.iter().sum::<f32>().max(1.0);
     let mut row_h = 0.0f32;
+    let mut x = content_x;
     for (idx, &cid) in cells.iter().enumerate() {
+        let cell_w = ((content_w * weights[idx]) / total_w).max(1.0);
         let mut cell_style = styles.get(&cid).cloned().unwrap_or_default();
         cell_style.width = Length::Px(cell_w);
-        let x = content_x + idx as f32 * cell_w;
         let b = layout_block(
             doc,
             styles,
@@ -1508,6 +1572,7 @@ fn layout_table_row(
             viewport_h,
             viewport_w,
         );
+        x += cell_w;
         row_h = row_h.max(b.rect.height);
         children.push(b);
     }
