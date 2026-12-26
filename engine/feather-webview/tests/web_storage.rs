@@ -235,3 +235,68 @@ fn javascript_disabled_storage_inert() {
     assert!(wv.eval("localStorage.getItem('k')").is_err());
     assert!(wv.local_storage("https://example.com/").is_none());
 }
+
+#[test]
+fn lane52_persist_text_byte_identical_and_map_survives_persist() {
+    // Lane-52 pin: the borrowed-stream persist must produce the
+    // exact legacy on-disk bytes (`{"schema":1,"origins":{...}}`,
+    // BTreeMap order, serde escaping incl. quotes/backslash/
+    // control chars), and persisting must not consume or mutate
+    // the live local map (subsequent page reads still succeed).
+    let dir = std::env::temp_dir().join(format!(
+        "feather-b7-lane52-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut wv = WebViewBuilder {
+        data_dir: Some(dir.clone()),
+        ..WebViewBuilder::new()
+    }
+    .build()
+    .expect("build");
+    load(&mut wv, "<p>x</p>", "https://example.com/");
+    wv.eval("localStorage.setItem('b-key','second')")
+        .expect("eval");
+    wv.eval("localStorage.setItem('a-key','first')")
+        .expect("eval");
+    wv.eval(r#"localStorage.setItem('esc','qu"ote\\back')"#)
+        .expect("eval");
+    // Eval persists (adopt + persist after every eval turn).
+    let path = dir.join("storage").join("local.json");
+    let text = std::fs::read_to_string(&path).expect("local.json exists");
+    // Legacy shape: schema first, origins BTreeMap-sorted, entries
+    // sorted, values serde-escaped — byte-identical expectation.
+    assert_eq!(
+        text,
+        "{\"schema\":1,\"origins\":{\"https://example.com\":{\
+         \"a-key\":\"first\",\"b-key\":\"second\",\"esc\":\"qu\\\"ote\\\\back\"}}}"
+    );
+    // Live map intact after persist (not taken): page still reads.
+    assert_eq!(
+        wv.eval("localStorage.getItem('a-key')").expect("eval"),
+        serde_json::json!("first")
+    );
+    assert_eq!(
+        wv.eval("localStorage.length").expect("eval"),
+        serde_json::json!(3)
+    );
+    // Reload-from-disk round trip through a fresh instance.
+    wv.close();
+    let mut wv2 = WebViewBuilder {
+        data_dir: Some(dir.clone()),
+        ..WebViewBuilder::new()
+    }
+    .build()
+    .expect("build2");
+    load(&mut wv2, "<p>x</p>", "https://example.com/");
+    assert_eq!(
+        wv2.eval("localStorage.getItem('esc')").expect("eval"),
+        serde_json::json!("qu\"ote\\back")
+    );
+    wv2.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
