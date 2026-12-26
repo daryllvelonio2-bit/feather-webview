@@ -5,8 +5,8 @@
 # ship together. This resolves the tag-pattern conflict in favour of
 # covering all three (documented decision, foundation stage).
 #
-# Mobile-first (ADR-006, ADR-014): Android arm64 artifacts only;
-# desktop shell and iOS targets removed/deferred. Signing
+# Mobile-first (ADR-006): Android artifacts only; desktop shell
+# removed. iOS (macos-latest + simulator) joins at P5/M3; signing
 # (Sigstore/cosign or minisign) is a P5 decision per CI-CD §3.
 # Checksums: SHA-256 sidecar files (`<artifact>.sha256`, README §Install).
 

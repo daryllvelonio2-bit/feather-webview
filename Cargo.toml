@@ -11,6 +11,7 @@ members = [
     "engine/feather-net",
     "engine/feather-webview",
     "mobile/feather-android",
+    "mobile/feather-ios",
 ]
 
 exclude = ["engine/fuzz"]

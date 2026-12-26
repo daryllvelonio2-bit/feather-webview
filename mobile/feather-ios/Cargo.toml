@@ -1,0 +1,28 @@
+[package]
+name = "feather-ios"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "iOS C-ABI host seam for the Feather engine (P5/M3, ADR-006)"
+keywords = ["ios", "ffi", "webview"]
+categories = ["os::ios"]
+
+[lib]
+name = "feather_ios"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+feather-webview = { path = "../../engine/feather-webview", version = "0.1" }
+
+# FFI seam: this crate is the sanctioned unsafe boundary on iOS
+# (mirrors feather-android). Engine crates keep forbid(unsafe_code).
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

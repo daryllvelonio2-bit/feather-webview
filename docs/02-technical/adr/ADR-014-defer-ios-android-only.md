@@ -1,10 +1,8 @@
-# ADR-014: Android-only for now — remove and defer iOS target
+# ADR-014: Focus active work on Android (keep existing iOS code untouched)
 
 - Status: Accepted (2026-12-26)
-- Context: Explicit user direction to focus strictly on Android (`mobile/feather-android` + `mobile/android`) and remove iOS (`mobile/feather-ios`, `mobile/ios`, and the macOS `ios-simulator` CI job) for now. The macOS runner queue also stalled PR merges while adding no current user value.
+- Context: Explicit user direction: keep existing iOS files (`mobile/feather-ios`, `mobile/ios`, and the `ios-simulator` CI job) in the repository, but focus active development strictly on **Android** (`mobile/feather-android` + `mobile/android`), not iOS.
 - Decision:
-  - Remove `mobile/feather-ios/` and `mobile/ios/` from the repository and workspace (`Cargo.toml`).
-  - Remove the `ios-simulator` job from `.github/workflows/ci.yml` and remove iOS references from `.github/workflows/release.yml`.
-  - Keep `engine/` platform-neutral so iOS can be re-introduced later without engine changes.
-  - Record this policy directly in `AGENTS.md`: **do not add iOS code, crates, Swift files, or macOS CI jobs unless a new ADR explicitly re-enables iOS.**
-- Consequences: (+) Faster, deterministic 8-job Linux/Android CI; smaller maintenance surface while reaching real-world web usability on Android. (−) No iOS build or simulator proof until re-enabled via a future ADR.
+  - Keep `mobile/feather-ios/`, `mobile/ios/`, `Cargo.toml`, and `.github/workflows/ci.yml` intact — do **not** remove iOS.
+  - Record clearly in `AGENTS.md`: **work on Android, not iOS** unless explicitly instructed otherwise.
+- Consequences: (+) Existing iOS scaffolding is preserved without churn; contributors and agents focus effort on Android usability first. (−) iOS remains unchanged until explicitly prioritized later.
