@@ -519,7 +519,7 @@ impl Document {
                 // not available for `str`, so keep the debug escape
                 // but append it without an indent temp String.
                 use std::fmt::Write as _;
-                let _ = write!(out, "{text:?}\n");
+                let _ = writeln!(out, "{text:?}");
             }
             NodeData::Comment(text) => {
                 out.push_str("<!--");
