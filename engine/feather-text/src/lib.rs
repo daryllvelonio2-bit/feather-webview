@@ -279,24 +279,34 @@ pub fn directional_runs(text: &str) -> Vec<(BidiClass, String)> {
     // Lane 29 (G4/FR-G4, X3/FR-X2 lossless): pre-size the run
     // vector and each run's String to the input length (one
     // allocation per run instead of per-char `to_string` + growth).
+    // Lane 45 follow-up (X3/FR-X2 lossless): the retained API keeps
+    // an owned `String` per run (no signature change), but each run
+    // is now built directly in a byte-range slice of the input —
+    // one exact-size copy per run, no whole-input capacity per run
+    // (the old `with_capacity(text.len())` reserved the entire input
+    // for *every* run, O(runs × input) bytes for multi-run text).
     // Run boundaries and neutral attachment are unchanged:
     // neutrals join the preceding strong run (default L).
     let mut runs: Vec<(BidiClass, String)> = Vec::new();
-    for ch in text.chars() {
+    let mut start: Option<(BidiClass, usize)> = None;
+    for (idx, ch) in text.char_indices() {
         let c = bidi_class(ch);
         let effective = if c == BidiClass::N {
-            runs.last().map(|(k, _)| *k).unwrap_or(BidiClass::L)
+            start.map(|(k, _)| k).unwrap_or(BidiClass::L)
         } else {
             c
         };
-        match runs.last_mut() {
-            Some((k, s)) if *k == effective => s.push(ch),
-            _ => {
-                let mut s = String::with_capacity(text.len());
-                s.push(ch);
-                runs.push((effective, s));
+        match start {
+            Some((k, _)) if k == effective => {}
+            Some((k, st)) => {
+                runs.push((k, text[st..idx].to_string()));
+                start = Some((effective, idx));
             }
+            None => start = Some((effective, idx)),
         }
+    }
+    if let Some((k, s)) = start {
+        runs.push((k, text[s..].to_string()));
     }
     runs
 }
@@ -320,9 +330,20 @@ pub fn grapheme_clusters(text: &str) -> Vec<String> {
     // instead of per-char `to_string` + growth). Cluster folding
     // (ZWJ/combining/skin-tone/variation/tag join rules) and the
     // empty-on-first-joining-char fallback are unchanged.
+    // Lane 45 follow-up (X3/FR-X2 lossless): the retained API keeps
+    // an owned `String` per cluster (no signature change), but each
+    // cluster is now built directly in a byte-range slice of the
+    // input — one exact-size copy per cluster, no whole-input
+    // capacity per cluster (the old `with_capacity(text.len())`
+    // reserved the entire input for *every* cluster, e.g. ~n² bytes
+    // for an n-char input of single-char clusters). Boundary rules
+    // are unchanged: a joining char extends the current cluster
+    // (and a leading joining char starts its own), any other char
+    // starts a new cluster; output concatenation is byte-identical.
     let mut out: Vec<String> = Vec::new();
+    let mut start: Option<usize> = None;
     let mut prev_was_zwj = false;
-    for ch in text.chars() {
+    for (idx, ch) in text.char_indices() {
         let cp = ch as u32;
         let is_zwj = cp == 0x200D;
         let joins = prev_was_zwj
@@ -336,15 +357,16 @@ pub fn grapheme_clusters(text: &str) -> Vec<String> {
             || (0x1F3FB..=0x1F3FF).contains(&cp)
             || (0xE0020..=0xE007F).contains(&cp);
         prev_was_zwj = is_zwj;
-        if joins {
-            if let Some(last) = out.last_mut() {
-                last.push(ch);
-                continue;
-            }
+        if joins && start.is_some() {
+            continue;
         }
-        let mut cluster = String::with_capacity(text.len());
-        cluster.push(ch);
-        out.push(cluster);
+        if let Some(st) = start.take() {
+            out.push(text[st..idx].to_string());
+        }
+        start = Some(idx);
+    }
+    if let Some(st) = start {
+        out.push(text[st..].to_string());
     }
     out
 }
@@ -661,5 +683,105 @@ mod tests {
         assert_eq!(advance_width("Hi", 0.0, false), 0.0);
         assert_eq!(advance_width("Hi", f32::NAN, false), 0.0);
         assert_eq!(advance_width("", 16.0, false), 0.0);
+    }
+
+    #[test]
+    fn lane45_bidi_and_grapheme_slices_lossless() {
+        // Lane 45 (G4/FR-G4, A6/FR-A5, X3/FR-X2 lossless): runs and
+        // clusters built from byte-range slices — boundaries,
+        // neutral attachment, joining folds, and output text are
+        // byte-identical to the legacy push-per-char builds. The
+        // elided whole-input capacities are structural (exact-size
+        // per-slice copies only); no capacity assertion possible.
+        // Empty / all-neutral / neutral-leading runs.
+        assert!(directional_runs("").is_empty());
+        assert!(visual_runs("", true).is_empty());
+        assert!(visual_runs("", false).is_empty());
+        assert_eq!(
+            directional_runs("  "),
+            vec![(BidiClass::L, "  ".to_string())]
+        );
+        assert_eq!(
+            directional_runs("  abc"),
+            vec![(BidiClass::L, "  abc".to_string())]
+        );
+        // Neutrals stay with the preceding strong run; switches split.
+        assert_eq!(
+            directional_runs("abc שלום def"),
+            vec![
+                (BidiClass::L, "abc ".to_string()),
+                (BidiClass::R, "שלום ".to_string()),
+                (BidiClass::L, "def".to_string()),
+            ]
+        );
+        // EN digits: isolated run, then L.
+        let digit_runs = directional_runs("12ab");
+        assert_eq!(digit_runs.first().map(|r| r.0), Some(BidiClass::EN));
+        assert_eq!(
+            digit_runs.iter().map(|r| r.1.as_str()).collect::<String>(),
+            "12ab"
+        );
+        // Arabic letter run + trailing neutral stays AL.
+        let ar = directional_runs("مرحبا ");
+        assert_eq!(ar.len(), 1);
+        assert_eq!(ar[0].0, BidiClass::AL);
+        assert_eq!(ar[0].1, "مرحبا ");
+        // Visual order: RTL reverses run order, LTR keeps it.
+        assert_eq!(
+            visual_runs("abc שלום", true),
+            vec![
+                (BidiClass::R, "שלום".to_string()),
+                (BidiClass::L, "abc ".to_string()),
+            ]
+        );
+        assert_eq!(visual_runs("abc שלום", false), directional_runs("abc שלום"));
+        // Single-char text, multibyte, and long multi-run joins.
+        assert_eq!(directional_runs("x"), vec![(BidiClass::L, "x".to_string())]);
+        for input in ["a", "éé", "abc123 שלום مرحبا def", "  1 x"] {
+            let runs = directional_runs(input);
+            assert_eq!(
+                runs.iter().map(|r| r.1.as_str()).collect::<String>(),
+                input,
+                "runs join {input:?}"
+            );
+            assert_eq!(visual_runs(input, false), runs);
+            let mut rev = visual_runs(input, true);
+            rev.reverse();
+            assert_eq!(rev, runs, "visual reverse {input:?}");
+        }
+        // Grapheme clusters: folds, leading-join fallback, joins.
+        assert!(grapheme_clusters("").is_empty());
+        assert_eq!(
+            grapheme_clusters("ab"),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert_eq!(grapheme_clusters("é"), vec!["é".to_string()]);
+        assert_eq!(grapheme_clusters("👨‍👩‍👧"), vec!["👨‍👩‍👧".to_string()]);
+        assert_eq!(grapheme_clusters("e\u{301}"), vec!["e\u{301}".to_string()]);
+        assert_eq!(
+            grapheme_clusters("\u{301}ab"),
+            vec!["\u{301}".to_string(), "a".to_string(), "b".to_string()]
+        );
+        // ZWJ at start has no preceding cluster: starts own, next
+        // char joins it (prev_was_zwj) — legacy fallback parity.
+        assert_eq!(
+            grapheme_clusters("\u{200D}a"),
+            vec!["\u{200D}a".to_string()]
+        );
+        assert_eq!(
+            grapheme_clusters("a👨\u{1F3FB}b"),
+            vec!["a".to_string(), "👨\u{1F3FB}".to_string(), "b".to_string()]
+        );
+        assert_eq!(
+            grapheme_clusters("e\u{FE0F}x"),
+            vec!["e\u{FE0F}".to_string(), "x".to_string()]
+        );
+        for input in ["ab", "a👨‍👩‍👧b", "\u{301}\u{200D}xy", "café 🦀"] {
+            assert_eq!(
+                grapheme_clusters(input).concat(),
+                input,
+                "clusters join {input:?}"
+            );
+        }
     }
 }

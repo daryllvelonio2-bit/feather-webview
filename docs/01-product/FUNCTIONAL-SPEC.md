@@ -177,7 +177,15 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   (AT-SPI/NSAcc/UIA/Android) is host work — no screen-reader claim yet.
 - FR-G4 RTL lite: `direction` inherits; `text-align: start/end` flips
   under rtl. Bidi-lite (first-strong, runs, visual order) + grapheme-lite
-  clusters in `feather-text`. **Logical box props leg (P4 follow-up,
+  clusters in `feather-text`. **Lane-45 slice follow-up (FR-X2 lossless):**
+  `directional_runs`/`visual_runs` and `grapheme_clusters` build each
+  owned run/cluster `String` as one exact-size slice copy of its input
+  byte range instead of reserving `text.len()` capacity for every
+  run/cluster (O(runs × n) retained for multi-run text); boundaries,
+  neutral attachment, joining folds, and the leading-joining-char
+  fallback are unchanged, and the public `Vec<(BidiClass, String)>` /
+  `Vec<String>` signatures are retained (E-044; G4 stays IN_PROGRESS,
+  no PASS). **Logical box props leg (P4 follow-up,
   `feat/p4-g4-logical-nextleg20`):** `margin`/`padding`
   `-inline-start`/`-inline-end`/`-block-start`/`-block-end` longhands +
   `margin-inline`/`margin-block`/`padding-inline`/`padding-block`
