@@ -276,7 +276,59 @@ pub fn build_paint_list_with_images(
                         _ => Some(orect),
                     };
                     if let Some(r) = target {
-                        emit(list, PaintOp::FillRect { rect: r, color }, r);
+                        let rad = b.border_radius.min(r.width * 0.5).min(r.height * 0.5);
+                        if rad >= 1.5 {
+                            let bands = rad.ceil() as i32;
+                            // Middle body.
+                            let mid = Rect {
+                                x: r.x,
+                                y: r.y + rad,
+                                width: r.width,
+                                height: (r.height - rad * 2.0).max(0.0),
+                            };
+                            if mid.height > 0.0 {
+                                emit(list, PaintOp::FillRect { rect: mid, color }, mid);
+                            }
+                            // Top/bottom rounded scanline strips.
+                            for k in 0..bands {
+                                let dy = rad - (k as f32 + 0.5);
+                                let inset = (rad - (rad * rad - dy * dy).max(0.0).sqrt()).max(0.0);
+                                let w = (r.width - inset * 2.0).max(0.0);
+                                if w <= 0.0 {
+                                    continue;
+                                }
+                                let top_strip = Rect {
+                                    x: r.x + inset,
+                                    y: r.y + k as f32,
+                                    width: w,
+                                    height: 1.0,
+                                };
+                                let bot_strip = Rect {
+                                    x: r.x + inset,
+                                    y: r.y + r.height - (k as f32 + 1.0),
+                                    width: w,
+                                    height: 1.0,
+                                };
+                                emit(
+                                    list,
+                                    PaintOp::FillRect {
+                                        rect: top_strip,
+                                        color,
+                                    },
+                                    top_strip,
+                                );
+                                emit(
+                                    list,
+                                    PaintOp::FillRect {
+                                        rect: bot_strip,
+                                        color,
+                                    },
+                                    bot_strip,
+                                );
+                            }
+                        } else {
+                            emit(list, PaintOp::FillRect { rect: r, color }, r);
+                        }
                     }
                 }
             }
@@ -363,8 +415,26 @@ pub fn build_paint_list_with_images(
             clip
         };
         if b.kind != BoxKind::Text {
-            for child in &b.children {
-                walk(child, images, list, opacity, tx, ty, composed, next_clip);
+            let needs_z_sort = b.children.iter().any(|c| c.z_index.unwrap_or(0) != 0);
+            if needs_z_sort {
+                let mut order: Vec<usize> = (0..b.children.len()).collect();
+                order.sort_by_key(|&i| b.children[i].z_index.unwrap_or(0));
+                for idx in order {
+                    walk(
+                        &b.children[idx],
+                        images,
+                        list,
+                        opacity,
+                        tx,
+                        ty,
+                        composed,
+                        next_clip,
+                    );
+                }
+            } else {
+                for child in &b.children {
+                    walk(child, images, list, opacity, tx, ty, composed, next_clip);
+                }
             }
         }
     }
@@ -1411,6 +1481,7 @@ mod tests {
             overflow_hidden: false,
             underline: false,
             line_through: false,
+            z_index: None,
         };
         child.kind = BoxKind::Block;
         let root = LayoutBox {
@@ -1453,6 +1524,7 @@ mod tests {
             overflow_hidden: false,
             underline: false,
             line_through: false,
+            z_index: None,
         };
         let list = build_paint_list(&root);
         let rgba = rasterize_with_background(&list, 30, 30, Color::rgb(255, 255, 255));

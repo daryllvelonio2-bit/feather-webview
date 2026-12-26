@@ -1065,6 +1065,8 @@ pub struct ComputedStyle {
     pub underline: bool,
     /// Visual `text-decoration: line-through`.
     pub line_through: bool,
+    /// `z-index` stacking order (`None` = auto / 0).
+    pub z_index: Option<i32>,
 }
 
 /// Default UA display per tag (very small P0 table).
@@ -1179,6 +1181,7 @@ impl Default for ComputedStyle {
             overflow_hidden: false,
             underline: false,
             line_through: false,
+            z_index: None,
         }
     }
 }
@@ -1354,6 +1357,10 @@ pub fn parse_length(value: &str) -> Option<Length> {
     if kw_eq(v, "none") {
         return Some(Length::NoneKw);
     }
+    if v.len() > 6 && v[..5].eq_ignore_ascii_case("calc(") && v.ends_with(')') {
+        let px = eval_calc_px(&v[5..v.len() - 1], 16.0, 800.0, 1280.0)?;
+        return Some(Length::Px(px));
+    }
     let (num, unit) = split_number_unit(v)?;
     let n: f32 = num.parse().ok()?;
     if unit.eq_ignore_ascii_case("px") || unit.is_empty() {
@@ -1364,10 +1371,147 @@ pub fn parse_length(value: &str) -> Option<Length> {
         Some(Length::Rem(n))
     } else if unit == "%" {
         Some(Length::Percent(n))
-    } else if unit.eq_ignore_ascii_case("vw") {
+    } else if unit.eq_ignore_ascii_case("vw")
+        || unit.eq_ignore_ascii_case("dvw")
+        || unit.eq_ignore_ascii_case("svw")
+        || unit.eq_ignore_ascii_case("lvw")
+    {
         Some(Length::Vw(n))
-    } else if unit.eq_ignore_ascii_case("vh") {
+    } else if unit.eq_ignore_ascii_case("vh")
+        || unit.eq_ignore_ascii_case("dvh")
+        || unit.eq_ignore_ascii_case("svh")
+        || unit.eq_ignore_ascii_case("lvh")
+    {
         Some(Length::Vh(n))
+    } else {
+        None
+    }
+}
+
+/// Minimal recursive-descent CSS `calc()` evaluator resolving to px.
+fn eval_calc_px(expr: &str, font_size: f32, vh: f32, vw: f32) -> Option<f32> {
+    struct P<'a> {
+        b: &'a [u8],
+        s: &'a str,
+        i: usize,
+        fs: f32,
+        vh: f32,
+        vw: f32,
+        depth: u8,
+    }
+    impl<'a> P<'a> {
+        fn ws(&mut self) {
+            while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
+                self.i += 1;
+            }
+        }
+        fn parse_expr(&mut self) -> Option<f32> {
+            let mut val = self.parse_term()?;
+            loop {
+                self.ws();
+                let op = self.b.get(self.i).copied();
+                match op {
+                    Some(b'+') => {
+                        self.i += 1;
+                        val += self.parse_term()?;
+                    }
+                    Some(b'-') => {
+                        self.i += 1;
+                        val -= self.parse_term()?;
+                    }
+                    _ => break,
+                }
+            }
+            if val.is_finite() {
+                Some(val)
+            } else {
+                None
+            }
+        }
+        fn parse_term(&mut self) -> Option<f32> {
+            let mut val = self.parse_factor()?;
+            loop {
+                self.ws();
+                match self.b.get(self.i).copied() {
+                    Some(b'*') => {
+                        self.i += 1;
+                        val *= self.parse_factor()?;
+                    }
+                    Some(b'/') => {
+                        self.i += 1;
+                        let d = self.parse_factor()?;
+                        if d == 0.0 {
+                            return None;
+                        }
+                        val /= d;
+                    }
+                    _ => break,
+                }
+            }
+            Some(val)
+        }
+        fn parse_factor(&mut self) -> Option<f32> {
+            self.ws();
+            if self.depth > 12 {
+                return None;
+            }
+            if self.b.get(self.i) == Some(&b'(') {
+                self.i += 1;
+                self.depth += 1;
+                let v = self.parse_expr()?;
+                self.depth -= 1;
+                self.ws();
+                if self.b.get(self.i) == Some(&b')') {
+                    self.i += 1;
+                }
+                return Some(v);
+            }
+            let start = self.i;
+            if self.b.get(self.i).is_some_and(|c| *c == b'-' || *c == b'+') {
+                self.i += 1;
+            }
+            while self
+                .b
+                .get(self.i)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'%')
+            {
+                self.i += 1;
+            }
+            if self.i == start {
+                return None;
+            }
+            let tok = &self.s[start..self.i];
+            let (num, unit) = split_number_unit(tok)?;
+            let n: f32 = num.parse().ok()?;
+            let px = if unit.is_empty() || unit.eq_ignore_ascii_case("px") {
+                n
+            } else if unit.eq_ignore_ascii_case("em") {
+                n * self.fs
+            } else if unit.eq_ignore_ascii_case("rem") {
+                n * 16.0
+            } else if unit.eq_ignore_ascii_case("vw") {
+                n * self.vw / 100.0
+            } else if unit.eq_ignore_ascii_case("vh") {
+                n * self.vh / 100.0
+            } else {
+                return None;
+            };
+            Some(px)
+        }
+    }
+    let mut p = P {
+        b: expr.as_bytes(),
+        s: expr,
+        i: 0,
+        fs: font_size,
+        vh,
+        vw,
+        depth: 0,
+    };
+    let out = p.parse_expr()?;
+    p.ws();
+    if p.i == p.b.len() && out.is_finite() {
+        Some(out)
     } else {
         None
     }
@@ -2449,6 +2593,19 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
                     rules.extend(inner.rules);
                     keyframes.extend(inner.keyframes);
                 }
+            } else if (prelude.len() >= 6 && prelude[..6].eq_ignore_ascii_case("@layer"))
+                || (prelude.len() >= 9 && prelude[..9].eq_ignore_ascii_case("@supports"))
+            {
+                // Unwrap @layer / @supports blocks so modern stylesheets
+                // (GitHub Primer, Tailwind, MDN, Substack) keep their rules.
+                let inner = parse_stylesheet_with_scheme_and_contrast(
+                    block,
+                    viewport_width,
+                    scheme,
+                    contrast,
+                );
+                rules.extend(inner.rules);
+                keyframes.extend(inner.keyframes);
             } else if prelude.len() >= 10 && prelude[..10].eq_ignore_ascii_case("@keyframes") {
                 let stripped = &prelude[10..];
                 let name = stripped
@@ -2761,6 +2918,19 @@ const INHERITED: &[&str] = &[
     "direction",
 ];
 
+fn extract_gradient_color(value: &str) -> Option<Color> {
+    let lower = value.to_ascii_lowercase();
+    let idx = lower.find("gradient(")?;
+    let inner = value[idx + 9..].split(')').next().unwrap_or("");
+    for part in inner.split(',') {
+        let tok = part.trim().split_whitespace().next().unwrap_or("");
+        if let Some(c) = parse_color(tok) {
+            return Some(c);
+        }
+    }
+    None
+}
+
 /// Apply one cascaded declaration to a computed style (typed subset;
 /// unknown properties are ignored by design — layout reads only these).
 fn apply_declaration(
@@ -2787,13 +2957,20 @@ fn apply_declaration(
                 style.color = c;
             }
         }
-        "background-color" | "background" => {
-            if property == "background" {
-                // Simplified: first color token wins.
+        "background-color" | "background" | "background-image" => {
+            if property == "background" || property == "background-image" {
+                // Simplified: first color token wins (including gradient stop fallback).
+                let mut found = false;
                 for token in value.split_whitespace() {
                     if let Some(c) = parse_color(token) {
                         style.background_color = c;
+                        found = true;
                         break;
+                    }
+                }
+                if !found {
+                    if let Some(c) = extract_gradient_color(value) {
+                        style.background_color = c;
                     }
                 }
             } else if let Some(c) = parse_color(value) {
@@ -3110,6 +3287,14 @@ fn apply_declaration(
                 if v.contains("line-through") {
                     style.line_through = true;
                 }
+            }
+        }
+        "z-index" => {
+            let v = value.trim();
+            if kw_eq(v, "auto") {
+                style.z_index = None;
+            } else if let Ok(z) = v.parse::<i32>() {
+                style.z_index = Some(z);
             }
         }
         "box-shadow" => {
@@ -5619,5 +5804,23 @@ mod tests {
         assert_eq!(d.column_gap, Length::Px(12.0));
         assert_eq!(d.border_radius, 8.0);
         assert!(d.overflow_hidden);
+    }
+
+    #[test]
+    fn calc_layer_supports_gradient_and_z_index() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let el = doc.append_element(body, "div", vec![]).expect("div");
+        let css = parse_stylesheet(
+            "@layer base { @supports (display: flex) { div { width: calc(10px + 2 * 15px); z-index: 9; background-image: linear-gradient(90deg, #ff0000, #0000ff); } } }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let d = cs.get(&el).expect("div");
+        assert_eq!(d.width, Length::Px(40.0));
+        assert_eq!(d.z_index, Some(9));
+        assert_eq!(d.background_color, Color::rgb(255, 0, 0));
     }
 }

@@ -108,6 +108,8 @@ pub struct LayoutBox {
     pub underline: bool,
     /// Visual `text-decoration: line-through`.
     pub line_through: bool,
+    /// `z-index` stacking order (`None` = auto / 0).
+    pub z_index: Option<i32>,
 }
 
 /// Laid-out page: root box + total content height.
@@ -455,7 +457,10 @@ fn apply_relative_offsets(
 ) {
     if matches!(doc.node(b.node).map(|n| &n.data), Ok(NodeData::Element(_))) {
         if let Some(style) = styles.get(&b.node) {
-            if style.position == Position::Relative {
+            if matches!(
+                style.position,
+                Position::Relative | Position::Absolute | Position::Fixed
+            ) {
                 let dx = match (
                     opt_len_px(
                         style.left,
@@ -678,6 +683,7 @@ fn layout_block_ctx(
         overflow_hidden: style.overflow_hidden,
         underline: style.underline,
         line_through: style.line_through,
+        z_index: style.z_index,
     }
 }
 
@@ -900,6 +906,7 @@ fn layout_block_children(
                 overflow_hidden: false,
                 underline: parent_style.underline,
                 line_through: parent_style.line_through,
+                z_index: None,
             });
             ly += line_h;
             wrote_line = true;

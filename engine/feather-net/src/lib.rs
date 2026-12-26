@@ -651,6 +651,121 @@ impl Loader {
         self.get_with_headers_top(url, extra_headers, top_host.as_deref())
     }
 
+    /// POST `body` to `url` (no HTTP caching; follows 303→GET and
+    /// 307/308→POST redirects up to `max_redirects`, with cookies,
+    /// TLS verify, proxy, and third-party gating).
+    pub fn post_for_top_site(
+        &mut self,
+        url: &str,
+        top_url: &str,
+        content_type: Option<&str>,
+        body: &[u8],
+        extra_headers: &[(String, String)],
+    ) -> Result<Response, Error> {
+        let mut current = parse_http_url(url)?;
+        let top_host = parse_http_url(top_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        let chain_top_owned: String;
+        let chain_top: &str = match top_host.as_deref() {
+            Some(h) => h,
+            None => {
+                chain_top_owned = current.host_str().unwrap_or("").to_owned();
+                &chain_top_owned
+            }
+        };
+        let mut visited: Vec<String> = vec![strip_fragment(&current)];
+        let mut redirects: u32 = 0;
+        let mut use_post = true;
+        loop {
+            let cross_site = !self.options.third_party_cookies.allows_cross_site()
+                && !same_site(current.host_str().unwrap_or(""), chain_top);
+            let mut response = if use_post {
+                let mut req = self.agent.post(current.as_str());
+                if !cross_site {
+                    if let Some(cookie) = self.jar.cookie_header_for(&current) {
+                        req = req.header("Cookie", cookie.as_str());
+                    }
+                }
+                if let Some(ct) = content_type {
+                    req = req.header("Content-Type", ct);
+                }
+                for (name, value) in extra_headers {
+                    req = req.header(name.as_str(), value.as_str());
+                }
+                req.send(body).map_err(map_ureq_error)?
+            } else {
+                let mut req = self.agent.get(current.as_str());
+                if !cross_site {
+                    if let Some(cookie) = self.jar.cookie_header_for(&current) {
+                        req = req.header("Cookie", cookie.as_str());
+                    }
+                }
+                for (name, value) in extra_headers {
+                    req = req.header(name.as_str(), value.as_str());
+                }
+                req.call().map_err(map_ureq_error)?
+            };
+            let status = response.status().as_u16();
+            let headers: Vec<(String, String)> = response
+                .headers()
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.as_str().to_ascii_lowercase(),
+                        value.to_str().unwrap_or("").to_owned(),
+                    )
+                })
+                .collect();
+            if !cross_site {
+                self.jar.set_from_headers(&headers, &current);
+            }
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                if let Some(location) = header_value_first(&headers, "location") {
+                    redirects += 1;
+                    if redirects > self.options.max_redirects {
+                        return Err(Error::TooManyRedirects);
+                    }
+                    let next = current
+                        .join(location.trim())
+                        .map_err(|e| Error::InvalidUrl(e.to_string()))?;
+                    if !matches!(next.scheme(), "http" | "https") || next.host_str().is_none() {
+                        return Err(Error::InvalidUrl("invalid redirect target".into()));
+                    }
+                    let key = strip_fragment(&next);
+                    if visited
+                        .iter()
+                        .any(|seen| url_str_equals_without_fragment(&next, seen))
+                    {
+                        return Err(Error::RedirectLoop(key));
+                    }
+                    visited.push(key);
+                    if matches!(status, 301 | 302 | 303) {
+                        use_post = false;
+                    }
+                    current = next;
+                    continue;
+                }
+            }
+            let resp_ct = header_value_first(&headers, "content-type").map(str::to_owned);
+            let limit = self.options.max_body_bytes;
+            let resp_body = match response.body_mut().with_config().limit(limit).read_to_vec() {
+                Ok(bytes) => bytes,
+                Err(ureq::Error::BodyExceedsLimit(_)) => return Err(Error::BodyTooLarge(limit)),
+                Err(err) => return Err(map_ureq_error(err)),
+            };
+            return Ok(Response {
+                status,
+                final_url: strip_fragment(&current),
+                content_type: resp_ct,
+                headers,
+                body: resp_body,
+                from_cache: false,
+                from_revalidation: false,
+            });
+        }
+    }
+
     /// GET `url` with extra request headers (e.g. `Referer`).
     ///
     /// # Errors
