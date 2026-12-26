@@ -3449,7 +3449,9 @@ impl WebView {
                 walk(child, px, py, best);
             }
         }
-        let lay = self.linked_layout.as_ref().expect("populated above");
+        let Some(lay) = self.linked_layout.as_ref() else {
+            return None;
+        };
         walk(&lay.root, page_x, page_y, &mut best);
         let mut node = best?.0;
         loop {
