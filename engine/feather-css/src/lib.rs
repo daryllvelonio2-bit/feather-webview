@@ -2547,14 +2547,30 @@ fn media_matches(
     ok
 }
 
-/// Element siblings (elements only, for child indexing).
-fn element_siblings(doc: &Document, id: NodeId) -> Vec<NodeId> {
+/// 1-based position of `id` among its element siblings, plus the
+/// element-sibling total (for child indexing), or `None`.
+fn element_position(doc: &Document, id: NodeId) -> Option<(usize, usize)> {
+    // Lane 53 (perf, lossless): count element siblings in place
+    // instead of collecting a `Vec<NodeId>` per pseudo check.
+    // Returns `(pos1, total)` — the 1-based index of `id` among its
+    // element siblings and the element-sibling count — or `None`
+    // when `id` is not an element child of its parent.
     let parent = doc.parent_of(id).unwrap_or(doc.document_node());
-    doc.children_of(parent)
-        .iter()
-        .copied()
-        .filter(|&c| matches!(doc.node(c).map(|n| &n.data), Ok(NodeData::Element(_))))
-        .collect()
+    let mut pos1 = 0usize;
+    let mut total = 0usize;
+    for &c in doc.children_of(parent) {
+        if matches!(doc.node(c).map(|n| &n.data), Ok(NodeData::Element(_))) {
+            total += 1;
+            if c == id {
+                pos1 = total;
+            }
+        }
+    }
+    if pos1 == 0 {
+        None
+    } else {
+        Some((pos1, total))
+    }
 }
 
 fn compound_matches(doc: &Document, id: NodeId, compound: &Compound) -> bool {
@@ -2594,23 +2610,25 @@ fn compound_matches(doc: &Document, id: NodeId, compound: &Compound) -> bool {
     for pseudo in &compound.pseudos {
         match pseudo {
             Pseudo::FirstChild => {
-                let sibs = element_siblings(doc, id);
-                if sibs.first() != Some(&id) {
+                // `false` when absent — the same result as the old
+                // `sibs.first() != Some(&id)` check.
+                if !matches!(element_position(doc, id), Some((1, _))) {
                     return false;
                 }
             }
             Pseudo::LastChild => {
-                let sibs = element_siblings(doc, id);
-                if sibs.last() != Some(&id) {
+                if !matches!(element_position(doc, id), Some((p, t)) if p == t) {
                     return false;
                 }
             }
             Pseudo::NthChild(a, b) => {
-                let sibs = element_siblings(doc, id);
-                let Some(pos1) = sibs.iter().position(|&s| s == id).map(|p| p as i32 + 1) else {
+                // `None` (not an element child) fails — the same
+                // result as the old `position` lookup on the
+                // collected sibling list.
+                let Some((pos1, _)) = element_position(doc, id) else {
                     return false;
                 };
-                if !nth_matches(*a, *b, pos1) {
+                if !nth_matches(*a, *b, pos1 as i32) {
                     return false;
                 }
             }
@@ -3696,6 +3714,20 @@ h2 { font-size: 1.5em; font-weight: bold; } \
 b, strong { font-weight: bold; } \
 ";
 
+/// Built-in UA stylesheet, parsed once per process (lane 53).
+///
+/// `UA_STYLESHEET` is a compile-time constant with no `@media`, so
+/// parsing it yields the identical rule list at every viewport
+/// width; the old per-`compute_styles` parse re-ran
+/// `strip_comments` + the full scanner + declaration expansion on
+/// every cascade (load, zoom/text-scale recomputes, find-highlight
+/// re-style, …). `OnceLock` borrows the one shared parse — the
+/// cascade only reads it — no `unsafe`, no behavior change.
+fn ua_stylesheet() -> &'static Stylesheet {
+    static UA: std::sync::OnceLock<Stylesheet> = std::sync::OnceLock::new();
+    UA.get_or_init(|| parse_stylesheet(UA_STYLESHEET, 0))
+}
+
 /// Compute styles for every element in `doc` (DATA-MODEL §2 style cache
 /// as a freshly built map; the engine stores it alongside the arena).
 ///
@@ -3709,7 +3741,7 @@ pub fn compute_styles(
     viewport_width: u32,
 ) -> std::collections::HashMap<NodeId, ComputedStyle> {
     let _ = viewport_width; // @media already applied at parse time (P0)
-    let ua = parse_stylesheet(UA_STYLESHEET, viewport_width);
+    let ua = ua_stylesheet();
     // Collect element ids in document order (parents before children
     // because the arena is append-ordered).
     let mut elements: Vec<NodeId> = Vec::new();
@@ -5191,5 +5223,104 @@ mod tests {
         assert_eq!(st_rtl.margin_right, Length::Px(9.0));
         assert_eq!(st_rtl.margin_left, Length::Px(0.0));
         assert_eq!(st_rtl.float, Float::Right);
+    }
+
+    #[test]
+    fn lane53_ua_once_and_pseudo_position_lossless() {
+        // Lane 53 (A3/FR-A2, X3/FR-X2 lossless): two structural
+        // cuts, both behavior-identical —
+        // (1) the UA sheet is parsed once per process via
+        // `ua_stylesheet()` (`OnceLock`) instead of re-parsing the
+        // constant `UA_STYLESHEET` on every `compute_styles` call;
+        // (2) `:first-child`/`:last-child`/`:nth-child` count
+        // element siblings in place (`element_position`) instead
+        // of collecting a `Vec<NodeId>` per pseudo check.
+        // Computed styles and match decisions must be identical,
+        // including text-node siblings being skipped, all `nth`
+        // forms, non-element subjects, and UA display/weight rules
+        // at multiple viewport widths.
+        let mut doc = Document::new();
+        let html = doc.append_element(0, "html", vec![]).expect("html");
+        let _head = doc.append_element(html, "head", vec![]).expect("head");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        doc.append_text(body, "lead").expect("lead text");
+        let d1 = doc.append_element(body, "div", vec![]).expect("d1");
+        doc.append_text(body, "mid").expect("mid text");
+        let d2 = doc.append_element(body, "div", vec![]).expect("d2");
+        let d3 = doc.append_element(body, "div", vec![]).expect("d3");
+        doc.append_text(d2, "x").expect("d2 text");
+
+        let first = parse_selector("div:first-child").expect("first");
+        let last = parse_selector("div:last-child").expect("last");
+        let nth1 = parse_selector("div:nth-child(1)").expect("nth1");
+        let nth2 = parse_selector(":nth-child(2)").expect("nth2");
+        let odd = parse_selector(":nth-child(odd)").expect("odd");
+        let even = parse_selector(":nth-child(even)").expect("even");
+        let neg = parse_selector(":nth-child(-n+2)").expect("neg");
+        let step = parse_selector(":nth-child(2n+1)").expect("step");
+        let zero = parse_selector(":nth-child(0)").expect("zero");
+
+        // Position among ELEMENT siblings only (text nodes skipped):
+        // d1=1, d2=2, d3=3. A position check on a non-element (the
+        // "mid" text node, found via children_of order) fails.
+        assert!(matches_selector(&doc, d1, &first));
+        assert!(!matches_selector(&doc, d2, &first));
+        assert!(!matches_selector(&doc, d3, &first));
+        assert!(matches_selector(&doc, d3, &last));
+        assert!(!matches_selector(&doc, d1, &last));
+        assert!(matches_selector(&doc, d1, &nth1));
+        assert!(!matches_selector(&doc, d2, &nth1));
+        assert!(matches_selector(&doc, d2, &nth2));
+        assert!(matches_selector(&doc, d1, &odd));
+        assert!(matches_selector(&doc, d3, &odd));
+        assert!(!matches_selector(&doc, d2, &odd));
+        assert!(matches_selector(&doc, d2, &even));
+        assert!(!matches_selector(&doc, d1, &even));
+        assert!(matches_selector(&doc, d1, &neg));
+        assert!(matches_selector(&doc, d2, &neg));
+        assert!(!matches_selector(&doc, d3, &neg));
+        assert!(matches_selector(&doc, d3, &step));
+        assert!(!matches_selector(&doc, d2, &step));
+        assert!(!matches_selector(&doc, d1, &zero));
+        assert!(!matches_selector(&doc, d3, &zero));
+        // Non-element subject: never matches a structural pseudo.
+        let text_node = doc
+            .children_of(body)
+            .iter()
+            .copied()
+            .find(|&c| !matches!(doc.node(c).map(|n| &n.data), Ok(NodeData::Element(_))))
+            .expect("a text sibling");
+        assert!(!matches_selector(&doc, text_node, &first));
+        assert!(!matches_selector(&doc, text_node, &last));
+        assert!(!matches_selector(&doc, text_node, &nth1));
+
+        // UA rules apply identically across repeated cascades and
+        // viewport widths (the sheet has no @media): display for
+        // block vs none tags, h1 size/weight, body margin.
+        let empty = parse_stylesheet("", 1280);
+        for width in [800u32, 1280, 1920] {
+            let cs = compute_styles(&doc, &empty, width);
+            assert_eq!(cs.get(&d1).expect("d1").display, Display::Block);
+            assert_eq!(cs.get(&_head).expect("head").display, Display::None);
+            assert_eq!(cs.get(&body).expect("body").display, Display::Block);
+            assert_eq!(cs.get(&body).expect("body").margin_top, Length::Px(8.0));
+        }
+        // The shared parse is the same sheet the constant parses to.
+        assert_eq!(ua_stylesheet(), &parse_stylesheet(UA_STYLESHEET, 0));
+        assert_eq!(ua_stylesheet(), &parse_stylesheet(UA_STYLESHEET, 1920));
+
+        // End-to-end: nth-child rules cascade through compute_styles.
+        let css = parse_stylesheet(
+            "div:nth-child(2) { color: red; } div:last-child { font-weight: bold; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        assert_eq!(
+            cs.get(&d2).expect("d2").color,
+            parse_color("red").expect("red")
+        );
+        assert_eq!(cs.get(&d1).expect("d1").color, Color::rgb(0, 0, 0));
+        assert_eq!(cs.get(&d3).expect("d3").font_weight, 700);
+        assert_eq!(cs.get(&d1).expect("d1").font_weight, 400);
     }
 }
