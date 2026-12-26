@@ -1150,11 +1150,47 @@ pub fn x5_checks(style: &feather_css::ComputedStyle) -> Vec<A11yCheck> {
     out
 }
 
+/// Append `s` to `out` with HTML escaping in one streaming pass
+/// (lane 25): identical output to the old four chained
+/// `replace`-allocations in the former `escape_html` (each scan
+/// copied the whole string), but a single pass that only ever
+/// writes into the caller's buffer. `&` is escaped first in effect because output
+/// bytes are never re-scanned — `&lt;` in the input becomes
+/// `&amp;lt;`, exactly as the chained replace produced. The fast
+/// path (no escapable byte) is a single `memchr`-style scan plus
+/// one `push_str`.
+fn push_escape_html(out: &mut String, s: &str) {
+    // Fast path: no escapable byte anywhere — one bulk copy.
+    if !s.bytes().any(|b| matches!(b, b'&' | b'<' | b'>' | b'"')) {
+        out.push_str(s);
+        return;
+    }
+    let mut run_start = 0usize;
+    for (i, ch) in s.char_indices() {
+        let esc = match ch {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            _ => continue,
+        };
+        out.push_str(&s[run_start..i]);
+        out.push_str(esc);
+        run_start = i + ch.len_utf8();
+    }
+    out.push_str(&s[run_start..]);
+}
+
+/// Owned convenience wrapper (retained for the unit-test pins,
+/// lane 21/24 style); the hot path is [`push_escape_html`] into
+/// the caller's buffer. `#[cfg(test)]` because production callers
+/// all stream now — a non-test build would warn dead-code under
+/// `-D warnings` (lane 25 CI fix, run 51868916313).
+#[cfg(test)]
 fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    push_escape_html(&mut out, s);
+    out
 }
 
 fn query_selector_id(
@@ -1215,20 +1251,40 @@ fn query_selector_id(
 }
 
 fn outer_html(doc: &feather_dom::Document, id: feather_dom::NodeId) -> String {
+    // Lane 25: stream the whole subtree into one buffer. The old
+    // code built a fresh String per node/attribute (escape_html's
+    // four chained `replace` copies, `format!` per attribute, an
+    // `inner` String per element, then a `format!` re-join) —
+    // O(depth) full copies of every subtree. Output is
+    // byte-identical: same tag spelling, same attribute order,
+    // same escaping (`push_escape_html` == chained `replace`).
+    let mut out = String::new();
+    push_outer_html(&mut out, doc, id);
+    out
+}
+
+fn push_outer_html(out: &mut String, doc: &feather_dom::Document, id: feather_dom::NodeId) {
     match doc.node(id).map(|n| &n.data) {
-        Ok(feather_dom::NodeData::Text(t)) => escape_html(t),
+        Ok(feather_dom::NodeData::Text(t)) => push_escape_html(out, t),
         Ok(feather_dom::NodeData::Element(el)) => {
-            let mut attrs = String::new();
+            out.push('<');
+            out.push_str(&el.tag);
             for (k, v) in &el.attrs {
-                attrs.push_str(&format!(" {}=\"{}\"", escape_html(k), escape_html(v)));
+                out.push(' ');
+                push_escape_html(out, k);
+                out.push_str("=\"");
+                push_escape_html(out, v);
+                out.push('"');
             }
-            let mut inner = String::new();
+            out.push('>');
             for &ch in doc.children_of(id) {
-                inner.push_str(&outer_html(doc, ch));
+                push_outer_html(out, doc, ch);
             }
-            format!("<{}{}>{}</{}>", el.tag, attrs, inner, el.tag)
+            out.push_str("</");
+            out.push_str(&el.tag);
+            out.push('>');
         }
-        _ => String::new(),
+        _ => {}
     }
 }
 
@@ -3501,12 +3557,12 @@ impl WebView {
     /// unregistered/built-in scheme is a harmless `false`.
     pub fn unregister_protocol_handler(&mut self, scheme: &str) -> bool {
         let trimmed = scheme.trim().trim_end_matches(':');
-        // Speedup (lane 25): registration stores schemes lowercased
-        // (`normalize_protocol_scheme`), so find the key in place
-        // with `eq_ignore_ascii_case` instead of allocating a
-        // lowercased copy just to remove it. Scheme maps are tiny
-        // (host-registered, typically a handful), so the linear
-        // scan is the cheaper trade. Byte-identical behavior.
+        // Speedup (lane 25, #73; rebased): registration stores
+        // schemes lowercased (`normalize_protocol_scheme`), so find
+        // the key in place with `eq_ignore_ascii_case` instead of
+        // allocating a lowercased copy just to remove it. Scheme
+        // maps are tiny (host-registered), so the linear scan is the
+        // cheaper trade. Byte-identical behavior.
         let key = self
             .protocol_handlers
             .keys()
@@ -4172,18 +4228,27 @@ fn resolve_resource(base_url: &str, reference: &str) -> Option<String> {
 /// for non-built-in schemes anyway — this is defense in depth).
 fn normalize_protocol_scheme(scheme: &str) -> Result<String, Error> {
     let trimmed = scheme.trim().trim_end_matches(':');
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.is_empty()
-        || lower
+    // Lane 25: validate + built-in check in place on the trimmed
+    // slice; lowercase only the final owned copy that is stored
+    // (one allocation on the success path, as before). Semantics
+    // unchanged: empty / `:` / `/` / whitespace anywhere, or a
+    // built-in scheme (ASCII case-insensitive), is rejected.
+    let is_builtin = trimmed.eq_ignore_ascii_case("http")
+        || trimmed.eq_ignore_ascii_case("https")
+        || trimmed.eq_ignore_ascii_case("file")
+        || trimmed.eq_ignore_ascii_case("data")
+        || trimmed.eq_ignore_ascii_case("about");
+    if trimmed.is_empty()
+        || trimmed
             .chars()
             .any(|c| c == ':' || c == '/' || c.is_whitespace())
-        || matches!(lower.as_str(), "http" | "https" | "file" | "data" | "about")
+        || is_builtin
     {
         return Err(Error::InvalidUrl(format!(
             "invalid protocol scheme: {scheme}"
         )));
     }
-    Ok(lower)
+    Ok(trimmed.to_ascii_lowercase())
 }
 
 /// E5: scheme (before the first `:`) of a URL-like string, if
@@ -4201,12 +4266,13 @@ fn url_scheme(url: &str) -> &str {
 /// [`MAX_PROTOCOL_RESPONSE_BYTES`] (oversize = not handled), or
 /// `None` when no handler is registered / the handler declined.
 fn dispatch_protocol(handlers: &HashMap<String, ProtocolHandler>, url: &str) -> Option<Vec<u8>> {
-    // Speedup (lane 25): registration stores schemes lowercased
-    // (`normalize_protocol_scheme`), so match the URL scheme in
-    // place with `eq_ignore_ascii_case` instead of allocating a
-    // lowercased copy on every top-level/subresource dispatch.
-    // Scheme maps are tiny (host-registered), so the linear scan
-    // wins. Byte-identical behavior to the lowercased lookup.
+    // Speedup (lane 25, #73; rebased): registration stores schemes
+    // lowercased (`normalize_protocol_scheme`), so match the URL
+    // scheme in place with `eq_ignore_ascii_case` instead of
+    // allocating a lowercased copy on every top-level/subresource
+    // dispatch. Scheme maps are tiny (host-registered), so the
+    // linear scan wins. Byte-identical behavior to the lowercased
+    // lookup.
     let scheme = url_scheme(url);
     let handler = handlers
         .iter()
@@ -5128,6 +5194,66 @@ mod tests {
         // and the skipped nav excluded); case-insensitive tag tests.
         let order = webview.tab_order();
         assert_eq!(order.len(), 3, "{order:?}");
+    }
+
+    #[test]
+    fn lane25_escape_and_outer_html_match_legacy() {
+        // Pins for the lane-25 single-pass escape: output equals the
+        // old chained replace exactly, incl. `&`-first ordering
+        // (`&lt;` input -> `&amp;lt;`), quotes, empty, and
+        // multibyte text on both the fast and slow paths.
+        assert_eq!(escape_html(""), "");
+        assert_eq!(escape_html("plain text"), "plain text");
+        assert_eq!(escape_html("a & b"), "a &amp; b");
+        assert_eq!(escape_html("<x>"), "&lt;x&gt;");
+        assert_eq!(escape_html("\"q\""), "&quot;q&quot;");
+        assert_eq!(escape_html("&lt;"), "&amp;lt;");
+        assert_eq!(escape_html("&<>\""), "&amp;&lt;&gt;&quot;");
+        assert_eq!(escape_html("héllo <wörld>"), "héllo &lt;wörld&gt;");
+        assert_eq!(escape_html("café"), "café");
+
+        // outer_html streams into one buffer but serializes
+        // identically: nested elements, escaped text, escaped
+        // attribute names/values, attribute order preserved.
+        // The serializer anchor is the <div> node (found via the
+        // document walk, like the lane-21 pins): the document node
+        // itself serializes to "" (pre-existing behavior, both
+        // before and after this leg).
+        let mut webview = WebView::new().expect("build");
+        webview
+            .load_html(
+                "<div id=\"a&amp;b\" title=\"x&quot;y\"><p>1 &lt; 2 &amp; 3 &gt; 2</p><span>héllo</span></div>",
+                None,
+            )
+            .expect("load");
+        let doc = webview.document();
+        fn find_div(
+            doc: &feather_dom::Document,
+            id: feather_dom::NodeId,
+        ) -> Option<feather_dom::NodeId> {
+            if doc.tag_name(id).eq_ignore_ascii_case("div") {
+                return Some(id);
+            }
+            for &ch in doc.children_of(id) {
+                if let Some(found) = find_div(doc, ch) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        let div = find_div(doc, doc.document_node()).expect("div node");
+        let html = outer_html(doc, div);
+        assert!(html.starts_with("<div"), "tag serialization lost: {html}");
+        assert!(html.ends_with("</div>"), "closing tag lost: {html}");
+        assert!(html.contains("&lt;"), "text escaping lost: {html}");
+        assert!(html.contains("&amp;"), "amp escaping lost: {html}");
+        assert!(html.contains("&gt;"), "gt escaping lost: {html}");
+        assert!(html.contains("héllo"), "multibyte text lost: {html}");
+        assert!(html.contains("&quot;"), "attr quote escaping lost: {html}");
+        // No double-escaping of already-escaped input beyond the
+        // single `&` -> `&amp;` step (same as chained replace).
+        assert!(!html.contains("&amp;amp;"), "double escaped: {html}");
+        assert!(!html.contains("&amp;lt;"), "double escaped lt: {html}");
     }
 
     #[test]

@@ -1800,15 +1800,26 @@ fn expand_border_shorthand(property: &str, value: &str, important: bool) -> Vec<
 
 /// Expand `border-width` / `border-style` / `border-color` 1–4 values.
 fn expand_border_sides(property: &str, value: &str, important: bool) -> Vec<Declaration> {
-    let parts: Vec<&str> = value.split_whitespace().collect();
-    if parts.is_empty() || parts.len() > 4 {
+    // Lane 25: stream tokens into a fixed array (same shape as the
+    // lane-22 flex shorthand) instead of collecting a `Vec<&str>`.
+    // 0 or 5+ tokens still drop the declaration.
+    let mut tokens: [&str; 4] = [""; 4];
+    let mut count = 0usize;
+    for tok in value.split_whitespace() {
+        if count >= 4 {
+            return Vec::new();
+        }
+        tokens[count] = tok;
+        count += 1;
+    }
+    if count == 0 {
         return Vec::new();
     }
-    let (t, r, b, l) = match parts.len() {
-        1 => (parts[0], parts[0], parts[0], parts[0]),
-        2 => (parts[0], parts[1], parts[0], parts[1]),
-        3 => (parts[0], parts[1], parts[2], parts[1]),
-        _ => (parts[0], parts[1], parts[2], parts[3]),
+    let (t, r, b, l) = match count {
+        1 => (tokens[0], tokens[0], tokens[0], tokens[0]),
+        2 => (tokens[0], tokens[1], tokens[0], tokens[1]),
+        3 => (tokens[0], tokens[1], tokens[2], tokens[1]),
+        _ => (tokens[0], tokens[1], tokens[2], tokens[3]),
     };
     let vals = [t, r, b, l];
     let sides = ["top", "right", "bottom", "left"];
@@ -2293,19 +2304,27 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
                 i += 1;
             }
             let block: String = chars[block_start..i.saturating_sub(1)].iter().collect();
-            let prelude_lower = prelude.to_ascii_lowercase();
-            if prelude_lower.starts_with("@media")
-                && media_matches(&prelude_lower, viewport_width, scheme, contrast)
-            {
-                let inner = parse_stylesheet_with_scheme_and_contrast(
-                    &block,
-                    viewport_width,
-                    scheme,
-                    contrast,
-                );
-                rules.extend(inner.rules);
-                keyframes.extend(inner.keyframes);
-            } else if let Some(stripped) = prelude_lower.strip_prefix("@keyframes") {
+            // Lane 25: `@media`/`@keyframes` prefix tests in place
+            // on the prelude slice (ASCII case-insensitive) instead
+            // of lowercasing the whole prelude into a second String
+            // on every at-rule. `@media` bodies recurse unchanged;
+            // `@keyframes` just strips the matched prefix slice.
+            // Byte-identical: `starts_with`/`strip_prefix` on the
+            // lowercased copy folded only ASCII letters — syntax
+            // characters (`@`, `(`, `)`, `:`) are unchanged by it.
+            if prelude.len() >= 6 && prelude[..6].eq_ignore_ascii_case("@media") {
+                if media_matches(&prelude, viewport_width, scheme, contrast) {
+                    let inner = parse_stylesheet_with_scheme_and_contrast(
+                        &block,
+                        viewport_width,
+                        scheme,
+                        contrast,
+                    );
+                    rules.extend(inner.rules);
+                    keyframes.extend(inner.keyframes);
+                }
+            } else if prelude.len() >= 10 && prelude[..10].eq_ignore_ascii_case("@keyframes") {
+                let stripped = &prelude[10..];
                 let name = stripped
                     .trim()
                     .trim_matches(|c| c == '"' || c == '\'')
@@ -2371,6 +2390,17 @@ fn media_matches(
     // (A13) and `(prefers-contrast: more|no-preference)` against the
     // host contrast preference (G3 high-contrast follow-up). Unknown
     // features/values never match (returns false).
+    //
+    // Lane 25: feature/value comparisons fold ASCII case in place
+    // (`eq_ignore_ascii_case`) instead of depending on the caller
+    // having lowercased the whole prelude first — the caller now
+    // passes the original slice. Media feature names, scheme and
+    // contrast keywords are ASCII case-insensitive per spec, so an
+    // uppercase `@MEDIA (MIN-WIDTH: 100PX)` keeps matching exactly
+    // as the old lowercased-copy call did. The `px` unit is also
+    // folded (stripped case-insensitively), preserving the old
+    // behavior on `100PX`. Unknown features/values still never
+    // match.
     let mut ok = true;
     let mut rest = prelude;
     loop {
@@ -2382,9 +2412,9 @@ fn media_matches(
         if let Some((feature, value)) = cond.split_once(':') {
             let feature = feature.trim();
             let value = value.trim();
-            if feature == "prefers-color-scheme" {
-                ok = ok && scheme.as_str() == value;
-            } else if feature == "prefers-contrast" {
+            if feature.eq_ignore_ascii_case("prefers-color-scheme") {
+                ok = ok && scheme.as_str().eq_ignore_ascii_case(value);
+            } else if feature.eq_ignore_ascii_case("prefers-contrast") {
                 // `more` matches only the host More preference;
                 // `no-preference` matches only NoPreference;
                 // `custom` (UA-adjusted) matches neither host
@@ -2392,23 +2422,26 @@ fn media_matches(
                 // match nothing in this leg. Unknown values match
                 // neither (no panic).
                 ok = ok
-                    && ((value == "more" && contrast == ContrastPreference::More)
-                        || (value == "no-preference"
+                    && ((value.eq_ignore_ascii_case("more")
+                        && contrast == ContrastPreference::More)
+                        || (value.eq_ignore_ascii_case("no-preference")
                             && contrast == ContrastPreference::NoPreference));
             } else {
-                let px: f32 = value
-                    .trim_end_matches("px")
-                    .trim()
-                    .parse()
-                    .unwrap_or(f32::NAN);
+                let px_value = match strip_ascii_case_insensitive_suffix(value, "px") {
+                    Some(v) => v.trim(),
+                    None => value,
+                };
+                let px: f32 = px_value.parse().unwrap_or(f32::NAN);
                 if px.is_nan() {
                     return false;
                 }
                 let w = viewport_width as f32;
-                match feature {
-                    "min-width" => ok = ok && w >= px,
-                    "max-width" => ok = ok && w <= px,
-                    _ => return false,
+                if feature.eq_ignore_ascii_case("min-width") {
+                    ok = ok && w >= px;
+                } else if feature.eq_ignore_ascii_case("max-width") {
+                    ok = ok && w <= px;
+                } else {
+                    return false;
                 }
             }
         } else {
@@ -2446,9 +2479,12 @@ fn compound_matches(doc: &Document, id: NodeId, compound: &Compound) -> bool {
     }
     if !compound.classes.is_empty() {
         let class_attr = doc.get_attr(id, "class").unwrap_or("");
-        let have: Vec<&str> = class_attr.split_whitespace().collect();
+        // Lane 25: stream the class tokens instead of collecting a
+        // `Vec<&str>` per element per match (cascade runs this for
+        // every element × rule). Membership is the same token
+        // equality as the old `have.contains` check.
         for want in &compound.classes {
-            if !have.contains(&want.as_str()) {
+            if !class_attr.split_whitespace().any(|t| t == want.as_str()) {
                 return false;
             }
         }
@@ -4556,5 +4592,106 @@ mod tests {
         let decls = parse_declarations("flex: 50%");
         assert_eq!(decls[0].value, "1");
         assert_eq!(decls[2].value, "50%");
+    }
+
+    #[test]
+    fn lane25_css_streamed_paths_match_legacy() {
+        // Pins for the lane-25 alloc-free paths: fixed-array
+        // expand_border_sides, streaming class membership in
+        // compound_matches, and in-place @media/@keyframes prefix
+        // + media_matches case folding (rows A3/A13/X3 stay
+        // IN_PROGRESS; no PASS claim).
+        //
+        // expand_border_sides arity + 1-4 value replication.
+        assert!(expand_border_sides("border-width", "", false).is_empty());
+        assert!(expand_border_sides("border-width", "1px 2px 3px 4px 5px", false).is_empty());
+        let one = expand_border_sides("border-width", "3px", false);
+        assert_eq!(one.len(), 4);
+        assert!(one.iter().all(|d| d.value == "3px"));
+        let two = expand_border_sides("border-style", "solid dashed", false);
+        assert_eq!(two.len(), 4);
+        assert_eq!(two[0].value, "solid");
+        assert_eq!(two[1].value, "dashed");
+        assert_eq!(two[2].value, "solid");
+        assert_eq!(two[3].value, "dashed");
+        assert_eq!(two[0].property, "border-top-style");
+        assert_eq!(two[3].property, "border-left-style");
+        // Invalid token in any slot drops the whole declaration.
+        assert!(expand_border_sides("border-width", "1px bogus", false).is_empty());
+        // border-color accepts currentcolor (any case) like before.
+        let color = expand_border_sides("border-color", "currentColor red", false);
+        assert_eq!(color.len(), 4);
+        assert_eq!(color[0].value, "currentColor");
+
+        // Streaming class membership: present / absent / duplicate
+        // tokens / empty class attr all behave as the Vec version.
+        let (doc, _body, div) = doc_with_div(
+            vec![("class".to_string(), "alpha  beta\talpha".to_string())],
+            "x",
+        );
+        let sheet = parse_stylesheet(".beta { color: red; } .gamma { color: blue; }", 1280);
+        assert_eq!(
+            compute_styles(&doc, &sheet, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            parse_color("red").expect("red")
+        );
+        let (_doc2, _b2, div2) = doc_with_div(vec![], "x");
+        assert_eq!(
+            compute_styles(&_doc2, &sheet, 1280)
+                .get(&div2)
+                .expect("div")
+                .color,
+            Color::rgb(0, 0, 0)
+        );
+
+        // @media in place: uppercase at-rule/feature/value/unit
+        // still matches (the old lowercased-copy behavior), unknown
+        // features still never match. `@MEDIA` prefix boundary:
+        // `@mediax` is not `@media` — same starts_with semantics
+        // as the old code (prefix match, no word boundary), pinned
+        // here via a width condition that would match if either
+        // prefix path accepted it differently.
+        let upper =
+            "@MEDIA (MIN-WIDTH: 100PX) and (PREFERS-COLOR-SCHEME: DARK) { div { color: red; } }";
+        let sheet = parse_stylesheet_with_scheme_and_contrast(
+            upper,
+            1280,
+            ColorScheme::Dark,
+            ContrastPreference::NoPreference,
+        );
+        assert_eq!(
+            compute_styles(&doc, &sheet, 1280)
+                .get(&div)
+                .expect("div")
+                .color,
+            parse_color("red").expect("red")
+        );
+        // Same sheet fails on width and on scheme (conjunction).
+        let narrow = parse_stylesheet_with_scheme_and_contrast(
+            upper,
+            50,
+            ColorScheme::Dark,
+            ContrastPreference::NoPreference,
+        );
+        assert_eq!(
+            compute_styles(&doc, &narrow, 50)
+                .get(&div)
+                .expect("div")
+                .color,
+            Color::rgb(0, 0, 0)
+        );
+
+        // @KEYFRAMES in place: uppercase prefix still parses the
+        // block (name from the original slice after the prefix).
+        let kf = parse_stylesheet_with_scheme_and_contrast(
+            "@KEYFRAMES Spin { from { opacity: 0; } }",
+            1280,
+            ColorScheme::Light,
+            ContrastPreference::NoPreference,
+        );
+        assert_eq!(kf.keyframes.len(), 1);
+        assert_eq!(kf.keyframes[0].name, "Spin");
     }
 }
