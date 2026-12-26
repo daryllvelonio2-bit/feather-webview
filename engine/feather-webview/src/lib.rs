@@ -1343,7 +1343,7 @@ fn push_escape_html(out: &mut String, s: &str) {
 /// the caller's buffer. `#[cfg(test)]` because production callers
 /// all stream now — a non-test build would warn dead-code under
 /// `-D warnings` (lane 25 CI fix, run 51868916313).
-#[cfg(test)]
+#[cfg(any(test, feature = "net"))]
 fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     push_escape_html(&mut out, s);
@@ -2859,6 +2859,19 @@ impl WebView {
             self.page_scripts = scripts;
             if self.javascript_enabled && !self.page_scripts.is_empty() {
                 use feather_js::JsEngine as _;
+                let viewport_w = self.css_viewport_width();
+                let viewport_h = self.size.1;
+                let density = self.density;
+                // Seed real window.location + viewport dimensions before
+                // page scripts execute (JSON-encoded strings prevent
+                // injection from arbitrary URLs).
+                let origin_json = serde_json::to_string(&storage_origin_key(&url))
+                    .unwrap_or_else(|_| "\"null\"".into());
+                let href_json =
+                    serde_json::to_string(&url).unwrap_or_else(|_| "\"about:blank\"".into());
+                let seed_js = format!(
+                    "(function(h,o,w,ht,d){{var p=h.split('://'),pr=p.length>1?p[0]+':':'about:',rest=p.length>1?p.slice(1).join('://'):'',si=rest.indexOf('/'),au=si>=0?rest.slice(0,si):rest,pa=si>=0?rest.slice(si):'/',qi=pa.indexOf('?'),hi=pa.indexOf('#'),sr=qi>=0?(hi>qi?pa.slice(qi,hi):pa.slice(qi)):'',ha=hi>=0?pa.slice(hi):'',pt=qi>=0?pa.slice(0,qi):(hi>=0?pa.slice(0,hi):pa),hn=au.split(':')[0];globalThis.location={{href:h,origin:o,protocol:pr,host:au,hostname:hn,pathname:pt||'/',search:sr,hash:ha,toString:function(){{return this.href;}}}};globalThis.innerWidth=w;globalThis.innerHeight=ht;globalThis.devicePixelRatio=d;}})({href_json},{origin_json},{viewport_w},{viewport_h},{density});",
+                );
                 // Bridge the freshly parsed document so scripts see
                 // the page (mutation reflects in layout/paint, FR-B2).
                 let bridge_doc = doc.clone_without_listeners();
@@ -2880,19 +2893,6 @@ impl WebView {
                         storage_origin_key(&url),
                         self.web_storage.clone(),
                     );
-                // Seed real window.location + viewport dimensions before
-                // page scripts execute (JSON-encoded strings prevent
-                // injection from arbitrary URLs).
-                let origin_json = serde_json::to_string(&storage_origin_key(&url))
-                    .unwrap_or_else(|_| "\"null\"".into());
-                let href_json =
-                    serde_json::to_string(&url).unwrap_or_else(|_| "\"about:blank\"".into());
-                let seed_js = format!(
-                    "(function(h,o,w,ht,d){{var p=h.split('://'),pr=p.length>1?p[0]+':':'about:',rest=p.length>1?p.slice(1).join('://'):'',si=rest.indexOf('/'),au=si>=0?rest.slice(0,si):rest,pa=si>=0?rest.slice(si):'/',qi=pa.indexOf('?'),hi=pa.indexOf('#'),sr=qi>=0?(hi>qi?pa.slice(qi,hi):pa.slice(qi)):'',ha=hi>=0?pa.slice(hi):'',pt=qi>=0?pa.slice(0,qi):(hi>=0?pa.slice(0,hi):pa),hn=au.split(':')[0];globalThis.location={{href:h,origin:o,protocol:pr,host:au,hostname:hn,pathname:pt||'/',search:sr,hash:ha,toString:function(){{return this.href;}}}};globalThis.innerWidth=w;globalThis.innerHeight=ht;globalThis.devicePixelRatio=d;}})({href_json},{origin_json},{},{},{});",
-                    self.css_viewport_width(),
-                    self.size.1,
-                    self.density
-                );
                 let _ = engine.eval(&seed_js);
                 for script in &self.page_scripts {
                     if let Err(e) = engine.eval(script) {
