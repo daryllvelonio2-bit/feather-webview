@@ -892,20 +892,28 @@ class MainActivity : Activity() {
 
     private fun goBack() {
         val tab = activeTab ?: return
-        nativeGoBack(tab.handle)
         val previous = if (tab.history.isNotEmpty()) {
             tab.history.removeAt(tab.history.lastIndex)
         } else {
             null
         }
-        if (previous != null && previous.isNotBlank()) {
+        if (previous != null) {
             tab.forwardHistory.add(tab.url)
-            if (nativeLoadUrl(tab.handle, previous) == 0) {
+            if (previous.isBlank() || previous == HOME_URL) {
+                nativeLoadHtml(tab.handle, HOME_HTML)
+                tab.url = HOME_URL
+                tab.title = "New tab"
+            } else if (nativeLoadUrl(tab.handle, previous) == 0) {
                 syncTab(tab)
             } else {
                 tab.url = previous
             }
+            syncAddressBar()
+            updateChrome()
+            render()
+            return
         }
+        if (nativeGoBack(tab.handle) == 0) syncTab(tab)
         syncAddressBar()
         updateChrome()
         render()
