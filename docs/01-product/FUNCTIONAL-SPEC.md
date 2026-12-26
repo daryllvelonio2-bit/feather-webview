@@ -4,7 +4,7 @@ Acceptance criteria per feature. "Given/When/Then" abbreviated as Criteria.
 IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (security) FR-X (cross-cutting fidelity).
 
 ## Rendering (P0)
-- FR-A1 HTML parse: malformed HTML recovers per WHATWG algorithm; no panic on fuzz corpus.
+- FR-A1 HTML parse: malformed HTML recovers per WHATWG algorithm; no panic on fuzz corpus. (Lane-31 perf leg: `decode_reference` is allocation-free — decoded `char` returned directly, numeric digits folded in one pass with saturation past `char::MAX` (overflow → U+FFFD, never wraps), named references probed via a 7-byte stack buffer; byte-identical output, FR-X2 lossless; A1 stays PASS, X3 stays IN_PROGRESS — E-037.)
 - FR-A2 CSS cascade: specificity, `!important`, inline style, inheritance correct on test suite.
 - FR-A3 Layout block/inline: nested div/p/span render with correct margins/padding/widths (screenshot diff < 0.5% pixels, per FR-X1).
 - FR-A4 Flexbox: row/column, wrap, justify/align correct on suite.

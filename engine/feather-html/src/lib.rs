@@ -197,7 +197,12 @@ fn named_reference(name: &str) -> Option<char> {
 /// (no valid reference) returns `(None, 0)` so the caller emits `&`
 /// literally. Numeric references map NUL/out-of-range/surrogates to
 /// U+FFFD per spec; missing semicolons still decode for numeric refs.
-fn decode_reference(chars: &[char], start: usize) -> (Option<String>, usize) {
+/// Lane 31: returns the decoded `char` directly (no per-reference
+/// `String` allocation) and folds numeric digits into the value in
+/// one pass (no digit `String` collect + re-parse). Overflow folds
+/// above `char::MAX`, never wraps: long hostile digit runs still map
+/// to U+FFFD, exactly as the old `u32::from_str_radix(..).ok()` did.
+fn decode_reference(chars: &[char], start: usize) -> (Option<char>, usize) {
     debug_assert_eq!(chars.get(start), Some(&'&'));
     let mut i = start + 1;
     if i >= chars.len() {
@@ -211,6 +216,8 @@ fn decode_reference(chars: &[char], start: usize) -> (Option<String>, usize) {
             i += 1;
         }
         let digits_start = i;
+        let radix: u64 = if hex { 16 } else { 10 };
+        let mut value: u64 = 0;
         while i < chars.len()
             && if hex {
                 chars[i].is_ascii_hexdigit()
@@ -218,28 +225,29 @@ fn decode_reference(chars: &[char], start: usize) -> (Option<String>, usize) {
                 chars[i].is_ascii_digit()
             }
         {
+            // Saturate once past char::MAX: the run still advances
+            // (so `consumed` matches), but the value can never wrap
+            // back into a valid codepoint.
+            if value <= u64::from(char::MAX) {
+                let digit = chars[i].to_digit(radix as u32).unwrap_or(0);
+                value = value * radix + u64::from(digit);
+            }
             i += 1;
         }
         if i == digits_start {
             return (None, 0);
         }
-        let text: String = chars[digits_start..i].iter().collect();
-        let value = if hex {
-            u32::from_str_radix(&text, 16)
-        } else {
-            text.parse::<u32>()
-        };
         let consumed = if i < chars.len() && chars[i] == ';' {
             i + 1 - start
         } else {
             i - start
         };
-        let ch = value
+        let ch = u32::try_from(value)
             .ok()
             .and_then(char::from_u32)
             .filter(|c| *c != '\0')
             .unwrap_or('\u{FFFD}');
-        return (Some(ch.to_string()), consumed);
+        return (Some(ch), consumed);
     }
     // Named reference: longest alphanumeric run (spec caps the table
     // lookup at the longest known name; we accept the run then require
@@ -251,10 +259,23 @@ fn decode_reference(chars: &[char], start: usize) -> (Option<String>, usize) {
     if i == name_start {
         return (None, 0);
     }
-    let name: String = chars[name_start..i].iter().collect();
     if i < chars.len() && chars[i] == ';' {
-        if let Some(ch) = named_reference(&name) {
-            return (Some(ch.to_string()), i + 1 - start);
+        // Probe `named_reference` without allocating: the name is
+        // ASCII alphanumerics only, so copy it into a 7-byte stack
+        // buffer (7 = longest name in the table, "epsilon"). Names
+        // longer than that cannot match, so skip the copy and fall
+        // through to None unchanged.
+        const MAX_NAME: usize = 7;
+        if i - name_start <= MAX_NAME {
+            let mut buf = [0u8; MAX_NAME];
+            for (slot, ch) in buf.iter_mut().zip(&chars[name_start..i]) {
+                *slot = *ch as u8;
+            }
+            if let Ok(name) = core::str::from_utf8(&buf[..i - name_start]) {
+                if let Some(ch) = named_reference(name) {
+                    return (Some(ch), i + 1 - start);
+                }
+            }
         }
     }
     (None, 0)
@@ -356,7 +377,7 @@ impl Tokenizer {
                     let (decoded, consumed) = decode_reference(&self.chars, self.pos);
                     match decoded {
                         Some(text) => {
-                            out.push_str(&text);
+                            out.push(text);
                             self.pos += consumed;
                         }
                         None => {
@@ -583,7 +604,7 @@ impl Tokenizer {
                         let (decoded, consumed) = decode_reference(&self.chars, self.pos);
                         match decoded {
                             Some(text) => {
-                                out.push_str(&text);
+                                out.push(text);
                                 self.pos += consumed;
                                 continue;
                             }
@@ -613,7 +634,7 @@ impl Tokenizer {
                 let (decoded, consumed) = decode_reference(&self.chars, self.pos);
                 match decoded {
                     Some(text) => {
-                        out.push_str(&text);
+                        out.push(text);
                         self.pos += consumed;
                         continue;
                     }
@@ -824,7 +845,7 @@ impl<'a> TreeBuilder<'a> {
                     let (decoded, consumed) = decode_reference(&tokenizer.chars, tokenizer.pos);
                     match decoded {
                         Some(text) => {
-                            out.push_str(&text);
+                            out.push(text);
                             tokenizer.pos += consumed;
                         }
                         None => {
@@ -1276,6 +1297,64 @@ mod tests {
         let (doc, _) = parse("<p>fish &amp; chips &lt;3 &#65;&#x42; &unknown;</p>");
         let p = doc.find_first_by_tag("p").expect("p");
         assert_eq!(doc.text_content(p), "fish & chips <3 AB &unknown;");
+    }
+
+    #[test]
+    fn lane31_reference_decoding_is_allocation_free_and_lossless() {
+        // Lane 31 (feather-html): `decode_reference` now returns the
+        // decoded char (no per-reference String) and folds numeric
+        // digits in one pass (no digit-String collect + re-parse),
+        // while staying byte-identical to the old implementation:
+        // - named refs decode incl. the 7-char longest table entry;
+        // - longer names never match (skip-copy path) and stay literal;
+        // - numeric overflow (huge digit runs) saturates to U+FFFD,
+        //   never wraps back into a valid codepoint;
+        // - NUL/surrogate/out-of-range still map to U+FFFD; missing
+        //   semicolons still decode for numeric refs only.
+        let cases: &[(&str, &str)] = &[
+            ("<p>&amp;&lt;&gt;&quot;&apos;</p>", "&<>\"'"),
+            ("<p>&epsilon;&Alpha;&alpha;</p>", "\u{03B5}\u{0391}\u{03B1}"),
+            ("<p>&epsilonx;&unknown;</p>", "&epsilonx;&unknown;"),
+            ("<p>&#65;&#x42;&#X43;</p>", "ABC"),
+            ("<p>&#0;&#xD800;&#x110000;</p>", "\u{FFFD}\u{FFFD}\u{FFFD}"),
+            ("<p>&#1114112;</p>", "\u{FFFD}"),
+            ("<p>&#99999999999999999999999999999999999;</p>", "\u{FFFD}"),
+            (
+                "<p>&#xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;</p>",
+                "\u{FFFD}",
+            ),
+            ("<p>&#65x</p>", "Ax"),
+            ("<p>&amp x</p>", "&amp x"),
+            ("<p>&#;a</p>", "&#;a"),
+            ("<p title=\"&amp;&#65;\">x</p>", "x"),
+        ];
+        for (input, expected) in cases {
+            let (doc, _) = parse(input);
+            let p = doc.find_first_by_tag("p").expect("p");
+            assert_eq!(doc.text_content(p), *expected, "case {input:?}");
+        }
+        // Attribute values decode through the same path (both quoted
+        // and unquoted forms share `decode_reference`).
+        let (doc, _) = parse("<p title=\"&amp;&#65;&#x42;&epsilon;\">x</p>");
+        let p = doc.find_first_by_tag("p").expect("p");
+        assert_eq!(doc.get_attr(p, "title"), Some("&AB\u{03B5}"));
+        let (doc, _) = parse("<p title=&amp;>x</p>");
+        let p = doc.find_first_by_tag("p").expect("p");
+        assert_eq!(doc.get_attr(p, "title"), Some("&"));
+        // RCDATA (title) decodes through the same path.
+        let (doc, _) = parse("<title>&lt;a&gt; &#65;</title><p>x</p>");
+        assert_eq!(doc.title().as_deref(), Some("<a> A"));
+    }
+
+    #[test]
+    fn lane31_direct_decode_reference_pins() {
+        // Pin the internal contract directly: consumed counts input
+        // chars incl. `&` and `;`; unknown/long names return (None, 0).
+        let chars: Vec<char> = "&epsilon;&#x1F600;&unknown;&".chars().collect();
+        assert_eq!(decode_reference(&chars, 0), (Some('\u{03B5}'), 9));
+        assert_eq!(decode_reference(&chars, 9), (Some('\u{1F600}'), 9));
+        assert_eq!(decode_reference(&chars, 18), (None, 0));
+        assert_eq!(decode_reference(&chars, 27), (None, 0));
     }
 
     #[test]
