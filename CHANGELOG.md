@@ -6,6 +6,23 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **A8/X3 paint in-place translate/scale leg (lane 51, lane51-perf-usability, IN_PROGRESS — pending CI, E-050; renumbered E-048→E-050 after main E-049 lane-48):**
+  `feather-paint` `translated`/`scaled` now mutate the owned
+  `PaintList` ops in place (scroll shift / D6 zoom) instead of
+  allocating a fresh `Vec<PaintOp>` and rebuilding every op on
+  every re-render — `scaled` then `translated` ran twice per
+  `render_offscreen` and per PDF print, each pass paying a
+  `Vec::with_capacity` allocation plus a full move/rebuild of
+  every op (incl. the boxed inner op of `Transformed`). In-place
+  field updates are byte-identical: same f32 arithmetic in the
+  same order, `TextRun.text`/`Image.src`/colors untouched, the
+  `Transformed` inner op untouched (only its outer affine is
+  precomposed, exactly as before) (FR-A7, FR-D5, FR-X2 lossless;
+  pin test `lane51_translated_scaled_in_place_lossless`). No
+  public API change. Rows A8 stays PASS (follow-up note), A9/X3
+  stay IN_PROGRESS — no PASS claimed. CI-only verification (no
+  local builds per AGENTS.md §2.2; `cargo fmt` only).
+  Rebased 2026-12-26 onto `origin/main` 80fd4ee (#97 lane-48 feather-net borrowed Domain-probe merged; TEST-RECORDS dashboard/X3 conflicts unioned keeping lane-48 E-049 + lane-51 renumbered E-048→E-050; feather-paint code auto-merged, no code conflict — paint code unchanged in substance, feather-net = main #97 untouched). Prior head 259c73a CI run 51889788746 SUCCESS — NOT cited for this rebased head. Rows A8 stays PASS, A9/X3 stay IN_PROGRESS — no PASS claimed. CI **NOT verified**.
 - **X3/A3 cascade borrowed-apply leg (lane 50, lane50-perf-usability, IN_PROGRESS — pending CI, E-047):**
   `feather-css` `apply_declaration` now takes borrowed
   `property`/`value` `&str` slices (the logical→physical remapped

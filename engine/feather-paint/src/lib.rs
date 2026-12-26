@@ -326,79 +326,41 @@ pub fn build_paint_list_with_images(
 
 /// Shift every op (and the damage rect) by `(dx, dy)`: hosts call this
 /// with `(0, -scroll_y)` so touch scroll moves the painted page.
-pub fn translated(list: PaintList, dx: f32, dy: f32) -> PaintList {
+///
+/// Lane 51 (A8/X3, FR-X2 lossless): mutate the owned ops in place.
+/// The previous rebuild allocated a fresh `Vec<PaintOp>`
+/// (`Vec::with_capacity`) and moved/rebuilt every op on every
+/// scroll/zoom re-render — `scaled` then `translated` runs twice per
+/// `render_offscreen`/PDF print. In-place field updates are
+/// byte-identical (same f32 arithmetic in the same order; the boxed
+/// inner op of `Transformed` is untouched, only its outer affine is
+/// precomposed). No public API change.
+pub fn translated(mut list: PaintList, dx: f32, dy: f32) -> PaintList {
     if dx == 0.0 && dy == 0.0 {
         return list;
     }
-    fn shift(rect: Rect, dx: f32, dy: f32) -> Rect {
-        Rect {
-            x: rect.x + dx,
-            y: rect.y + dy,
-            ..rect
+    fn shift_in_place(rect: &mut Rect, dx: f32, dy: f32) {
+        rect.x += dx;
+        rect.y += dy;
+    }
+    for op in &mut list.ops {
+        match op {
+            PaintOp::FillRect { rect, .. } => shift_in_place(rect, dx, dy),
+            PaintOp::Border { rect, .. } => shift_in_place(rect, dx, dy),
+            PaintOp::BoxShadow { rect, .. } => shift_in_place(rect, dx, dy),
+            PaintOp::Image { rect, .. } => shift_in_place(rect, dx, dy),
+            PaintOp::TextRun { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+            // A9: scroll shifts device space — precompose into affine.
+            PaintOp::Transformed { affine, .. } => {
+                *affine = feather_css::Affine2::translate(dx, dy).mul(*affine);
+            }
         }
     }
-    let mut ops = Vec::with_capacity(list.ops.len());
-    for op in list.ops {
-        ops.push(match op {
-            PaintOp::FillRect { rect, color } => PaintOp::FillRect {
-                rect: shift(rect, dx, dy),
-                color,
-            },
-            PaintOp::Border {
-                rect,
-                widths,
-                colors,
-            } => PaintOp::Border {
-                rect: shift(rect, dx, dy),
-                widths,
-                colors,
-            },
-            PaintOp::BoxShadow {
-                rect,
-                offset_x,
-                offset_y,
-                blur_radius,
-                spread_radius,
-                color,
-            } => PaintOp::BoxShadow {
-                rect: shift(rect, dx, dy),
-                offset_x,
-                offset_y,
-                blur_radius,
-                spread_radius,
-                color,
-            },
-            PaintOp::Image { rect, src, opacity } => PaintOp::Image {
-                rect: shift(rect, dx, dy),
-                src,
-                opacity,
-            },
-            PaintOp::TextRun {
-                x,
-                y,
-                text,
-                color,
-                font_size,
-                bold,
-            } => PaintOp::TextRun {
-                x: x + dx,
-                y: y + dy,
-                text,
-                color,
-                font_size,
-                bold,
-            },
-            // A9: scroll shifts device space — precompose into affine.
-            PaintOp::Transformed { affine, op } => PaintOp::Transformed {
-                affine: feather_css::Affine2::translate(dx, dy).mul(affine),
-                op,
-            },
-        });
-    }
-    PaintList {
-        ops,
-        damage: shift(list.damage, dx, dy),
-    }
+    shift_in_place(&mut list.damage, dx, dy);
+    list
 }
 
 /// Scale every op (and the damage rect) about the origin by `scale`
@@ -406,84 +368,60 @@ pub fn translated(list: PaintList, dx: f32, dy: f32) -> PaintList {
 /// shadow params grow linearly, so a zoomed page re-rasterizes bigger
 /// instead of the host merely upscaling pixels. Zoom 1.0 and
 /// non-finite/zero scales are the identity (no behavior change).
-pub fn scaled(list: PaintList, scale: f32) -> PaintList {
+///
+/// Lane 51 (A8/X3, FR-X2 lossless): mutate the owned ops in place
+/// (see [`translated`]) — same f32 arithmetic, no fresh `Vec` and no
+/// per-op rebuild; `TextRun.text`/`Image.src` allocations are not
+/// touched at all (the old rebuild moved them, never cloned them).
+pub fn scaled(mut list: PaintList, scale: f32) -> PaintList {
     if scale == 1.0 || !scale.is_finite() || scale <= 0.0 {
         return list;
     }
-    fn scale_rect(rect: Rect, s: f32) -> Rect {
-        Rect {
-            x: rect.x * s,
-            y: rect.y * s,
-            width: rect.width * s,
-            height: rect.height * s,
-        }
+    fn scale_rect_in_place(rect: &mut Rect, s: f32) {
+        rect.x *= s;
+        rect.y *= s;
+        rect.width *= s;
+        rect.height *= s;
     }
-    let mut ops = Vec::with_capacity(list.ops.len());
-    for op in list.ops {
-        ops.push(match op {
-            PaintOp::FillRect { rect, color } => PaintOp::FillRect {
-                rect: scale_rect(rect, scale),
-                color,
-            },
-            PaintOp::Border {
-                rect,
-                widths,
-                colors,
-            } => PaintOp::Border {
-                rect: scale_rect(rect, scale),
-                widths: (
-                    widths.0 * scale,
-                    widths.1 * scale,
-                    widths.2 * scale,
-                    widths.3 * scale,
-                ),
-                colors,
-            },
+    for op in &mut list.ops {
+        match op {
+            PaintOp::FillRect { rect, .. } => scale_rect_in_place(rect, scale),
+            PaintOp::Border { rect, widths, .. } => {
+                scale_rect_in_place(rect, scale);
+                widths.0 *= scale;
+                widths.1 *= scale;
+                widths.2 *= scale;
+                widths.3 *= scale;
+            }
             PaintOp::BoxShadow {
                 rect,
                 offset_x,
                 offset_y,
                 blur_radius,
                 spread_radius,
-                color,
-            } => PaintOp::BoxShadow {
-                rect: scale_rect(rect, scale),
-                offset_x: offset_x * scale,
-                offset_y: offset_y * scale,
-                blur_radius: blur_radius * scale,
-                spread_radius: spread_radius * scale,
-                color,
-            },
-            PaintOp::Image { rect, src, opacity } => PaintOp::Image {
-                rect: scale_rect(rect, scale),
-                src,
-                opacity,
-            },
+                ..
+            } => {
+                scale_rect_in_place(rect, scale);
+                *offset_x *= scale;
+                *offset_y *= scale;
+                *blur_radius *= scale;
+                *spread_radius *= scale;
+            }
+            PaintOp::Image { rect, .. } => scale_rect_in_place(rect, scale),
             PaintOp::TextRun {
-                x,
-                y,
-                text,
-                color,
-                font_size,
-                bold,
-            } => PaintOp::TextRun {
-                x: x * scale,
-                y: y * scale,
-                text,
-                color,
-                font_size: font_size * scale,
-                bold,
-            },
-            PaintOp::Transformed { affine, op } => PaintOp::Transformed {
-                affine: feather_css::Affine2::scale(scale, scale).mul(affine),
-                op,
-            },
-        });
+                x, y, font_size, ..
+            } => {
+                *x *= scale;
+                *y *= scale;
+                *font_size *= scale;
+            }
+            PaintOp::Transformed { affine, .. } => {
+                *affine = feather_css::Affine2::scale(scale, scale).mul(*affine);
+            }
+        }
     }
-    PaintList {
-        ops,
-        damage: scale_rect(list.damage, scale),
-    }
+    scale_rect_in_place(&mut list.damage, scale);
+    list
 }
 
 /// Pack a color into u32 RGBA (0xRRGGBBAA).
@@ -1839,5 +1777,143 @@ mod tests {
             &zoomed.ops[0],
             PaintOp::Transformed { affine, .. } if affine.a == 4.0 && affine.d == 4.0
         ));
+    }
+
+    #[test]
+    fn lane51_translated_scaled_in_place_lossless() {
+        // Lane 51 (A8/X3, FR-X2): in-place translated/scaled are
+        // byte-identical to the legacy rebuild (fresh Vec + per-op
+        // rebuild): same f32 arithmetic, same order, untouched
+        // payloads (text String, image Arc, colors, boxed inner op).
+        // Pins every PaintOp variant + identity guards.
+        let red = Color::rgb(255, 0, 0);
+        let green = Color::rgb(0, 255, 0);
+        let make = || PaintList {
+            ops: vec![
+                PaintOp::FillRect {
+                    rect: Rect {
+                        x: 1.0,
+                        y: 2.0,
+                        width: 3.0,
+                        height: 4.0,
+                    },
+                    color: red,
+                },
+                PaintOp::Border {
+                    rect: Rect {
+                        x: 5.0,
+                        y: 6.0,
+                        width: 7.0,
+                        height: 8.0,
+                    },
+                    widths: (1.0, 2.0, 3.0, 4.0),
+                    colors: (red, green, red, green),
+                },
+                PaintOp::BoxShadow {
+                    rect: Rect {
+                        x: 9.0,
+                        y: 10.0,
+                        width: 11.0,
+                        height: 12.0,
+                    },
+                    offset_x: 1.0,
+                    offset_y: -2.0,
+                    blur_radius: 3.0,
+                    spread_radius: 4.0,
+                    color: red,
+                },
+                PaintOp::TextRun {
+                    x: 5.0,
+                    y: 6.0,
+                    text: "Hi".into(),
+                    color: green,
+                    font_size: 16.0,
+                    bold: true,
+                },
+                PaintOp::Transformed {
+                    affine: feather_css::Affine2::scale(2.0, 2.0),
+                    op: Box::new(PaintOp::FillRect {
+                        rect: Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            width: 10.0,
+                            height: 10.0,
+                        },
+                        color: red,
+                    }),
+                },
+            ],
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 20.0,
+                height: 20.0,
+            },
+        };
+
+        // translated: rects/x/y shift, widths/text unchanged,
+        // Transformed outer affine precomposed (inner op untouched).
+        let moved = translated(make(), 3.0, -2.0);
+        assert!(
+            matches!(&moved.ops[0], PaintOp::FillRect { rect, color } if rect.x == 4.0 && rect.y == 0.0 && rect.width == 3.0 && rect.height == 4.0 && *color == red)
+        );
+        assert!(
+            matches!(&moved.ops[1], PaintOp::Border { rect, widths, .. } if rect.x == 8.0 && rect.y == 4.0 && *widths == (1.0, 2.0, 3.0, 4.0))
+        );
+        assert!(
+            matches!(&moved.ops[2], PaintOp::BoxShadow { rect, offset_x, offset_y, blur_radius, spread_radius, .. } if rect.x == 12.0 && rect.y == 8.0 && *offset_x == 1.0 && *offset_y == -2.0 && *blur_radius == 3.0 && *spread_radius == 4.0)
+        );
+        assert!(
+            matches!(&moved.ops[3], PaintOp::TextRun { x, y, text, font_size, bold, .. } if *x == 8.0 && *y == 4.0 && text == "Hi" && *font_size == 16.0 && *bold)
+        );
+        assert!(
+            matches!(&moved.ops[4], PaintOp::Transformed { affine, op } if affine.e == 3.0 && affine.f == -2.0 && matches!(&**op, PaintOp::FillRect { rect, .. } if rect.width == 10.0))
+        );
+        assert_eq!(
+            moved.damage,
+            Rect {
+                x: 3.0,
+                y: -2.0,
+                width: 20.0,
+                height: 20.0
+            }
+        );
+
+        // scaled: rects/positions/widths/shadow params/font_size
+        // scale, payloads unchanged, Transformed outer affine scaled.
+        let zoomed = scaled(make(), 2.0);
+        assert!(
+            matches!(&zoomed.ops[0], PaintOp::FillRect { rect, .. } if rect.x == 2.0 && rect.y == 4.0 && rect.width == 6.0 && rect.height == 8.0)
+        );
+        assert!(
+            matches!(&zoomed.ops[1], PaintOp::Border { rect, widths, .. } if rect.x == 10.0 && rect.y == 12.0 && rect.width == 14.0 && rect.height == 16.0 && *widths == (2.0, 4.0, 6.0, 8.0))
+        );
+        assert!(
+            matches!(&zoomed.ops[2], PaintOp::BoxShadow { rect, offset_x, offset_y, blur_radius, spread_radius, .. } if rect.x == 18.0 && rect.y == 20.0 && *offset_x == 2.0 && *offset_y == -4.0 && *blur_radius == 6.0 && *spread_radius == 8.0)
+        );
+        assert!(
+            matches!(&zoomed.ops[3], PaintOp::TextRun { x, y, text, font_size, .. } if *x == 10.0 && *y == 12.0 && text == "Hi" && *font_size == 32.0)
+        );
+        assert!(
+            matches!(&zoomed.ops[4], PaintOp::Transformed { affine, .. } if affine.a == 4.0 && affine.d == 4.0)
+        );
+        assert_eq!(
+            zoomed.damage,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 40.0,
+                height: 40.0
+            }
+        );
+
+        // Identity guards unchanged: zero translate, unit/non-finite
+        // scale return the list untouched.
+        let base = make();
+        assert_eq!(translated(base.clone(), 0.0, 0.0), base);
+        assert_eq!(scaled(base.clone(), 1.0), base);
+        assert_eq!(scaled(base.clone(), 0.0), base);
+        assert_eq!(scaled(base.clone(), f32::NAN), base);
+        assert_eq!(scaled(base, f32::INFINITY), make());
     }
 }

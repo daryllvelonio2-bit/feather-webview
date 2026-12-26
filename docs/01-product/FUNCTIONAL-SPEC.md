@@ -10,7 +10,7 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-A4 Flexbox: row/column, wrap, justify/align correct on suite.
 - FR-A5 Text: renders system font, wraps at container width, honors `font-size/weight/color`, text-align.
 - FR-A6 Images: PNG/JPEG decode, intrinsic + CSS sizing, broken-image placeholder. **Fidelity (PERF §1.1a F3):** display-scaled retention renders pixel-identical to full-res decode+scale at the rendered size; resize/zoom/retina re-decodes correctly.
-- FR-A7 Repaint: only on invalidation (resize/scroll/DOM/CSS change); idle = 0 redraws.
+- FR-A7 Repaint: only on invalidation (resize/scroll/DOM/CSS change); idle = 0 redraws. (Lane-51 perf leg: `feather-paint` `translated`/`scaled` mutate the owned paint ops in place — no fresh `Vec<PaintOp>`/per-op rebuild per scroll/zoom re-render; same f32 arithmetic, `Transformed` inner op untouched, FR-X2 lossless; A8 stays PASS, A9/X3 stay IN_PROGRESS — E-050; renumbered E-048→E-050 after main E-049 lane-48, rebased onto origin/main 80fd4ee (#97 lane-48 merged).)
 
 ## JavaScript (P1)
 - FR-B1 Execute `<script>` + inline handlers; errors logged, page continues.
