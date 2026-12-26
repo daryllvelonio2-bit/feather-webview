@@ -48,8 +48,9 @@ import java.net.URL
  * Wired to real engine functions: search/URL entry, back, tabs
  * (badge + grid open a tab-switcher dialog; count badge is live),
  * pinned/recent taps load real URLs, home icon returns to the home
- * screen, update check lives in the dots menu. Forward, Aa, share,
- * mic, scan, history, tracker count: visible placeholders (toast).
+ * screen, update check lives in the dots menu. Forward history and
+ * share are wired (below); Aa, mic, scan, history, tracker count:
+ * visible placeholders (toast).
  *
  * Engine calls go through the public `feather-webview` API via the
  * JNI seam in `mobile/feather-android` (ADR-007); address entry
@@ -62,6 +63,7 @@ class MainActivity : Activity() {
         var url: String = HOME_URL,
         var title: String = "New tab",
         val history: MutableList<String> = mutableListOf(),
+        val forwardHistory: MutableList<String> = mutableListOf(),
     )
 
     private val tabs = mutableListOf<Tab>()
@@ -340,7 +342,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         readingFloatRow?.addView(
-            iconBtn(R.drawable.ic_share_placeholder, "Share") { placeholder("Share") },
+            iconBtn(R.drawable.ic_share_placeholder, "Share") { shareCurrentPage() },
         )
         bottom.addView(readingFloatRow)
 
@@ -352,7 +354,7 @@ class MainActivity : Activity() {
         }
         backBtn = iconBtn(R.drawable.ic_chevron_left_placeholder, "Back") { goBack() }
         forwardBtn = iconBtn(R.drawable.ic_chevron_right_placeholder, "Forward") {
-            placeholder("Forward")
+            goForward()
         }
         centerBtn = iconBtn(R.drawable.ic_grid_placeholder, "Home / tabs") {
             if (isHome()) showTabSwitcher() else goHome()
@@ -592,6 +594,7 @@ class MainActivity : Activity() {
             return
         }
         tab.history.add(tab.url)
+        tab.forwardHistory.clear()
         loadIntoTab(tab, url)
     }
 
@@ -719,6 +722,7 @@ class MainActivity : Activity() {
         }
         if (normalized.isNotBlank() && !normalized.equals(tab.url, ignoreCase = true)) {
             tab.history.add(tab.url)
+            tab.forwardHistory.clear()
         }
         loadIntoTab(tab, normalized)
     }
@@ -895,6 +899,7 @@ class MainActivity : Activity() {
             null
         }
         if (previous != null && previous.isNotBlank()) {
+            tab.forwardHistory.add(tab.url)
             if (nativeLoadUrl(tab.handle, previous) == 0) {
                 syncTab(tab)
             } else {
@@ -906,10 +911,51 @@ class MainActivity : Activity() {
         render()
     }
 
+    private fun canGoForward(tab: Tab): Boolean = tab.forwardHistory.isNotEmpty()
+
+    private fun goForward() {
+        val tab = activeTab ?: return
+        if (!canGoForward(tab) || tab.forwardHistory.isEmpty()) return
+        val next = tab.forwardHistory.removeAt(tab.forwardHistory.lastIndex)
+        tab.history.add(tab.url)
+        if (next == HOME_URL) {
+            nativeLoadHtml(tab.handle, HOME_HTML)
+            tab.url = HOME_URL
+            tab.title = "New tab"
+        } else if (nativeLoadUrl(tab.handle, next) == 0) {
+            syncTab(tab)
+        } else {
+            tab.url = next
+        }
+        syncAddressBar()
+        updateChrome()
+        render()
+    }
+
+    private fun shareCurrentPage() {
+        val tab = activeTab ?: return
+        val url = tab.url.trim()
+        if (url.isBlank() || url == HOME_URL) {
+            Toast.makeText(this, "Nothing to share on the home screen", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, url)
+            putExtra(Intent.EXTRA_SUBJECT, tab.title.ifBlank { url })
+        }
+        try {
+            startActivity(Intent.createChooser(send, "Share page"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "No app available to share $url", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun goHome() {
         val tab = activeTab ?: return
         if (!tab.url.equals(HOME_URL, ignoreCase = true)) {
             tab.history.add(tab.url)
+            tab.forwardHistory.clear()
         }
         nativeLoadHtml(tab.handle, HOME_HTML)
         tab.url = HOME_URL
@@ -951,6 +997,9 @@ class MainActivity : Activity() {
         val can = tab != null && canGoBack(tab)
         backBtn?.isEnabled = can
         backBtn?.alpha = if (can) 1f else 0.3f
+        val canForward = tab != null && canGoForward(tab)
+        forwardBtn?.isEnabled = canForward
+        forwardBtn?.alpha = if (canForward) 1f else 0.3f
     }
 
     @Suppress("DEPRECATION")
