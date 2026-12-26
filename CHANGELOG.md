@@ -25,6 +25,24 @@ RELEASE.md.
   commit c93e458 (clippy lifetimes + eval-adoption pin) kept on
   top. Prior head 18ffc7d CI run 51891599460 FAILED (clippy
   needless_lifetimes x2 + pin test) — **NOT verified**.
+- **A4/A5/X3 inline-element text streaming leg (lane 56, lane56-perf-usability, IN_PROGRESS — pending CI, E-055; renumbered E-054→E-055 after main E-054 lane-49 #98):**
+  `feather-layout`'s inline flush no longer builds a throwaway
+  `text_content` String for every inline element on every layout
+  just to copy it into the flush buffer: it streams the subtree's
+  text straight into `inline_text` via the existing
+  `Document::append_text_content` (lane 38 streaming form) and
+  uses its appended-byte count for the separator rule — one
+  space iff the buffer was non-empty and the appended text is
+  non-empty (the speculative separator is popped when the
+  element contributes no text, exactly restoring the legacy
+  buffer). Document-order bytes, nested-inline flattening,
+  greedy line packing, and float bounds are unchanged
+  (FR-A3, FR-X2 lossless; pin test
+  `lane56_inline_element_text_streaming_lossless`). No public
+  API change (doc-comment on `append_text_content` only). Rows
+  A4/A5 stay PASS (follow-up notes), X3 stays IN_PROGRESS — no
+  PASS claimed. CI-only verification (no local builds per
+  AGENTS.md §2.2; `cargo fmt` only).
 - **X3/C3-F3 registrable-domain single-allocation fallback leg (lane 55, lane55-perf-usability, IN_PROGRESS — pending CI, E-051):**
   `feather-net` `registrable_domain`'s empty-label fallback (the
   shapes lane 17's borrowed `registrable_range` declines: `a..b`,
