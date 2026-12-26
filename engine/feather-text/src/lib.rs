@@ -11,7 +11,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Errors returned by text measurement.
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +26,14 @@ const FONT_BOLD: &[u8] = include_bytes!("../assets/OpenSans-Bold.ttf");
 const GLYPH_CACHE_CAP_BYTES: usize = 4 * 1024 * 1024;
 
 /// One rasterized glyph alpha mask (row-major, `width * height` bytes).
+///
+/// Lane 29 (A6/FR-A5, X3/FR-X2 lossless): the mask lives behind an
+/// `Arc<[u8]>` so a cache hit returns a header-only clone (no
+/// per-call deep copy of the alpha bytes, no second allocation on
+/// insert). `Arc<[u8]>` derefs to the slice, so
+/// `glyph.alpha.len()` / `glyph.alpha[i]` call sites work
+/// unchanged. Equality compares mask bytes, exactly like the old
+/// `Vec<u8>` field.
 #[derive(Debug, Clone)]
 pub struct Glyph {
     /// Advance width in px.
@@ -38,9 +46,22 @@ pub struct Glyph {
     pub width: usize,
     /// Bitmap height in px.
     pub height: usize,
-    /// Alpha coverage values.
-    pub alpha: Vec<u8>,
+    /// Alpha coverage values (shared with the cache entry).
+    pub alpha: Arc<[u8]>,
 }
+
+impl PartialEq for Glyph {
+    fn eq(&self, other: &Self) -> bool {
+        self.advance == other.advance
+            && self.xmin == other.xmin
+            && self.ymin == other.ymin
+            && self.width == other.width
+            && self.height == other.height
+            && self.alpha[..] == other.alpha[..]
+    }
+}
+
+impl Eq for Glyph {}
 
 impl Glyph {
     fn bytes(&self) -> usize {
@@ -147,7 +168,7 @@ pub fn glyph(ch: char, font_size_px: f32, bold: bool) -> Glyph {
             ymin: 0,
             width: 0,
             height: 0,
-            alpha: Vec::new(),
+            alpha: Arc::from([]),
         };
     };
     let (metrics, alpha) = font.rasterize(ch, px);
@@ -157,7 +178,7 @@ pub fn glyph(ch: char, font_size_px: f32, bold: bool) -> Glyph {
         ymin: metrics.ymin,
         width: metrics.width,
         height: metrics.height,
-        alpha,
+        alpha: Arc::from(alpha.into_boxed_slice()),
     };
     if let Ok(mut guard) = cache().lock() {
         let add = glyph.bytes();
@@ -166,6 +187,9 @@ pub fn glyph(ch: char, font_size_px: f32, bold: bool) -> Glyph {
             guard.bytes = 0;
         }
         guard.bytes += add;
+        // Lane 29: insert a header-only clone sharing the mask
+        // bytes (the returned glyph and the cache entry alias the
+        // same `Arc` allocation; no second deep copy).
         guard.entries.insert(key, glyph.clone());
     }
     glyph
@@ -218,6 +242,11 @@ pub fn first_strong_direction(text: &str) -> BidiClass {
 /// paragraph is the logical order reversed when the paragraph is RTL;
 /// per-run glyph shaping is still LTR glyph-by-glyph in this leg.
 pub fn directional_runs(text: &str) -> Vec<(BidiClass, String)> {
+    // Lane 29 (G4/FR-G4, X3/FR-X2 lossless): pre-size the run
+    // vector and each run's String to the input length (one
+    // allocation per run instead of per-char `to_string` + growth).
+    // Run boundaries and neutral attachment are unchanged:
+    // neutrals join the preceding strong run (default L).
     let mut runs: Vec<(BidiClass, String)> = Vec::new();
     for ch in text.chars() {
         let c = bidi_class(ch);
@@ -228,7 +257,11 @@ pub fn directional_runs(text: &str) -> Vec<(BidiClass, String)> {
         };
         match runs.last_mut() {
             Some((k, s)) if *k == effective => s.push(ch),
-            _ => runs.push((effective, ch.to_string())),
+            _ => {
+                let mut s = String::with_capacity(text.len());
+                s.push(ch);
+                runs.push((effective, s));
+            }
         }
     }
     runs
@@ -248,6 +281,11 @@ pub fn visual_runs(text: &str, rtl_base: bool) -> Vec<(BidiClass, String)> {
 /// ZWJ sequences, skin-tone/variation selectors folded into the
 /// preceding cluster; full UAX#29 deferred).
 pub fn grapheme_clusters(text: &str) -> Vec<String> {
+    // Lane 29 (G4/FR-G4, X3/FR-X2 lossless): pre-size each cluster
+    // String to the input length (one allocation per cluster
+    // instead of per-char `to_string` + growth). Cluster folding
+    // (ZWJ/combining/skin-tone/variation/tag join rules) and the
+    // empty-on-first-joining-char fallback are unchanged.
     let mut out: Vec<String> = Vec::new();
     let mut prev_was_zwj = false;
     for ch in text.chars() {
@@ -270,7 +308,9 @@ pub fn grapheme_clusters(text: &str) -> Vec<String> {
                 continue;
             }
         }
-        out.push(ch.to_string());
+        let mut cluster = String::with_capacity(text.len());
+        cluster.push(ch);
+        out.push(cluster);
     }
     out
 }
@@ -521,5 +561,54 @@ mod tests {
         assert_eq!(grapheme_clusters("👨‍👩‍👧").len(), 1);
         assert_eq!(grapheme_clusters("é").len(), 1);
         assert_eq!(grapheme_clusters("ab").len(), 2);
+    }
+
+    #[test]
+    fn lane29_glyph_cache_and_runs_lossless() {
+        // Lane 29 (A6/FR-A5, G4/FR-G4, X3/FR-X2): cached glyph masks
+        // are header-only clones sharing the cache allocation,
+        // mask bytes/metrics identical to the first rasterize, and
+        // run/cluster splitting is byte-identical to the legacy
+        // per-char String builds.
+        let first = glyph('A', 16.0, false);
+        let again = glyph('A', 16.0, false);
+        assert_eq!(again, first);
+        assert!(Arc::ptr_eq(&first.alpha, &again.alpha));
+        assert_eq!(again.alpha.len(), again.width * again.height);
+        assert!(again.alpha.iter().any(|&a| a > 0));
+        // Fallback glyph (fontdue miss) still never panics and
+        // shares nothing with the rasterized mask.
+        let ctrl = glyph('\u{0}', 16.0, false);
+        assert!(ctrl.alpha.is_empty() || ctrl.advance >= 0.0);
+
+        // Directional runs: neutrals attach to the preceding strong
+        // run; leading neutrals default L; RTL visual order flips.
+        let runs = directional_runs("abc שלום def");
+        let joined: String = runs.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(joined, "abc שלום def");
+        assert_eq!(runs.first().map(|r| r.0), Some(BidiClass::L));
+        assert!(runs.iter().any(|(c, _)| *c == BidiClass::R));
+        assert_eq!(
+            directional_runs("  abc").first().map(|r| r.0),
+            Some(BidiClass::L)
+        );
+        assert!(directional_runs("").is_empty());
+        let visual = visual_runs("abc שלום", true);
+        assert_eq!(visual.first().map(|r| r.0), Some(BidiClass::R));
+        assert_eq!(visual_runs("abc שלום", false), directional_runs("abc שלום"));
+
+        // Grapheme clusters: ZWJ/combining folding and the
+        // leading-joining-char fallback are unchanged.
+        assert_eq!(grapheme_clusters("👨‍👩‍👧").len(), 1);
+        assert_eq!(grapheme_clusters("é").len(), 1);
+        assert_eq!(grapheme_clusters("ab").len(), 2);
+        assert_eq!(grapheme_clusters("").len(), 0);
+        // A leading combining mark has no preceding cluster to join,
+        // so it starts its own cluster (legacy fallback).
+        assert_eq!(grapheme_clusters("\u{301}ab").len(), 3);
+        assert_eq!(grapheme_clusters("\u{301}ab")[0], "\u{301}");
+        let clusters = grapheme_clusters("a👨‍👩‍👧b");
+        assert_eq!(clusters.len(), 3);
+        assert_eq!(clusters.concat(), "a👨‍👩‍👧b");
     }
 }

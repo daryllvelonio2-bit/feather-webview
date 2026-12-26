@@ -6,6 +6,22 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3 DOM/text allocation leg (lane 29, lane29-perf-usability, IN_PROGRESS — pending CI, E-036):**
+  `feather-dom` `dump()` streams every node directly into one
+  pre-sized buffer (was one `format!` String per node/attribute
+  plus a `"  ".repeat` indent allocation per node) and
+  `clone_without_listeners()` pre-sizes both arenas (was geometric
+  growth from `Self::new()` + clear/push). `feather-text` glyph
+  masks now live in `Arc<[u8]>` so a cache hit / insert is a
+  header-only clone sharing one allocation (was a deep `Vec<u8>`
+  copy per call), and `directional_runs`/`grapheme_clusters`
+  pre-size each run/cluster `String` (was per-char `to_string` +
+  growth). Dump bytes, clone payloads/version/listener-empty
+  semantics, glyph metrics/masks, run boundaries, and cluster
+  folding are byte-identical (FR-A2/FR-A5/FR-G4, FR-X2 lossless).
+  Rows A2/A6/G4/X3 stay IN_PROGRESS — no PASS claimed. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt`
+  only).
 - **D5 find-in-page speedup leg (feat/lane12-speedup, IN_PROGRESS — pending CI, E-034; rebased onto origin/main 2b292e0 — #58 C3-perf + #61 paint-perf kept):**
   `find_in_page` now compares candidate windows in place with ASCII
   case folding instead of allocating a lowercased copy of every
