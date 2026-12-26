@@ -717,7 +717,10 @@ mod tests {
         // EN digits: isolated run, then L.
         let digit_runs = directional_runs("12ab");
         assert_eq!(digit_runs.first().map(|r| r.0), Some(BidiClass::EN));
-        assert_eq!(digit_runs.concat(), "12ab");
+        assert_eq!(
+            digit_runs.iter().map(|r| r.1.as_str()).collect::<String>(),
+            "12ab"
+        );
         // Arabic letter run + trailing neutral stays AL.
         let ar = directional_runs("مرحبا ");
         assert_eq!(ar.len(), 1);
@@ -736,7 +739,11 @@ mod tests {
         assert_eq!(directional_runs("x"), vec![(BidiClass::L, "x".to_string())]);
         for input in ["a", "éé", "abc123 שלום مرحبا def", "  1 x"] {
             let runs = directional_runs(input);
-            assert_eq!(runs.concat(), input, "runs join {input:?}");
+            assert_eq!(
+                runs.iter().map(|r| r.1.as_str()).collect::<String>(),
+                input,
+                "runs join {input:?}"
+            );
             assert_eq!(visual_runs(input, false), runs);
             let mut rev = visual_runs(input, true);
             rev.reverse();
