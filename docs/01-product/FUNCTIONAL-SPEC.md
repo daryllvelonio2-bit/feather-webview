@@ -283,7 +283,7 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-X1 **Pixels:** every corpus page (ordinary + heavy) renders within
   screenshot tolerance (<0.5% pixels differ) at all tested viewports/zooms.
 - FR-X2 **Behavior:** DOM/layout/scripting/animation match spec behavior;
-  optimization never alters layout, paint, or script results (F2).
+  optimization never alters layout, paint, or script results (F2). (Lane-42 perf leg: `feather-paint` image/box-shadow/transformed blits slice visible row-segments once instead of per-pixel `get_mut(idx)`; sampling/rounding/skips/blend order byte-identical, FR-X2 lossless (E-044); A9/X3 stay IN_PROGRESS, no PASS.)
 - FR-X3 **No identity/content hacks:** no UA spoofing, content stripping, or
   default resource blocking used as a memory shortcut (F4).
 - FR-X4 **Exact restore:** inactive-tab shedding restores DOM/scroll/JS state

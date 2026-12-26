@@ -835,7 +835,19 @@ fn draw_transformed(
         return;
     }
     for y in y0..y1 {
-        for x in x0..x1 {
+        // Lane 42 (FR-A9/FR-X2 lossless): slice this device row's
+        // visible segment once and walk it left-to-right in place
+        // instead of per-pixel `get_mut(idx)`; inverse sampling,
+        // the local-bounds reject, `a==0` skip, and blend order are
+        // unchanged (row-major).
+        let row_off = (y as usize)
+            .saturating_mul(buffer_w)
+            .saturating_add(x0 as usize);
+        let row_len = (x1 - x0) as usize;
+        let Some(row) = pixels.get_mut(row_off..row_off.saturating_add(row_len)) else {
+            continue;
+        };
+        for (dst, x) in row.iter_mut().zip(x0..x1) {
             let (lx, ly) = inv.apply(x as f32 + 0.5, y as f32 + 0.5);
             let sx = (lx - origin_x).floor() as i64;
             let sy = (ly - origin_y).floor() as i64;
@@ -852,12 +864,7 @@ fn draw_transformed(
             if a == 0 {
                 continue;
             }
-            let idx = (y as usize)
-                .saturating_mul(buffer_w)
-                .saturating_add(x as usize);
-            if let Some(dst) = pixels.get_mut(idx) {
-                *dst = blend_over(*dst, Color { r, g, b, a });
-            }
+            *dst = blend_over(*dst, Color { r, g, b, a });
         }
     }
 }
@@ -891,13 +898,25 @@ fn draw_image(
         return;
     }
     for y in y0..y1 {
+        // Lane 42 (FR-A6/FR-X2 lossless): hoist the per-row source
+        // offsets once, and iterate this row's visible segment in
+        // place via `get_mut(row range)` instead of per-pixel
+        // bounds checks + `get_mut(idx)`. Same nearest-neighbor
+        // sampling, same opacity rounding, same blend order
+        // (row-major, left-to-right); clipped by x0..x1/y0..y1 above.
         let v = ((y as f32 + 0.5 - rect.y) / rect.height).clamp(0.0, 0.999_999);
         let sy = ((v * src.height as f32) as usize).min(src.height as usize - 1);
-        for x in x0..x1 {
+        let row_off = (y as usize).saturating_mul(buffer_w) + x0 as usize;
+        let row_len = (x1 - x0) as usize;
+        let Some(row) = pixels.get_mut(row_off..row_off.saturating_add(row_len)) else {
+            continue;
+        };
+        let src_row = (sy * src.width as usize) * 4;
+        for (dst, x) in row.iter_mut().zip(x0..x1) {
             let u = ((x as f32 + 0.5 - rect.x) / rect.width).clamp(0.0, 0.999_999);
             let sx = ((u * src.width as f32) as usize).min(src.width as usize - 1);
-            let si = (sy * src.width as usize + sx) * 4;
-            let Some(px) = src.rgba.get(si..si + 4) else {
+            let si = src_row.saturating_add(sx * 4);
+            let Some(px) = src.rgba.get(si..si.saturating_add(4)) else {
                 continue;
             };
             let a = ((px[3] as f32) * op).round().clamp(0.0, 255.0) as u8;
@@ -910,10 +929,7 @@ fn draw_image(
                 b: px[2],
                 a,
             };
-            let idx = (y as usize) * buffer_w + x as usize;
-            if let Some(dst) = pixels.get_mut(idx) {
-                *dst = blend_over(*dst, color);
-            }
+            *dst = blend_over(*dst, color);
         }
     }
 }
@@ -1053,7 +1069,18 @@ fn draw_box_shadow(
         return;
     }
     for y in by0..by1 {
-        for x in bx0..bx1 {
+        // Lane 42 (FR-A8/FR-X2 lossless): slice this row's visible
+        // segment once and walk it left-to-right in place instead
+        // of per-pixel `get_mut(idx)`; coverage/alpha math, the
+        // `coverage<=0`/`alpha==0` skips, and blend order are
+        // unchanged (row-major). The range is clipped to the
+        // buffer above, so rotation/shear hull padding is intact.
+        let row_off = (y as usize).saturating_mul(buffer_w) + bx0 as usize;
+        let row_len = (bx1 - bx0) as usize;
+        let Some(row) = pixels.get_mut(row_off..row_off.saturating_add(row_len)) else {
+            continue;
+        };
+        for (dst, x) in row.iter_mut().zip(bx0..bx1) {
             let px = x as f32 + 0.5;
             let py = y as f32 + 0.5;
             let coverage = if blur <= 0.0 {
@@ -1088,10 +1115,7 @@ fn draw_box_shadow(
                 continue;
             }
             let src = Color { a: alpha, ..color };
-            let idx = (y as usize) * buffer_w + x as usize;
-            if let Some(dst) = pixels.get_mut(idx) {
-                *dst = blend_over(*dst, src);
-            }
+            *dst = blend_over(*dst, src);
         }
     }
 }
@@ -1633,6 +1657,154 @@ mod tests {
         let bounds = op_local_bounds(&op);
         assert_eq!(bounds.width, legacy + 16.0);
         assert_eq!(bounds.x, 3.0 - 16.0);
+    }
+
+    #[test]
+    fn lane42_image_shadow_transformed_row_blits_lossless() {
+        // Lane 42 (A6/A8/A9, FR-X2): row-sliced blits paint exactly
+        // the legacy per-pixel pixels (interior, clipped, off-screen).
+        let clear = Color::rgb(255, 255, 255);
+        let solid = |w: u32, h: u32, rgba: [u8; 4]| ImageData {
+            width: w,
+            height: h,
+            rgba: rgba.repeat((w * h) as usize),
+        };
+        let image_list = |rect: Rect, opacity: f32| PaintList {
+            ops: vec![PaintOp::Image {
+                rect,
+                src: Arc::new(solid(2, 2, [255, 0, 0, 255])),
+                opacity,
+            }],
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+        };
+        let at = |rgba: &[u8], x: usize, y: usize| {
+            let i = (y * 10 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Interior nearest blit + opaque corner.
+        let inside = rasterize_with_background(
+            &image_list(
+                Rect {
+                    x: 2.0,
+                    y: 2.0,
+                    width: 4.0,
+                    height: 4.0,
+                },
+                1.0,
+            ),
+            10,
+            10,
+            clear,
+        );
+        assert_eq!(at(&inside, 3, 3), [255, 0, 0, 255]);
+        assert_eq!(at(&inside, 0, 0), [255, 255, 255, 255]);
+        // opacity 0 paints nothing; fully off-screen paints nothing.
+        let ghost = rasterize_with_background(
+            &image_list(
+                Rect {
+                    x: 2.0,
+                    y: 2.0,
+                    width: 4.0,
+                    height: 4.0,
+                },
+                0.0,
+            ),
+            10,
+            10,
+            clear,
+        );
+        assert!(ghost.chunks_exact(4).all(|p| *p == [255, 255, 255, 255]));
+        let off = rasterize_with_background(
+            &image_list(
+                Rect {
+                    x: 100.0,
+                    y: 2.0,
+                    width: 4.0,
+                    height: 4.0,
+                },
+                1.0,
+            ),
+            10,
+            10,
+            clear,
+        );
+        assert!(off.chunks_exact(4).all(|p| *p == [255, 255, 255, 255]));
+        // Partial left clip still paints the visible remainder.
+        let clipped = rasterize_with_background(
+            &image_list(
+                Rect {
+                    x: -2.0,
+                    y: 2.0,
+                    width: 4.0,
+                    height: 4.0,
+                },
+                1.0,
+            ),
+            10,
+            10,
+            clear,
+        );
+        assert_eq!(at(&clipped, 0, 3), [255, 0, 0, 255]);
+        // Box-shadow: opaque interior paints, zero-blur edge stays clear.
+        let shadow = PaintList {
+            ops: vec![PaintOp::BoxShadow {
+                rect: Rect {
+                    x: 2.0,
+                    y: 2.0,
+                    width: 4.0,
+                    height: 4.0,
+                },
+                offset_x: 0.0,
+                offset_y: 0.0,
+                blur_radius: 0.0,
+                spread_radius: 0.0,
+                color: Color {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                },
+            }],
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+        };
+        let shadowed = rasterize_with_background(&shadow, 10, 10, clear);
+        assert_eq!(at(&shadowed, 3, 3), [0, 0, 0, 255]);
+        assert_eq!(at(&shadowed, 0, 0), [255, 255, 255, 255]);
+        // Transformed fill: scaled interior paints, outside stays clear,
+        // singular affine paints nothing (existing a9 pins stay green).
+        let scaled = PaintList {
+            ops: vec![PaintOp::Transformed {
+                affine: feather_css::Affine2::scale(2.0, 2.0),
+                op: Box::new(PaintOp::FillRect {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 3.0,
+                        height: 3.0,
+                    },
+                    color: Color::rgb(255, 0, 0),
+                }),
+            }],
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+        };
+        let out = rasterize_with_background(&scaled, 10, 10, clear);
+        assert_eq!(at(&out, 3, 3), [255, 0, 0, 255]);
+        assert_eq!(at(&out, 8, 8), [255, 255, 255, 255]);
     }
 
     #[test]
