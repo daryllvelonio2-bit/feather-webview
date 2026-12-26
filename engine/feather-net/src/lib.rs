@@ -824,7 +824,8 @@ impl Loader {
         let cap = max_bytes.min(self.options.max_body_bytes);
         let agent = self.agent.clone();
         let chunk_size = misses.len().div_ceil(6).max(1);
-        let results: Vec<(String, Vec<(String, String)>, Vec<u8>)> = std::thread::scope(|s| {
+        type RawFetchItem = (String, Vec<(String, String)>, Vec<u8>);
+        let results: Vec<RawFetchItem> = std::thread::scope(|s| {
             let handles: Vec<_> = misses
                 .chunks(chunk_size)
                 .map(|chunk| {
