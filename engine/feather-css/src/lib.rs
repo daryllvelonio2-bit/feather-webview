@@ -2381,9 +2381,9 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
             // lowercased copy folded only ASCII letters — syntax
             // characters (`@`, `(`, `)`, `:`) are unchanged by it.
             if prelude.len() >= 6 && prelude[..6].eq_ignore_ascii_case("@media") {
-                if media_matches(&prelude, viewport_width, scheme, contrast) {
+                if media_matches(prelude, viewport_width, scheme, contrast) {
                     let inner = parse_stylesheet_with_scheme_and_contrast(
-                        &block,
+                        block,
                         viewport_width,
                         scheme,
                         contrast,
@@ -2398,7 +2398,7 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
                     .trim_matches(|c| c == '"' || c == '\'')
                     .to_string();
                 if !name.is_empty() {
-                    keyframes.push(parse_keyframes_block(&name, &block));
+                    keyframes.push(parse_keyframes_block(&name, block));
                 }
             }
             continue;
