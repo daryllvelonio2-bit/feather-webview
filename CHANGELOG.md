@@ -6,6 +6,21 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3/C3-F3 borrowed top-host + pre-sized cookie join leg (lane 57, lane57-perf-usability, IN_PROGRESS — pending CI, E-055):**
+  `feather-net` `CookieJar::set_from_headers` / `cookie_header_for`
+  now lend the borrowed `host_str()` slice as the first-party
+  top-site (no owned `String` copy per store/send; the
+  `allow_third_party` callee never reads it), the send join is one
+  pre-sized `String` (exact `name=value` + separator length), and
+  `captured_secondary` builds an exact-size `Vec`. Stored fields,
+  send decisions, longest-path-first header bytes, and vary
+  entries are byte-identical (FR-C3, FR-X2 lossless; pin
+  `cookie_lane57_borrowed_top_host_and_presized_join_lossless`).
+  No public API change. Rows C3/F3/X3 stay IN_PROGRESS — no PASS
+  claimed. CI-only verification (no local builds per AGENTS.md
+  §2.2; `cargo fmt` only). Off `origin/main` 07f0a61 (#98 lane-49
+  merged); disjoint from open #101 lane52 (storage) and #105 lane56
+  (inline flush).
 - **X3/A7/G3 borrowed recompute/image-recollect leg (lane 60, lane60-perf-usability, IN_PROGRESS — pending CI, E-059):**
   `feather-webview` `recompute_styles` (runtime `set_text_scale` /
   `set_min_font_size`) and the JS-adopt image recollect now borrow

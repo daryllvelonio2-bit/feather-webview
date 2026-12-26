@@ -1466,15 +1466,17 @@ fn captured_secondary(
     vary_headers: &[String],
     request_headers: &[(String, String)],
 ) -> Vec<(String, String)> {
-    vary_headers
-        .iter()
-        .map(|name| {
-            let value = header_value_first(request_headers, name)
-                .map(|v| v.trim().to_owned())
-                .unwrap_or_default();
-            (name.clone(), value)
-        })
-        .collect()
+    // Lane 57 (C3, FR-X2): exact-size Vec (one entry per vary name,
+    // as before) instead of incremental growth from the iterator
+    // collect size hint. Names/values are the same owned copies.
+    let mut out = Vec::with_capacity(vary_headers.len());
+    for name in vary_headers {
+        let value = header_value_first(request_headers, name)
+            .map(|v| v.trim().to_owned())
+            .unwrap_or_default();
+        out.push((name.clone(), value));
+    }
+    out
 }
 
 fn vary_matches(entry: &CacheEntry, request_headers: &[(String, String)]) -> bool {
@@ -1551,11 +1553,16 @@ impl CookieJar {
     /// first-party (its own top-site); use
     /// [`CookieJar::set_from_headers_for_top_site`] for subresources.
     pub fn set_from_headers(&mut self, headers: &[(String, String)], request_url: &Url) {
-        let top = request_url
-            .host_str()
-            .map(str::to_owned)
-            .unwrap_or_default();
-        self.set_from_headers_for_top_site(headers, request_url, &top, true);
+        // Lane 57 (C3/F3, FR-C3/FR-X2): pass the borrowed host slice
+        // straight through as the first-party top-site instead of
+        // allocating an owned copy (`map(str::to_owned)` +
+        // `unwrap_or_default`) only to lend it back as `&top` for
+        // the `allow_third_party == true` call, which never even
+        // reads `top_host` (the same-site check is skipped). The
+        // borrowed `""` for a hostless URL is exactly the former
+        // default-empty owned string.
+        let top = request_url.host_str().unwrap_or("");
+        self.set_from_headers_for_top_site(headers, request_url, top, true);
     }
 
     /// F3-aware store: when `allow_third_party` is false and
@@ -1589,8 +1596,11 @@ impl CookieJar {
     /// The request is treated as first-party; use
     /// [`CookieJar::cookie_header_for_top_site`] for subresources.
     pub fn cookie_header_for(&self, url: &Url) -> Option<String> {
-        let top = url.host_str().map(str::to_owned).unwrap_or_default();
-        self.cookie_header_for_top_site(url, &top, true)
+        // Lane 57 (C3/F3, FR-C3/FR-X2): borrowed top-host slice, as
+        // in `set_from_headers` — no owned copy per send; the
+        // `allow_third_party == true` callee never reads it.
+        let top = url.host_str().unwrap_or("");
+        self.cookie_header_for_top_site(url, top, true)
     }
 
     /// F3-aware send: when `allow_third_party` is false and `url` is
@@ -1641,7 +1651,17 @@ impl CookieJar {
         if matching.is_empty() {
             return None;
         }
-        let mut out = String::new();
+        // Lane 57 (C3, FR-X2): pre-size the single output String to
+        // the exact joined length (sum of `name=value` plus the
+        // `"; "` separators) instead of growing it with repeated
+        // reallocations from empty. Bytes are identical (same
+        // name/value contents in the same sorted order).
+        let cap: usize = matching
+            .iter()
+            .map(|c| c.name.len() + 1 + c.value.len())
+            .sum::<usize>()
+            + 2 * matching.len().saturating_sub(1);
+        let mut out = String::with_capacity(cap);
         for (i, c) in matching.iter().enumerate() {
             if i > 0 {
                 out.push_str("; ");
@@ -2236,6 +2256,72 @@ mod tests {
         set(&mut ho, "ho=1; Path=/", "http://HostOnly.Test/");
         assert_eq!(ho.cookies[0].domain, "hostonly.test");
         assert!(ho.cookies[0].host_only);
+    }
+
+    #[test]
+    fn cookie_lane57_borrowed_top_host_and_presized_join_lossless() {
+        // Lane 57 (C3/F3, FR-C3/FR-X2): `set_from_headers` /
+        // `cookie_header_for` lend the borrowed host slice as the
+        // first-party top-site (no owned copy), and the send join
+        // pre-sizes its one output String. Behavior must be
+        // byte-identical to the former owned-copy + growing-join
+        // path: same stored cookies, same send decisions, same
+        // longest-path-first header, and `captured_secondary`
+        // returns the same exact-size entries.
+
+        // First-party store + send through both borrowed wrappers.
+        let mut jar = CookieJar::new();
+        set(&mut jar, "root=1; Path=/", "http://Example.Test/");
+        set(&mut jar, "deep=2; Path=/a/b", "http://example.test/a/b/c");
+        set(&mut jar, "mid=3; Path=/a", "http://example.test/a/x");
+        assert_eq!(jar.len(), 3);
+        // Longest-path-first order, exactly as before.
+        assert_eq!(
+            jar.cookie_header_for(&url("http://EXAMPLE.TEST/a/b/c"))
+                .as_deref(),
+            Some("deep=2; mid=3; root=1")
+        );
+        assert_eq!(
+            jar.cookie_header_for(&url("http://example.test/other"))
+                .as_deref(),
+            Some("root=1")
+        );
+        // Host-only cookies do not send to subdomains.
+        assert_eq!(
+            jar.cookie_header_for(&url("http://sub.example.test/")),
+            None
+        );
+
+        // Single matching cookie: no separator, exact bytes.
+        let mut one = CookieJar::new();
+        set(&mut one, "only=abc; Path=/", "http://one.test/");
+        assert_eq!(
+            one.cookie_header_for(&url("http://one.test/")).as_deref(),
+            Some("only=abc")
+        );
+
+        // Empty jar / no match stays None (no empty String).
+        let empty = CookieJar::new();
+        assert_eq!(empty.cookie_header_for(&url("http://one.test/")), None);
+
+        // `captured_secondary` entries are unchanged (exact-size
+        // Vec, trimmed first values, empty when absent).
+        let req = [
+            ("accept-language".to_string(), " en ".to_string()),
+            ("x-custom".to_string(), "v".to_string()),
+        ];
+        let captured = captured_secondary(
+            &["accept-language".to_string(), "x-missing".to_string()],
+            &req,
+        );
+        assert_eq!(
+            captured,
+            vec![
+                ("accept-language".to_string(), "en".to_string()),
+                ("x-missing".to_string(), String::new()),
+            ]
+        );
+        assert!(captured_secondary(&[], &req).is_empty());
     }
 
     #[test]
