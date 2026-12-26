@@ -16,12 +16,11 @@ import android.speech.RecognizerIntent
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.content.SharedPreferences
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.os.Handler
-import android.os.Looper
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
@@ -516,6 +515,7 @@ class MainActivity : Activity() {
                 Gravity.BOTTOM,
             ).apply { bottomMargin = dp(122) },
         )
+        loadPrefs()
         setContentView(root)
         applyWindowInsets(root)
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -835,6 +835,7 @@ class MainActivity : Activity() {
                     9 -> showDownloadsDialog()
                     10 -> {
                         privateMode = !privateMode
+                        savePrefs()
                         Toast.makeText(
                             this,
                             if (privateMode) "New tabs will be private" else "Private tabs off",
@@ -871,6 +872,7 @@ class MainActivity : Activity() {
     private fun toggleDarkMode() {
         val tab = activeTab ?: return
         darkMode = !darkMode
+        savePrefs()
         if (nativeSetColorScheme(tab.handle, if (darkMode) "dark" else "light") == 0) {
             render()
         }
@@ -951,6 +953,7 @@ class MainActivity : Activity() {
     private fun toggleHttpsOnly() {
         val tab = activeTab ?: return
         httpsOnly = !httpsOnly
+        savePrefs()
         nativeSetHttpsOnly(tab.handle, if (httpsOnly) 1 else 0)
         Toast.makeText(
             this,
@@ -971,6 +974,7 @@ class MainActivity : Activity() {
             ) { _, which ->
                 val allow = if (which == 1) 1 else 0
                 allowThirdPartyCookies = allow == 1
+                savePrefs()
                 nativeSetThirdPartyCookies(tab.handle, allow)
                 Toast.makeText(
                     this,
@@ -1478,7 +1482,6 @@ class MainActivity : Activity() {
     private var downX: Float = 0f
     private var downY: Float = 0f
     private var dragged: Boolean = false
-    private var downTimeMs: Long = 0L
 
     private fun onPageTouch(event: MotionEvent): Boolean {
         val tab = activeTab ?: return false
@@ -1490,7 +1493,6 @@ class MainActivity : Activity() {
                 downY = event.y
                 dragged = false
                 pullAccum = 0f
-                downTimeMs = System.currentTimeMillis()
                 longPressRunnable?.let { imageView?.removeCallbacks(it) }
                 val lp = Runnable {
                     if (!dragged && !scaling) {
@@ -1559,6 +1561,7 @@ class MainActivity : Activity() {
             .setTitle("Text size")
             .setItems(labels) { _, which ->
                 textScalePct = (scales[which] * 100).toInt()
+                savePrefs()
                 if (nativeSetTextScale(tab.handle, scales[which]) == 0) render()
             }
             .setNegativeButton("Close", null)
@@ -1659,6 +1662,45 @@ class MainActivity : Activity() {
     }
 
     private fun startRealDownload(url: String, name: String) {
+        val tab = activeTab
+        if (tab != null) {
+            Thread {
+                val bytes = try { nativeFetchBytes(tab.handle, url) } catch (e: Exception) { null }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    runOnUiThread {
+                        if (saveBytesToDownloads(bytes, name)) {
+                            Toast.makeText(this, "Saved $name", Toast.LENGTH_SHORT).show()
+                        } else {
+                            enqueueDownloadManager(url, name)
+                        }
+                    }
+                } else {
+                    runOnUiThread { enqueueDownloadManager(url, name) }
+                }
+            }.start()
+            return
+        }
+        enqueueDownloadManager(url, name)
+    }
+
+    private fun saveBytesToDownloads(bytes: ByteArray, name: String): Boolean {
+        return try {
+            val resolver = contentResolver
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+            val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: return false
+            resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun enqueueDownloadManager(url: String, name: String) {
         val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
         val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "download" }
         val request = DownloadManager.Request(Uri.parse(url)).apply {
@@ -1708,7 +1750,30 @@ class MainActivity : Activity() {
 
     // --- Lifecycle ----------------------------------------------------------
 
+    private fun prefs(): SharedPreferences =
+        getSharedPreferences("feather_prefs", Context.MODE_PRIVATE)
+
+    private fun loadPrefs() {
+        val sp = prefs()
+        darkMode = sp.getBoolean("darkMode", false)
+        httpsOnly = sp.getBoolean("httpsOnly", true)
+        allowThirdPartyCookies = sp.getBoolean("allowThirdPartyCookies", false)
+        textScalePct = sp.getInt("textScalePct", 100)
+        privateMode = sp.getBoolean("privateMode", false)
+    }
+
+    private fun savePrefs() {
+        prefs().edit()
+            .putBoolean("darkMode", darkMode)
+            .putBoolean("httpsOnly", httpsOnly)
+            .putBoolean("allowThirdPartyCookies", allowThirdPartyCookies)
+            .putInt("textScalePct", textScalePct)
+            .putBoolean("privateMode", privateMode)
+            .apply()
+    }
+
     override fun onPause() {
+        savePrefs()
         super.onPause()
         activeTab?.let { if (it.handle != 0L) nativeSetPaused(it.handle, 1) }
     }

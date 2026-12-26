@@ -940,6 +940,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of all heads after `7697db5`, per-tab close/index math on device, private-tab isolation, lock dialog rendering, long-press vs pull-refresh interplay, X3 protocol, iOS host. Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push, one CI run, fix fallout, merge, install, device-verify with screenshots; then X3 quiet-machine + iOS host.
 
+### E-069 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (Manifest queries + prefs persistence + real engine-byte save + cleanup; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `907c333` (E-068) plus this tick. **NOT verified: zero CI/cargo/gradle runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean.
+- Result (code landed, unverified): (1) Manifest `<queries>` for RecognizerIntent/Lens/VIEW/SEND so external fns resolve on API30+ (no new permissions). (2) Preference persistence via `SharedPreferences` (`feather_prefs`): dark/https/cookies/text-scale/private-mode loaded at `onCreate`, saved on every toggle and in `onPause`. (3) Real downloads: engine bytes fetched on a worker thread press through `DownloadManager` (cap 32MiB in JNI), written via MediaStore Downloads collection (`saveBytesToDownloads`), falling back to `DownloadManager` enqueue on any failure. (4) Cleanup: unused `Handler`/`Looper` imports and dead `downTimeMs` removed. All rows **IN_PROGRESS** — **no PASS claimed**.
+- NOT verified (honest): compilation of all heads after `7697db5`, intent resolution on Huawei EMUI, prefs restore across restarts, MediaStore writes, X3 protocol, iOS host (no Xcode on this Linux host — simulator job remains CI-only). Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push, one CI run, fix fallout, merge, install, device-verify with screenshots; then X3 quiet-machine + iOS host.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |
