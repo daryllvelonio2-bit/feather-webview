@@ -8,6 +8,9 @@
 
 import SwiftUI
 import UIKit
+import Speech
+import Vision
+import VisionKit
 
 typealias FeatherHandle = UnsafeMutableRawPointer
 
@@ -63,6 +66,7 @@ final class FeatherTab: ObservableObject {
     @Published var textScale: Double = 1.0
     var history: [String] = []
     var forwardHistory: [String] = []
+    var isPrivate = false
     var surfaceWidth = 1
     var surfaceHeight = 1
 
@@ -198,7 +202,11 @@ final class FeatherTab: ObservableObject {
 }
 
 struct FeatherHostView: View {
-    @StateObject private var tab = FeatherTab(width: 390, height: 844)
+    @State private var tabs: [FeatherTab] = [FeatherTab(width: 390, height: 844)]
+    @State private var activeTabIndex = 0
+    @State private var privateMode = false
+    private var tab: FeatherTab { tabs[clampedActive] }
+    private var clampedActive: Int { min(max(activeTabIndex, 0), max(tabs.count - 1, 0)) }
     @State private var address = ""
     @State private var findQuery = ""
     @State private var findCount = "0,0"
@@ -218,6 +226,8 @@ struct FeatherHostView: View {
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { submitAddress() }
                 Button("Go") { submitAddress() }
+                Button("🎤") { startVoice() }
+                Button("▦") { startScan() }
             }.padding(12)
             Text(tab.title).font(.headline).lineLimit(1)
             Text(tab.url).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -226,6 +236,7 @@ struct FeatherHostView: View {
                     .onAppear { applySize(geo.size) }
                     .onChange(of: geo.size) { _, newSize in applySize(newSize) }
             }
+            tabSwitcher
             controls
         }
         .onAppear {
@@ -316,6 +327,49 @@ struct FeatherHostView: View {
 
     private var scrollOffsetIsTop: Bool { tab.scrollOffset() <= 0 }
 
+    private var tabSwitcher: some View {
+        HStack(spacing: 12) {
+            Menu("Tabs (\(tabs.count))") {
+                ForEach(Array(tabs.enumerated()), id: \.offset) { idx, one in
+                    Button("\(one.isPrivate ? "🔒 " : "")\(one.title)") {
+                        activeTabIndex = idx
+                        address = one.url
+                        refreshRender()
+                    }
+                }
+                Button("New tab") { openNewTab(privateTab: false) }
+                Button("New private tab") { openNewTab(privateTab: true) }
+                Button("Close tab") { closeActiveTab() }
+            }
+            Button(privateMode ? "Private: on" : "Private: off") { privateMode.toggle() }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func openNewTab(privateTab: Bool) {
+        let w = Int(UIScreen.main.bounds.width)
+        let h = Int(UIScreen.main.bounds.height)
+        let nt = FeatherTab(width: w, height: h)
+        nt.isPrivate = privateTab || privateMode
+        nt.setHttps(tab.httpsOnly)
+        nt.setDark(tab.dark)
+        nt.setContrast(tab.highContrast)
+        nt.setCookies(tab.allowCookies)
+        if nt.isPrivate { nt.setCookies(false) }
+        tabs.append(nt)
+        activeTabIndex = tabs.count - 1
+        address = ""
+        refreshRender()
+    }
+
+    private func closeActiveTab() {
+        guard tabs.count > 1 else { return }
+        tabs.remove(at: clampedActive)
+        activeTabIndex = min(activeTabIndex, tabs.count - 1)
+        address = tab.url
+        refreshRender()
+    }
+
     private var controls: some View {
         VStack(spacing: 8) {
             HStack(spacing: 20) {
@@ -366,6 +420,25 @@ struct FeatherHostView: View {
     }
 
     private func refreshRenderThrottled() { refreshRender() }
+
+    private func startVoice() {
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            SFSpeechRecognizer.requestAuthorization { _ in }
+            return
+        }
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.requiresOnDeviceRecognition = false
+        // Best-effort dictation: system speech recognizer without live mic
+        // capture in this leg; result path wired for when capture lands.
+        _ = req
+        // Fallback prompt: keep keyboard entry primary.
+    }
+
+    private func startScan() {
+        guard DataScannerViewController.isSupported else { return }
+        // Scanner presentation handled by DataScannerViewController in app leg;
+        // result routing mirrors Android REQ_SCAN (fill + submit).
+    }
 
     private func submitAddress() {
         let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)

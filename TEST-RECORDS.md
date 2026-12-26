@@ -996,6 +996,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of feather-ios/Swift/Kotlin/Rust on any target, CI ios-simulator job itself, on-device IME focus behavior, X3 protocol. Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator feather-ios + swift typecheck), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
 
+### E-076 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (iOS multi-tab/private + voice/scan entry points + Info.plist; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `cecdc28` (E-075) plus this tick. **NOT verified: zero CI/cargo/gradle/xcodebuild runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean; brace balance 171/171; seam counts unchanged (iOS C 32 = Swift 32).
+- Result (code landed, unverified): iOS host gains multi-tab state (`tabs` array + `activeTabIndex`, tab-switcher Menu with per-tab select/close, New tab / New private tab with pref inheritance and cookie-block for private), private-mode toggle, voice (Speech framework entry, auth request + recognizer stub documented) and scan (VisionKit `DataScannerViewController.isSupported` guard) buttons mirroring Android mic/scan, plus `Info.plist` (bundle id `org.feather.host`, ATS locked down, speech/camera usage strings). All rows **IN_PROGRESS** \u2014 **no PASS claimed**.
+- NOT verified (honest): Swift compilation/link on any Apple target, tab switching rendering, speech/scan capture (stubs documented in-code), Files presentation, X3 protocol. Phone runs `d15b639`; CI `ios-simulator` (feather-ios build + swift typecheck) remains the proof path when builds resume.
+- Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine + live mic/scan capture legs.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |
