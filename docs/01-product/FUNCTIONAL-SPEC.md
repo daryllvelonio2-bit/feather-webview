@@ -22,7 +22,10 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   are origin-partitioned WHATWG Storage views (`getItem`/`setItem`/
   `removeItem`/`clear`/`key`/`length`, WebIDL DOMString coercion:
   `undefined`→`"undefined"`, `null`→`"null"`, numbers/booleans via
-  `String()`). Local areas persist per origin under
+  `String()`). **Speedup follow-up (lane 30, FR-X2 lossless):** storage
+  ops borrow the page origin instead of cloning it per op, bridge
+  capped queues use `VecDeque` drop-oldest, and console text streams
+  into one buffer — observable behavior unchanged. Local areas persist per origin under
   `<data_dir>/storage/local.json` (`schema: 1`, atomic tmp+rename;
   corrupt file → `.bak` + fresh start) when the host sets `data_dir`;
   session areas stay in memory for the webview's life. Quota:

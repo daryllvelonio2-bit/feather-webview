@@ -6,6 +6,14 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **Lane-30 feather-js bridge perf leg (feat/perf-lane30-js-bridge, IN_PROGRESS — pending CI, E-036):**
+  capped bridge queues (`ipc_queue`/`ipc_push_queue`/`console_messages`)
+  move from `Vec` + `remove(0)` to `VecDeque` + `pop_front` (FIFO,
+  drop-oldest, exactly-once drains preserved); storage ops borrow the
+  page origin instead of cloning it per op; `console_text` streams
+  into one buffer. Behavior unchanged (FR-X2 lossless); B7/E2/E3/H3/X3
+  stay IN_PROGRESS — no PASS claimed. CI-only verification (no local
+  builds per AGENTS.md §2.2; `cargo fmt` only).
 - **D5 find-in-page speedup leg (feat/lane12-speedup, IN_PROGRESS — pending CI, E-034; rebased onto origin/main 2b292e0 — #58 C3-perf + #61 paint-perf kept):**
   `find_in_page` now compares candidate windows in place with ASCII
   case folding instead of allocating a lowercased copy of every
