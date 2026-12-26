@@ -5475,7 +5475,7 @@ mod tests {
                 concat!(
                     "<div id=\"x\"><span>ab</span><span>cd</span></div>",
                     "<div id=\"y\">a <span> b</span> c</div>",
-                    "<p id=\"z\">wide   <b>gap</b>\ttail</p>",
+                    "<p id=\"z\">wide   <b>gap</b>\ttail end here</p>",
                 ),
                 None,
             )
@@ -5511,11 +5511,12 @@ mod tests {
         assert_eq!(collapsed_subtree_text(doc, find(doc, "x")), "abcd");
         assert_eq!(collapsed_subtree_text(doc, find(doc, "y")), "a b c");
         // Reader extraction over the same document keeps the collapsed
-        // heading/paragraph text (the p#z text is >= 20 chars collapsed).
+        // heading/paragraph text (the p#z text is >= 20 chars collapsed,
+        // the extract_reader minimum for a paragraph block).
         let reader = extract_reader(doc, None);
         assert!(reader.blocks.iter().any(|b| matches!(
             b,
-            ReaderBlock::Paragraph(t) if t == "wide gap tail"
+            ReaderBlock::Paragraph(t) if t == "wide gap tail end here"
         )));
     }
 
