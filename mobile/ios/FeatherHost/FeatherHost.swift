@@ -23,6 +23,7 @@ typealias FeatherHandle = UnsafeMutableRawPointer
 @_silgen_name("feather_render_into") func feather_render_into(_ handle: FeatherHandle?, _ out: UnsafeMutablePointer<UInt8>?, _ len: Int) -> Int32
 @_silgen_name("feather_current_url") func feather_current_url(_ handle: FeatherHandle?) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("feather_title") func feather_title(_ handle: FeatherHandle?) -> UnsafeMutablePointer<CChar>?
+@_silgen_name("feather_last_error") func feather_last_error(_ handle: FeatherHandle?) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("feather_touch_scroll") func feather_touch_scroll(_ handle: FeatherHandle?, _ dy: Float) -> Int32
 @_silgen_name("feather_set_size") func feather_set_size(_ handle: FeatherHandle?, _ w: UInt32, _ h: UInt32) -> Int32
 @_silgen_name("feather_set_zoom") func feather_set_zoom(_ handle: FeatherHandle?, _ scale: Float) -> Int32
@@ -65,6 +66,10 @@ final class FeatherTab: ObservableObject {
     @Published var dark = false
     @Published var highContrast = false
     @Published var textScale: Double = 1.0
+    @Published var isLoading = false
+    @Published var errorMessage: String? = nil
+    private let engineLock = NSLock()
+    private var loadGen: UInt64 = 0
     var history: [String] = []
     var forwardHistory: [String] = []
     var isPrivate = false
@@ -85,24 +90,64 @@ final class FeatherTab: ObservableObject {
     }
 
     func load(_ target: String) {
-        _ = feather_clear_find(handle)
         guard !target.isEmpty else { return }
         if target != url { history.append(url); forwardHistory.removeAll() }
-        let rc = target.withCString { feather_load_url(handle, $0) }
-        if rc == 0 { syncMeta() }
+        url = target
+        errorMessage = nil
+        loadGen &+= 1
+        let gen = loadGen
+        isLoading = true
+        let handle = self.handle
+        let lock = self.engineLock
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            lock.lock()
+            _ = feather_clear_find(handle)
+            let rc = target.withCString { feather_load_url(handle, $0) }
+            let err = (rc != 0) ? takeString(feather_last_error(handle)) : nil
+            lock.unlock()
+            DispatchQueue.main.async {
+                guard let self, self.loadGen == gen else { return }
+                self.isLoading = false
+                if rc == 0 {
+                    self.errorMessage = nil
+                    self.syncMeta()
+                } else {
+                    self.errorMessage = err ?? "Load failed (code \(rc))"
+                }
+            }
+        }
     }
 
     func loadHTML(_ html: String) {
+        engineLock.lock()
         _ = feather_load_html(handle, html)
+        engineLock.unlock()
+        errorMessage = nil
         syncMeta()
     }
 
     func reload() {
         guard !url.isEmpty, url != "about:blank" else { return }
-        if feather_reload(handle) == 0 {
-            syncMeta()
-        } else {
-            load(url)
+        loadGen &+= 1
+        let gen = loadGen
+        isLoading = true
+        errorMessage = nil
+        let handle = self.handle
+        let lock = self.engineLock
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            lock.lock()
+            let rc = feather_reload(handle)
+            let err = takeString(feather_last_error(handle))
+            lock.unlock()
+            DispatchQueue.main.async {
+                guard let self, self.loadGen == gen else { return }
+                self.isLoading = false
+                if rc == 0 && (err == nil || err!.isEmpty) {
+                    self.syncMeta()
+                } else {
+                    self.errorMessage = err ?? "Reload failed"
+                }
+            }
         }
     }
 

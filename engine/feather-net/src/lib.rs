@@ -109,8 +109,8 @@ pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Mobile) Fe
 /// Default HTTP-cache entry cap (C3; LRU eviction).
 pub const DEFAULT_CACHE_MAX_ENTRIES: usize = 256;
 
-/// Default HTTP-cache total body-byte cap (C3; LRU eviction).
-pub const DEFAULT_CACHE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Default HTTP-cache total body-byte cap (C3; LRU eviction, PERFORMANCE §1.2).
+pub const DEFAULT_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Statuses the C3 cache leg stores (RFC 9111 §3: cacheable by
 /// default). Everything else (redirects mid-chain, auth/range

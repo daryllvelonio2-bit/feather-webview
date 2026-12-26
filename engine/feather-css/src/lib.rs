@@ -1049,6 +1049,22 @@ pub struct ComputedStyle {
     pub direction: Direction,
     /// `unicode-bidi` raw (G4-lite; stored, bidi-lite only).
     pub unicode_bidi: String,
+    /// `min-width` / `max-width` / `min-height` / `max-height`.
+    pub min_width: Length,
+    pub max_width: Length,
+    pub min_height: Length,
+    pub max_height: Length,
+    /// Flex/grid `row-gap` and `column-gap`.
+    pub row_gap: Length,
+    pub column_gap: Length,
+    /// `border-radius` (uniform px approximation).
+    pub border_radius: f32,
+    /// Whether `overflow` clips descendants (`hidden`/`clip`/`scroll`/`auto`).
+    pub overflow_hidden: bool,
+    /// Visual `text-decoration: underline`.
+    pub underline: bool,
+    /// Visual `text-decoration: line-through`.
+    pub line_through: bool,
 }
 
 /// Default UA display per tag (very small P0 table).
@@ -1153,6 +1169,16 @@ impl Default for ComputedStyle {
             animation: None,
             direction: Direction::Ltr,
             unicode_bidi: "normal".to_string(),
+            min_width: Length::Auto,
+            max_width: Length::NoneKw,
+            min_height: Length::Auto,
+            max_height: Length::NoneKw,
+            row_gap: Length::Px(0.0),
+            column_gap: Length::Px(0.0),
+            border_radius: 0.0,
+            overflow_hidden: false,
+            underline: false,
+            line_through: false,
         }
     }
 }
@@ -3021,6 +3047,71 @@ fn apply_declaration(
                 }
             }
         }
+        "min-width" => {
+            if let Some(len) = parse_length(value) {
+                style.min_width = len;
+            }
+        }
+        "max-width" => {
+            if let Some(len) = parse_length(value) {
+                style.max_width = len;
+            }
+        }
+        "min-height" => {
+            if let Some(len) = parse_length(value) {
+                style.min_height = len;
+            }
+        }
+        "max-height" => {
+            if let Some(len) = parse_length(value) {
+                style.max_height = len;
+            }
+        }
+        "gap" => {
+            let mut parts = value.split_whitespace();
+            if let Some(first) = parts.next().and_then(parse_length) {
+                style.row_gap = first;
+                style.column_gap = parts.next().and_then(parse_length).unwrap_or(first);
+            }
+        }
+        "row-gap" => {
+            if let Some(len) = parse_length(value) {
+                style.row_gap = len;
+            }
+        }
+        "column-gap" => {
+            if let Some(len) = parse_length(value) {
+                style.column_gap = len;
+            }
+        }
+        "border-radius" => {
+            if let Some(first) = value.split_whitespace().next().and_then(parse_length) {
+                if let Some(px) = first.value_px(parent_font_size, 800.0, 1280.0) {
+                    if px.is_finite() {
+                        style.border_radius = px.max(0.0);
+                    }
+                }
+            }
+        }
+        "overflow" | "overflow-x" | "overflow-y" => {
+            let v = value.trim();
+            style.overflow_hidden =
+                kw_eq(v, "hidden") || kw_eq(v, "clip") || kw_eq(v, "scroll") || kw_eq(v, "auto");
+        }
+        "text-decoration" | "text-decoration-line" => {
+            let v = value.trim().to_ascii_lowercase();
+            if v.contains("none") {
+                style.underline = false;
+                style.line_through = false;
+            } else {
+                if v.contains("underline") {
+                    style.underline = true;
+                }
+                if v.contains("line-through") {
+                    style.line_through = true;
+                }
+            }
+        }
         "box-shadow" => {
             let v = value.trim();
             if kw_eq(v, "none") {
@@ -3716,9 +3807,18 @@ html { display: block; } \
 body { display: block; margin: 8px; } \
 div, p, h1, h2, h3, h4, h5, h6, ul, ol, li, section, article, header, footer, main, nav, blockquote, pre, table, form, fieldset, figure { display: block; } \
 head, title, meta, link, base, script, style { display: none; } \
-h1 { font-size: 2em; font-weight: bold; } \
-h2 { font-size: 1.5em; font-weight: bold; } \
-b, strong { font-weight: bold; } \
+h1 { font-size: 2em; font-weight: bold; margin-top: 10px; margin-bottom: 10px; } \
+h2 { font-size: 1.5em; font-weight: bold; margin-top: 8px; margin-bottom: 8px; } \
+h3 { font-size: 1.17em; font-weight: bold; margin-top: 6px; margin-bottom: 6px; } \
+h4 { font-weight: bold; } \
+b, strong, th { font-weight: bold; } \
+small { font-size: 0.83em; } \
+p { margin-top: 6px; margin-bottom: 6px; } \
+a { color: #0969da; text-decoration: underline; } \
+hr { border-top-width: 1px; border-top-style: solid; border-top-color: #d0d7de; margin-top: 8px; margin-bottom: 8px; } \
+blockquote { margin-left: 16px; margin-right: 16px; color: #57606a; } \
+pre { background-color: #f6f8fa; padding: 8px; } \
+code { background-color: #f6f8fa; } \
 ";
 
 /// Built-in UA stylesheet, parsed once per process (lane 53).
@@ -3862,6 +3962,8 @@ pub fn compute_styles(
             style.text_align = parent.text_align.clone();
             style.visibility = parent.visibility.clone();
             style.direction = parent.direction;
+            style.underline = parent.underline;
+            style.line_through = parent.line_through;
         }
 
         let mut winners: Vec<Winner<'_>> = Vec::new();
@@ -5491,5 +5593,31 @@ mod tests {
         let p = cs.get(&child).expect("p style");
         assert_eq!(p.color, Color::rgb(0x11, 0x22, 0x33));
         assert_eq!(p.background_color, Color::rgb(0xaa, 0xbb, 0xcc));
+    }
+
+    #[test]
+    fn layout_hints_gap_radius_overflow_and_link_defaults() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let a = doc.append_element(body, "a", vec![]).expect("a");
+        let span = doc.append_element(a, "span", vec![]).expect("span");
+        let box_el = doc.append_element(body, "div", vec![]).expect("div");
+        let css = parse_stylesheet(
+            "div { min-width: 20px; max-width: 100px; gap: 6px 12px; border-radius: 8px; overflow: hidden; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        assert!(cs.get(&a).expect("a").underline);
+        assert_eq!(cs.get(&a).expect("a").color, Color::rgb(0x09, 0x69, 0xda));
+        assert!(cs.get(&span).expect("span").underline);
+        let d = cs.get(&box_el).expect("div");
+        assert_eq!(d.min_width, Length::Px(20.0));
+        assert_eq!(d.max_width, Length::Px(100.0));
+        assert_eq!(d.row_gap, Length::Px(6.0));
+        assert_eq!(d.column_gap, Length::Px(12.0));
+        assert_eq!(d.border_radius, 8.0);
+        assert!(d.overflow_hidden);
     }
 }

@@ -100,6 +100,14 @@ pub struct LayoutBox {
     pub transform_origin: (f32, f32),
     /// Resolved `direction` (G4).
     pub direction: feather_css::Direction,
+    /// `border-radius` in px (uniform approximation).
+    pub border_radius: f32,
+    /// Whether `overflow` clips descendants.
+    pub overflow_hidden: bool,
+    /// Visual `text-decoration: underline`.
+    pub underline: bool,
+    /// Visual `text-decoration: line-through`.
+    pub line_through: bool,
 }
 
 /// Laid-out page: root box + total content height.
@@ -545,9 +553,33 @@ fn layout_block_ctx(
     let pad_border_h = pad.3 + pad.1 + border.3 + border.1;
 
     let explicit_w = explicit_content_width(style, containing_w, viewport_h, viewport_w);
-    let content_w = explicit_w
+    let mut content_w = explicit_w
         .unwrap_or_else(|| (containing_w - mar.3 - mar.1 - pad_border_h).max(0.0))
         .max(0.0);
+    if !matches!(style.max_width, Length::NoneKw | Length::Auto) {
+        let max_w = len_px(
+            style.max_width,
+            style.font_size,
+            containing_w,
+            viewport_h,
+            viewport_w,
+        );
+        if max_w.is_finite() && max_w >= 0.0 {
+            content_w = content_w.min(max_w);
+        }
+    }
+    if !matches!(style.min_width, Length::NoneKw | Length::Auto) {
+        let min_w = len_px(
+            style.min_width,
+            style.font_size,
+            containing_w,
+            viewport_h,
+            viewport_w,
+        );
+        if min_w.is_finite() && min_w >= 0.0 {
+            content_w = content_w.max(min_w);
+        }
+    }
     let explicit_h = explicit_content_height(style, containing_w, viewport_h, viewport_w);
 
     let content_x = x + mar.3 + border.3 + pad.3;
@@ -591,7 +623,31 @@ fn layout_block_ctx(
         )
     };
 
-    let inner_h = explicit_h.unwrap_or(content_h).max(0.0);
+    let mut inner_h = explicit_h.unwrap_or(content_h).max(0.0);
+    if !matches!(style.max_height, Length::NoneKw | Length::Auto) {
+        let max_h = len_px(
+            style.max_height,
+            style.font_size,
+            viewport_h,
+            viewport_h,
+            viewport_w,
+        );
+        if max_h.is_finite() && max_h >= 0.0 {
+            inner_h = inner_h.min(max_h);
+        }
+    }
+    if !matches!(style.min_height, Length::NoneKw | Length::Auto) {
+        let min_h = len_px(
+            style.min_height,
+            style.font_size,
+            viewport_h,
+            viewport_h,
+            viewport_w,
+        );
+        if min_h.is_finite() && min_h >= 0.0 {
+            inner_h = inner_h.max(min_h);
+        }
+    }
     LayoutBox {
         kind,
         rect: Rect {
@@ -618,6 +674,10 @@ fn layout_block_ctx(
         transform: feather_css::Affine2::IDENTITY,
         transform_origin: style.transform_origin,
         direction: style.direction,
+        border_radius: style.border_radius,
+        overflow_hidden: style.overflow_hidden,
+        underline: style.underline,
+        line_through: style.line_through,
     }
 }
 
@@ -836,6 +896,10 @@ fn layout_block_children(
                 transform: feather_css::Affine2::IDENTITY,
                 transform_origin: (0.5, 0.5),
                 direction: parent_style.direction,
+                border_radius: 0.0,
+                overflow_hidden: false,
+                underline: parent_style.underline,
+                line_through: parent_style.line_through,
             });
             ly += line_h;
             wrote_line = true;
@@ -1384,11 +1448,22 @@ fn layout_flex_row(
     let mut line_y = content_y;
     let mut total_h = 0.0f32;
     let single_line = lines.len() == 1;
+    let col_gap = len_px(
+        parent_style.column_gap,
+        parent_style.font_size,
+        content_w,
+        viewport_h,
+        viewport_w,
+    )
+    .max(0.0);
     for line in &lines {
-        let sum_outer: f32 = line.iter().map(|&i| outer_main_of(&items[i])).sum();
+        let total_gap = col_gap * line.len().saturating_sub(1) as f32;
+        let sum_outer: f32 =
+            line.iter().map(|&i| outer_main_of(&items[i])).sum::<f32>() + total_gap;
         let free = content_w - sum_outer;
         apply_flex_factors(&mut items, line, free);
-        let allocated: f32 = line.iter().map(|&i| outer_main_of(&items[i])).sum();
+        let allocated: f32 =
+            line.iter().map(|&i| outer_main_of(&items[i])).sum::<f32>() + total_gap;
         let leftover = content_w - allocated;
         let (initial, gap) = justify_spacing(justify, leftover, line.len());
 
@@ -1453,7 +1528,7 @@ fn layout_flex_row(
                 viewport_h,
                 viewport_w,
             );
-            cursor_x += outer_main_of(item) + gap;
+            cursor_x += outer_main_of(item) + gap + col_gap;
             children.push(b);
         }
         line_y += line_cross;
@@ -1517,8 +1592,18 @@ fn layout_flex_column(
 
     let mut line_x = content_x;
     let mut total_h = 0.0f32;
+    let row_gap = len_px(
+        parent_style.row_gap,
+        parent_style.font_size,
+        definite_h.unwrap_or(viewport_h),
+        viewport_h,
+        viewport_w,
+    )
+    .max(0.0);
     for line in &lines {
-        let line_main: f32 = line.iter().map(|&i| outer_main_of(&items[i])).sum();
+        let total_gap = row_gap * line.len().saturating_sub(1) as f32;
+        let line_main: f32 =
+            line.iter().map(|&i| outer_main_of(&items[i])).sum::<f32>() + total_gap;
         let free_main = definite_h.unwrap_or(line_main) - line_main;
         let (initial_y, gap_y) = justify_spacing(justify, free_main, line.len());
 
@@ -1576,7 +1661,7 @@ fn layout_flex_column(
                 viewport_h,
                 viewport_w,
             );
-            cursor_y += outer_main_of(item) + gap_y;
+            cursor_y += outer_main_of(item) + gap_y + row_gap;
             children.push(b);
         }
         line_x += line_cross;

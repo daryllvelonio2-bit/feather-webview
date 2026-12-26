@@ -23,7 +23,7 @@ pub enum Error {
 
 const FONT_REGULAR: &[u8] = include_bytes!("../assets/OpenSans-Regular.ttf");
 const FONT_BOLD: &[u8] = include_bytes!("../assets/OpenSans-Bold.ttf");
-const GLYPH_CACHE_CAP_BYTES: usize = 4 * 1024 * 1024;
+const GLYPH_CACHE_CAP_BYTES: usize = 2 * 1024 * 1024;
 
 /// One rasterized glyph alpha mask (row-major, `width * height` bytes).
 ///

@@ -2173,7 +2173,7 @@ pub struct WebView {
     /// lossless): recomputing layout on every tap re-ran the full
     /// layout pass for one point lookup. Refreshed by
     /// `render_offscreen`; `None` until first paint.
-    linked_layout: Option<feather_layout::Layout>,
+    linked_layout: std::cell::RefCell<Option<feather_layout::Layout>>,
     /// Logical density scale (1.0/2.0/3.0…); host reports the device
     /// density so present-raster pixel size scales accordingly (M1).
     density: f32,
@@ -2322,7 +2322,7 @@ impl WebView {
             styles: std::collections::HashMap::new(),
             images: HashMap::new(),
             max_viewport_css_w: 0,
-            linked_layout: None,
+            linked_layout: std::cell::RefCell::new(None),
             density: 1.0,
             paused: false,
             scroll_y: 0.0,
@@ -2932,7 +2932,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
-                self.linked_layout = None;
+                self.linked_layout.get_mut().take();
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -2989,7 +2989,7 @@ impl WebView {
         self.drain_ipc_invokes();
         let found_title = doc.title();
         self.document = doc;
-        self.linked_layout = None;
+        self.linked_layout.get_mut().take();
         // G1 focus leg: a new document starts unfocused, then the
         // first visible `autofocus` element in tab order takes
         // focus (HTML autofocus processing). Stale ids from the
@@ -3068,7 +3068,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
-                self.linked_layout = None;
+                self.linked_layout.get_mut().take();
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -3149,7 +3149,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
-                self.linked_layout = None;
+                self.linked_layout.get_mut().take();
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -3177,7 +3177,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
-                self.linked_layout = None;
+                self.linked_layout.get_mut().take();
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -3457,7 +3457,7 @@ impl WebView {
                 // Zoom changes the CSS viewport width (see
                 // css_viewport_width) and zoom_scales paint, so any
                 // retained link layout is stale.
-                self.linked_layout = None;
+                self.linked_layout.get_mut().take();
             }
         }
     }
@@ -3585,9 +3585,9 @@ impl WebView {
         if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
             return None;
         }
-        if self.linked_layout.is_none() {
+        if self.linked_layout.borrow().is_none() {
             let layout_w = self.css_viewport_width() as f32;
-            self.linked_layout = Some(feather_layout::layout(
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
                 &self.document,
                 &self.styles,
                 layout_w,
@@ -3614,9 +3614,13 @@ impl WebView {
                 walk(child, px, py, best);
             }
         }
-        let lay = self.linked_layout.as_ref()?;
-        walk(&lay.root, page_x, page_y, &mut best);
-        let mut node = best?.0;
+        let best_node = {
+            let guard = self.linked_layout.borrow();
+            let lay = guard.as_ref()?;
+            walk(&lay.root, page_x, page_y, &mut best);
+            best?.0
+        };
+        let mut node = best_node;
         loop {
             if self.document.tag_name(node).eq_ignore_ascii_case("a") {
                 if let Some(href) = self.document.get_attr(node, "href") {
@@ -3727,8 +3731,23 @@ impl WebView {
         // viewport (density/surface-capped), never the raw pixel width
         // when a cap is set — phone widths win over desktop surfaces.
         let layout_w = self.css_viewport_width() as f32;
-        let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
-        let paint = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
+        if self.linked_layout.borrow().is_none() {
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
+                &self.document,
+                &self.styles,
+                layout_w,
+            ));
+        }
+        let paint = {
+            let guard = self.linked_layout.borrow();
+            let Some(lay) = guard.as_ref() else {
+                let len = (width as usize)
+                    .saturating_mul(height as usize)
+                    .saturating_mul(4);
+                return (width, height, vec![0; len]);
+            };
+            feather_paint::build_paint_list_with_images(&lay.root, &self.images)
+        };
         // D6 zoom: scale the whole paint list (and re-anchor the
         // scroll translation in zoomed space) so zoomed content
         // re-rasterizes at the zoomed size, not a stretched buffer.
@@ -3757,13 +3776,16 @@ impl WebView {
             return;
         }
         self.size = (width, height);
-        self.linked_layout = None;
+        self.linked_layout.get_mut().take();
     }
 
     /// Configure the host viewport for a form factor (M1, ADR-006):
     /// caps the CSS layout width and sets the device density scale.
     /// `max_css_w = 0` means uncapped; density is clamped to 1.0–4.0.
     pub fn set_viewport(&mut self, max_css_w: u32, density: f32) {
+        if max_css_w != self.max_viewport_css_w {
+            self.linked_layout.get_mut().take();
+        }
         self.max_viewport_css_w = max_css_w;
         self.density = if density.is_finite() {
             density.clamp(1.0, 4.0)
@@ -4184,7 +4206,7 @@ impl WebView {
         );
         self.stylesheet_snapshot.clone_from(&stylesheet);
         self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
-        self.linked_layout = None;
+        self.linked_layout.get_mut().take();
         // G3: the recompute above resets scaled sizes to author sizes;
         // re-apply the host text scale/floor (same values, same rule
         // as on load) so a scheme switch never silently un-scales.
@@ -4220,7 +4242,7 @@ impl WebView {
         );
         self.stylesheet_snapshot.clone_from(&stylesheet);
         self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
-        self.linked_layout = None;
+        self.linked_layout.get_mut().take();
         apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
     }
 
@@ -4250,7 +4272,7 @@ impl WebView {
         }
         self.text_scale = clamped;
         self.recompute_styles();
-        self.linked_layout = None;
+        self.linked_layout.get_mut().take();
     }
 
     /// Current G3 minimum font-size floor in CSS px (0 = off;
@@ -4311,7 +4333,7 @@ impl WebView {
                 &self.protocol_handlers,
             );
         }
-        self.linked_layout = None;
+        self.linked_layout.get_mut().take();
         #[cfg(not(feature = "net"))]
         {
             self.images = collect_images(
@@ -4361,8 +4383,23 @@ impl WebView {
             .map_err(|e| Error::Parse(e.to_string()));
         }
         let layout_w = self.css_viewport_width() as f32;
-        let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
-        let paint = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
+        if self.linked_layout.borrow().is_none() {
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
+                &self.document,
+                &self.styles,
+                layout_w,
+            ));
+        }
+        let paint = {
+            let guard = self.linked_layout.borrow();
+            let Some(lay) = guard.as_ref() else {
+                let len = (width as usize)
+                    .saturating_mul(height as usize)
+                    .saturating_mul(4);
+                return (width, height, vec![0; len]);
+            };
+            feather_paint::build_paint_list_with_images(&lay.root, &self.images)
+        };
         let paint = feather_paint::scaled(paint, self.zoom);
         let paint = feather_paint::translated(paint, 0.0, -self.scroll_y * self.zoom);
         feather_paint::render_paint_list_pdf(&paint, width, height, self.title())
@@ -4515,11 +4552,11 @@ impl WebView {
         match find_y(&lay.root, m.node) {
             Some(y) if y.is_finite() && y > 0.0 => {
                 self.scroll_y = y;
-                self.linked_layout = Some(lay);
+                *self.linked_layout.get_mut() = Some(lay);
                 true
             }
             Some(_) => {
-                self.linked_layout = Some(lay);
+                *self.linked_layout.get_mut() = Some(lay);
                 true
             }
             None => false,
@@ -4613,14 +4650,15 @@ impl WebView {
             return Vec::new();
         }
         let layout_w = self.css_viewport_width() as f32;
-        if self.linked_layout.is_none() {
-            self.linked_layout = Some(feather_layout::layout(
+        if self.linked_layout.borrow().is_none() {
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
                 &self.document,
                 &self.styles,
                 layout_w,
             ));
         }
-        let Some(lay) = self.linked_layout.as_ref() else {
+        let guard = self.linked_layout.borrow();
+        let Some(lay) = guard.as_ref() else {
             return Vec::new();
         };
         let mut by_node: HashMap<feather_dom::NodeId, Vec<usize>> = HashMap::new();
