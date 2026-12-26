@@ -1012,6 +1012,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): Swift compilation/link, mic permission + on-device dictation, scanner presentation/permissions, downloads tap flow, X3 protocol. Phone runs `d15b639`; CI `ios-simulator` (build + typecheck) remains the proof path when builds resume.
 - Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host (mic/scan need device); then X3 quiet-machine.
 
+### E-078 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (Dead-seam wiring: nativeSetSize resize + https truth + JNI reload + history cap; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `95909ed` (E-077) plus this tick. **NOT verified: zero CI/cargo/gradle/xcodebuild runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean; seam audit (Kotlin 33 externals = JNI 33 defs, 0 missing either direction; iOS C 32 = Swift 32).
+- Result (code landed, unverified): audit found three dead seams and wired them: (1) `nativeSetSize` declared in Kotlin and applied to every tab on `ImageView` layout change (`OnGlobalLayoutListener`, guarded, renders once) \u2014 previously JNI-only. (2) `nativeGetHttpsOnly` is now the toggle truth (engine wins on drift) instead of flipping a stale local. (3) `reloadActive` tries JNI `nativeReload`+render first (shell re-load remains fallback). (4) In-memory `globalHistory` capped at 200 at record time (persist already capped). `nativeRender` remains declaration-only by design (legacy sentinel; `nativeRenderInto` is the render path, documented in both seams). All rows **IN_PROGRESS** \u2014 **no PASS claimed**.
+- NOT verified (honest): Kotlin/Rust/Swift compilation on any target, resize rendering on rotation, toggle truth under drift, X3 protocol. Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |

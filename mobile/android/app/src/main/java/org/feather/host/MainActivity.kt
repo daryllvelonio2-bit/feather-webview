@@ -549,6 +549,19 @@ class MainActivity : Activity() {
             if (tabs.isEmpty()) openTab()
         }
 
+        root.viewTreeObserver.addOnGlobalLayoutListener {
+            val w = imageView?.width?.takeIf { it > 0 } ?: 0
+            val h = imageView?.height?.takeIf { it > 0 } ?: 0
+            if (w > 0 && h > 0 && (w != surfaceWidthPx || h != surfaceHeightPx)) {
+                surfaceWidthPx = w
+                surfaceHeightPx = h
+                for (tab in tabs) {
+                    if (tab.handle != 0L) nativeSetSize(tab.handle, w, h)
+                }
+                if (!isHome()) render()
+            }
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -857,7 +870,11 @@ class MainActivity : Activity() {
         if (isHome()) return
         val url = tab.url.trim()
         if (url.isBlank() || url == HOME_URL) return
-        loadUrlDirect(url)
+        if (nativeReload(tab.handle) == 0) {
+            render()
+        } else {
+            loadUrlDirect(url)
+        }
     }
 
     private fun copyCurrentUrl() {
@@ -955,7 +972,7 @@ class MainActivity : Activity() {
 
     private fun toggleHttpsOnly() {
         val tab = activeTab ?: return
-        httpsOnly = !httpsOnly
+        httpsOnly = nativeGetHttpsOnly(tab.handle) != 1
         savePrefs()
         nativeSetHttpsOnly(tab.handle, if (httpsOnly) 1 else 0)
         Toast.makeText(
@@ -1258,6 +1275,7 @@ class MainActivity : Activity() {
         trackersBlocked += 1
         if (url.isNotBlank() && url != HOME_URL && !tab.isPrivate) {
             globalHistory.add(url)
+            while (globalHistory.size > 200) globalHistory.removeAt(0)
             persistHistory()
             refreshRecents()
         }
@@ -1920,6 +1938,7 @@ class MainActivity : Activity() {
     private external fun nativeDownloads(handle: Long): String?
     private external fun nativeFindRects(handle: Long): String?
     private external fun nativeFetchBytes(handle: Long, url: String): ByteArray?
+    private external fun nativeSetSize(handle: Long, width: Int, height: Int): Int
     private external fun nativeSetPaused(handle: Long, paused: Int): Int
     private external fun nativeTouchScroll(handle: Long, dy: Int): Int
     private external fun nativeDestroy(handle: Long): Int
