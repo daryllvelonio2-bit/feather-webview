@@ -290,10 +290,45 @@ impl Document {
     }
 
     /// Concatenated text of a node subtree (document order).
+    ///
+    /// Lane 38 (A2/FR-A2, X3/FR-X2 lossless): exact-size this
+    /// subtree's text first (one counting walk over byte lengths,
+    /// no allocation) so the result is a single allocation instead
+    /// of geometric growth reallocations copying the accumulated
+    /// text on every `text_content` call (title, `<style>`/`<script>`
+    /// collection, inline layout, reader/find walks). Bytes and
+    /// document order are unchanged.
     pub fn text_content(&self, id: NodeId) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.text_content_len(id));
         self.collect_text(id, &mut out);
         out
+    }
+
+    /// Append this subtree's text to `out` (document order),
+    /// returning the number of bytes appended. Streaming form of
+    /// [`text_content`](Self::text_content) for callers that already
+    /// hold a buffer (e.g. `<style>` text collection), so no
+    /// intermediate `String` is built and copied. Stale ids and
+    /// text-free subtrees append nothing and return `0`.
+    pub fn append_text_content(&self, id: NodeId, out: &mut String) -> usize {
+        let before = out.len();
+        self.collect_text(id, out);
+        out.len() - before
+    }
+
+    /// Exact byte length of [`text_content`](Self::text_content)
+    /// for `id` (text-node payloads only, document order; stale
+    /// ids count 0). Counting walk only — allocates nothing.
+    fn text_content_len(&self, id: NodeId) -> usize {
+        let Ok(node) = self.node(id) else {
+            return 0;
+        };
+        match &node.data {
+            NodeData::Text(text) => text.len(),
+            _ => node.children.iter().fold(0usize, |acc, &child| {
+                acc.saturating_add(self.text_content_len(child))
+            }),
+        }
     }
 
     fn collect_text(&self, id: NodeId, out: &mut String) {
@@ -715,5 +750,48 @@ mod tests {
         let mut ev = Event::new("click", true);
         cloned.dispatch_event(div, &mut ev).expect("dispatch");
         assert!(!ev.default_prevented);
+    }
+
+    #[test]
+    fn lane38_text_content_exact_and_streaming_lossless() {
+        // Lane 38 (A2/FR-A2, X3/FR-X2): exact-sized text_content and
+        // the streaming append_text_content are byte-identical to
+        // the legacy String::new()+grow collection, including the
+        // counted length, multi-byte text, empty/stale ids, and
+        // text-free (comment/element-only) subtrees.
+        let mut doc = Document::new();
+        let div = doc.append_element(0, "div", vec![]).expect("div");
+        let p = doc.append_element(div, "p", vec![]).expect("p");
+        doc.append_text(p, "Hello, ").expect("text1");
+        let span = doc.append_element(div, "span", vec![]).expect("span");
+        doc.append_text(span, "wörld 🦀").expect("text2");
+        doc.append_child(div, NodeData::Comment("excluded".into()))
+            .expect("comment");
+        let empty_el = doc.append_element(div, "br", vec![]).expect("empty");
+
+        let expected = "Hello, wörld 🦀";
+        assert_eq!(doc.text_content(div), expected);
+        assert_eq!(doc.text_content_len(div), expected.len());
+        assert_eq!(doc.text_content_len(99), 0);
+        assert_eq!(doc.text_content(99), "");
+        assert_eq!(doc.text_content(empty_el), "");
+        assert_eq!(doc.text_content_len(empty_el), 0);
+
+        // Streaming form: appends in place, returns bytes appended,
+        // and is byte-identical to text_content.
+        let mut buf = String::from("[");
+        let n = doc.append_text_content(div, &mut buf);
+        assert_eq!(n, expected.len());
+        buf.push(']');
+        assert_eq!(buf, format!("[{expected}]"));
+        assert_eq!(doc.append_text_content(empty_el, &mut buf), 0);
+        assert_eq!(doc.append_text_content(99, &mut buf), 0);
+        assert_eq!(buf, format!("[{expected}]"));
+        // Title still resolves through the exact-size path.
+        let mut doc2 = Document::new();
+        let head = doc2.append_element(0, "head", vec![]).expect("head");
+        let title = doc2.append_element(head, "title", vec![]).expect("title");
+        doc2.append_text(title, "Exact").expect("title text");
+        assert_eq!(doc2.title().as_deref(), Some("Exact"));
     }
 }

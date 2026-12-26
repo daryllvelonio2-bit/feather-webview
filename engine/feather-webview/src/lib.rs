@@ -2589,7 +2589,9 @@ impl WebView {
         let mut css_text = String::new();
         fn collect_css(doc: &feather_dom::Document, id: feather_dom::NodeId, out: &mut String) {
             if doc.tag_name(id) == "style" {
-                out.push_str(&doc.text_content(id));
+                // Lane 38: stream straight into the stylesheet
+                // buffer (no intermediate String per <style>).
+                doc.append_text_content(id, out);
                 out.push('\n');
             }
             for &child in doc.children_of(id) {
