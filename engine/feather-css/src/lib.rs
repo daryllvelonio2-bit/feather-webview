@@ -4086,6 +4086,8 @@ hr { border-top-width: 1px; border-top-style: solid; border-top-color: #d0d7de; 
 blockquote { margin-left: 16px; margin-right: 16px; color: #57606a; } \
 pre { background-color: #f6f8fa; padding: 8px; } \
 code { background-color: #f6f8fa; } \
+input, textarea { display: inline-block; border: 1px solid #8c959f; padding: 6px; min-width: 120px; min-height: 22px; background-color: #ffffff; color: #1f2328; border-radius: 4px; } \
+button { display: inline-block; border: 1px solid #8c959f; padding: 6px; background-color: #f6f8fa; color: #1f2328; border-radius: 4px; } \
 ";
 
 /// Built-in UA stylesheet, parsed once per process (lane 53).

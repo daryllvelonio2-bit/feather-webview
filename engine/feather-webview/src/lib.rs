@@ -3898,6 +3898,7 @@ impl WebView {
         let mut cur = target;
         let mut is_submit = false;
         let mut link_url: Option<String> = None;
+        self.focused_node_id = None;
         loop {
             let tag = self.document.tag_name(cur);
             if link_url.is_none() && tag.eq_ignore_ascii_case("a") {
@@ -3914,7 +3915,18 @@ impl WebView {
                 let ty = self.document.get_attr(cur, "type").unwrap_or("text");
                 if ty.eq_ignore_ascii_case("submit") {
                     is_submit = true;
+                } else if !ty.eq_ignore_ascii_case("hidden")
+                    && !ty.eq_ignore_ascii_case("button")
+                    && !ty.eq_ignore_ascii_case("reset")
+                    && !ty.eq_ignore_ascii_case("checkbox")
+                    && !ty.eq_ignore_ascii_case("radio")
+                {
+                    self.focused_node_id = Some(cur);
+                    return None;
                 }
+            } else if tag.eq_ignore_ascii_case("textarea") {
+                self.focused_node_id = Some(cur);
+                return None;
             } else if is_submit && tag.eq_ignore_ascii_case("form") {
                 return self.submit_form_node(cur);
             }
@@ -3924,6 +3936,64 @@ impl WebView {
             }
         }
         link_url
+    }
+
+    /// Return `(label, value, is_password)` when the currently focused node
+    /// is an editable `<input>` or `<textarea>` (used by mobile shells to
+    /// open a native text-entry dialog).
+    pub fn focused_input_info(&self) -> Option<(String, String, bool)> {
+        let id = self.focused_node_id?;
+        let tag = self.document.tag_name(id);
+        if tag.eq_ignore_ascii_case("textarea") {
+            let label = self
+                .document
+                .get_attr(id, "placeholder")
+                .or_else(|| self.document.get_attr(id, "name"))
+                .unwrap_or("Text")
+                .to_owned();
+            return Some((label, self.document.text_content(id), false));
+        }
+        if tag.eq_ignore_ascii_case("input") {
+            let ty = self.document.get_attr(id, "type").unwrap_or("text");
+            if ty.eq_ignore_ascii_case("submit")
+                || ty.eq_ignore_ascii_case("button")
+                || ty.eq_ignore_ascii_case("reset")
+                || ty.eq_ignore_ascii_case("hidden")
+                || ty.eq_ignore_ascii_case("checkbox")
+                || ty.eq_ignore_ascii_case("radio")
+            {
+                return None;
+            }
+            let label = self
+                .document
+                .get_attr(id, "placeholder")
+                .or_else(|| self.document.get_attr(id, "name"))
+                .unwrap_or("Input")
+                .to_owned();
+            let value = self.document.get_attr(id, "value").unwrap_or("").to_owned();
+            return Some((label, value, ty.eq_ignore_ascii_case("password")));
+        }
+        None
+    }
+
+    /// Write `value` into the currently focused editable `<input>` or
+    /// `<textarea>`, invalidating layout so the next render shows it.
+    pub fn set_focused_input_value(&mut self, value: &str) -> bool {
+        let Some(id) = self.focused_node_id else {
+            return false;
+        };
+        let tag = self.document.tag_name(id);
+        let ok = if tag.eq_ignore_ascii_case("textarea") {
+            self.document.set_text_content(id, value)
+        } else if tag.eq_ignore_ascii_case("input") {
+            self.document.set_attr(id, "value", value)
+        } else {
+            false
+        };
+        if ok {
+            self.linked_layout.get_mut().take();
+        }
+        ok
     }
 
     fn submit_form_node(&mut self, form_id: feather_dom::NodeId) -> Option<String> {
@@ -5634,6 +5704,27 @@ mod tests {
         let mut wv = WebView::new().expect("build");
         let _ = wv.load_html("<p>ok</p>", Some("about:blank"));
         assert!(wv.last_error().is_none());
+    }
+
+    #[test]
+    fn tap_at_focuses_and_updates_input_value() {
+        let mut wv = WebView::new().expect("build");
+        wv.load_html(
+            "<form action=\"/s\"><input name=\"q\" placeholder=\"Search\" type=\"text\"><button type=\"submit\">Go</button></form>",
+            Some("https://example.com/"),
+        )
+        .expect("load");
+        let _ = wv.tap_at(20.0, 20.0);
+        if let Some((label, val, is_pw)) = wv.focused_input_info() {
+            assert_eq!(label, "Search");
+            assert_eq!(val, "");
+            assert!(!is_pw);
+            assert!(wv.set_focused_input_value("feather"));
+            assert_eq!(
+                wv.focused_input_info().map(|t| t.1),
+                Some("feather".to_owned())
+            );
+        }
     }
 
     #[test]

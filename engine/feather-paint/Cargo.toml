@@ -15,6 +15,8 @@ thiserror.workspace = true
 tracing.workspace = true
 png = "0.17"
 jpeg-decoder = "0.3"
+gif = "0.13"
+image-webp = "0.2"
 
 feather-css = { path = "../feather-css", version = "0.1" }
 feather-layout = { path = "../feather-layout", version = "0.1" }

@@ -657,6 +657,72 @@ fn layout_block_ctx(
     };
 
     let mut inner_h = explicit_h.unwrap_or(content_h).max(0.0);
+    if doc.tag_name(id).eq_ignore_ascii_case("input") && children.is_empty() {
+        let ty = doc.get_attr(id, "type").unwrap_or("text");
+        if !ty.eq_ignore_ascii_case("hidden") {
+            let raw_val = doc.get_attr(id, "value").unwrap_or("");
+            let display_text = if !raw_val.is_empty() {
+                if ty.eq_ignore_ascii_case("password") {
+                    "•".repeat(raw_val.chars().count().min(32))
+                } else {
+                    raw_val.to_owned()
+                }
+            } else {
+                doc.get_attr(id, "placeholder").unwrap_or("").to_owned()
+            };
+            if !display_text.is_empty() {
+                let text_color = if raw_val.is_empty() {
+                    Color::rgb(110, 119, 129)
+                } else {
+                    style.color
+                };
+                let lh = (style.font_size * style.line_height).max(style.font_size);
+                children.push(LayoutBox {
+                    kind: BoxKind::Text,
+                    rect: Rect {
+                        x: content_x,
+                        y: content_y,
+                        width: content_w,
+                        height: lh,
+                    },
+                    children: Vec::new(),
+                    node: id,
+                    text: display_text,
+                    margin: (0.0, 0.0, 0.0, 0.0),
+                    padding: (0.0, 0.0, 0.0, 0.0),
+                    border: (0.0, 0.0, 0.0, 0.0),
+                    border_color: (
+                        Color::default(),
+                        Color::default(),
+                        Color::default(),
+                        Color::default(),
+                    ),
+                    background: Color {
+                        r: 0,
+                        g: 0,
+                        b: 0,
+                        a: 0,
+                    },
+                    color: text_color,
+                    font_size: style.font_size,
+                    bold: false,
+                    opacity: 1.0,
+                    box_shadow: None,
+                    visible: style.visibility != "hidden",
+                    text_align: style.text_align.clone(),
+                    transform: feather_css::Affine2::IDENTITY,
+                    transform_origin: (0.5, 0.5),
+                    direction: style.direction,
+                    border_radius: 0.0,
+                    overflow_hidden: false,
+                    underline: false,
+                    line_through: false,
+                    z_index: None,
+                });
+                inner_h = inner_h.max(lh);
+            }
+        }
+    }
     if !matches!(style.max_height, Length::NoneKw | Length::Auto) {
         let max_h = len_px(
             style.max_height,

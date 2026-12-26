@@ -1681,8 +1681,12 @@ class MainActivity : Activity() {
                     val sy = downY
                     engineExec.execute {
                         if (tab.destroyed || tab.loading) return@execute
-                        val url = synchronized(tab.engineLock) {
-                            if (tab.destroyed) null else nativeTapAt(tab.handle, sx, sy)
+                        val url: String?
+                        val inputInfo: String?
+                        synchronized(tab.engineLock) {
+                            if (tab.destroyed) return@execute
+                            url = nativeTapAt(tab.handle, sx, sy)
+                            inputInfo = if (url.isNullOrBlank()) nativeFocusedInput(tab.handle) else null
                         }
                         runOnUiThread {
                             if (tab.destroyed) return@runOnUiThread
@@ -1693,6 +1697,9 @@ class MainActivity : Activity() {
                                 syncAddressBar()
                                 updateChrome()
                                 render()
+                                if (!inputInfo.isNullOrBlank()) {
+                                    showPageInputDialog(tab, inputInfo)
+                                }
                             }
                         }
                     }
@@ -1701,6 +1708,34 @@ class MainActivity : Activity() {
             MotionEvent.ACTION_CANCEL -> lastTouchRawY = null
         }
         return false
+    }
+
+    private fun showPageInputDialog(tab: Tab, raw: String) {
+        val parts = raw.split("\n", limit = 3)
+        val isPassword = parts.getOrNull(0) == "1"
+        val label = parts.getOrNull(1).orEmpty().ifBlank { "Input" }
+        val current = parts.getOrNull(2).orEmpty()
+        val edit = EditText(this).apply {
+            setText(current)
+            hint = label
+            setSelection(text.length)
+            if (isPassword) {
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(label)
+            .setView(edit)
+            .setPositiveButton("Done") { _, _ ->
+                val value = edit.text.toString()
+                synchronized(tab.engineLock) {
+                    if (!tab.destroyed) nativeSetFocusedInput(tab.handle, value)
+                }
+                render()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showTextScaleDialog() {
@@ -2033,6 +2068,8 @@ class MainActivity : Activity() {
     private external fun nativeImeCommit(handle: Long, text: String): Int
     private external fun nativeLinkAt(handle: Long, x: Float, y: Float): String?
     private external fun nativeTapAt(handle: Long, x: Float, y: Float): String?
+    private external fun nativeFocusedInput(handle: Long): String?
+    private external fun nativeSetFocusedInput(handle: Long, value: String): Int
     private external fun nativeSetTextScale(handle: Long, scale: Float): Int
     private external fun nativeSetZoom(handle: Long, scale: Float): Int
     private external fun nativeGetZoom(handle: Long): Float

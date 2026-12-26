@@ -299,6 +299,55 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeFocusedInput(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let Some((label, value, is_pw)) = webview.focused_input_info() else {
+            return std::ptr::null_mut();
+        };
+        let payload = format!("{}\n{}\n{}", if is_pw { "1" } else { "0" }, label, value);
+        match env.new_string(payload) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetFocusedInput(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    value: jstring,
+) -> jint {
+    let Some(value) = jstring_to_string(&mut env, value) else {
+        return -1;
+    };
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        if webview.set_focused_input_value(&value) {
+            0
+        } else {
+            -3
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeTapAt(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,

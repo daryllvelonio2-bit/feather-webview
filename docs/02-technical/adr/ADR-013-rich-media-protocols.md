@@ -1,6 +1,6 @@
 # ADR-013: Rich media, compression, and HTTP/2 dependencies (PROPOSED)
 
-- Status: Proposed (2026-12-26)
+- Status: Partially Accepted (2026-12-26) — `gif = "0.13"` and `image-webp = "0.2"` accepted for `feather-paint`; `resvg`, `brotli`, `h2`, and `rustybuzz` remain deferred pending budget review.
 - Context: Real-world websites (GitHub, Wikipedia, MDN, Substack, NYTimes, YouTube) rely on **WebP/GIF/SVG** images, **Brotli/Zstd** HTTP content encoding, **HTTP/2** multiplexing, and **system font shaping / emoji**. Currently `feather-paint` decodes only PNG and JPEG, `feather-net` uses HTTP/1.1 + gzip only via `ureq` 3, and `feather-text` bundles Open Sans Regular/Bold via `fontdue`. Per `AGENTS.md §2.6` and `LEGAL.md §2`, every new dependency requires an ADR covering size, license, maintenance, and why-not-std before landing.
 - Candidate crates (all permissive under `deny.toml`):
   1. **GIF (`gif` 0.13):** MIT/Apache-2.0, ~80 KB stripped, pure Rust, zero unsafe required. Unblocks animated/static GIF icons and badges.

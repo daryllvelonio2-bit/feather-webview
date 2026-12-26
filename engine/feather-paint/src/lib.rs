@@ -16,7 +16,9 @@ pub mod pdf;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub use decode::{decode_image, decode_jpeg, decode_png, ImageData, MAX_DECODED_PIXELS};
+pub use decode::{
+    decode_gif, decode_image, decode_jpeg, decode_png, decode_webp, ImageData, MAX_DECODED_PIXELS,
+};
 use feather_css::Color;
 use feather_layout::{BoxKind, LayoutBox, Rect};
 pub use pdf::render_paint_list_pdf;
