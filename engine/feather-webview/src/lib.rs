@@ -2838,6 +2838,14 @@ impl WebView {
                         &self.protocol_handlers,
                     );
                 }
+                // Lane-60 follow-up fix: `self.document` now holds
+                // the adopted (script-mutated) document. The tail
+                // below used to overwrite it unconditionally with
+                // the pre-script parsed `doc`, silently discarding
+                // every page-script mutation (FR-B2) and desyncing
+                // document/styles/images. Point the tail at the
+                // adopted document instead — never overwrite it.
+                doc = std::mem::take(&mut self.document);
             }
         }
         // E2: drain page→host invokes queued by page scripts (and
