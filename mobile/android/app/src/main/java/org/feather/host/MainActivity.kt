@@ -253,7 +253,7 @@ class MainActivity : Activity() {
             ).apply { marginEnd = dp(4) },
         )
         pills.addView(iconBtn(R.drawable.ic_history_placeholder, "History") {
-            placeholder("History")
+            showHistory()
         })
 
         // Spaces chips
@@ -374,7 +374,7 @@ class MainActivity : Activity() {
         val aaFloat = text("Aa", 15f).apply {
             background = resources.getDrawable(R.drawable.bg_aa, theme)
             setPadding(dp(10), dp(5), dp(10), dp(5))
-            setOnClickListener { placeholder("Reader settings") }
+            setOnClickListener { showTextScaleDialog() }
         }
         readingFloatRow?.addView(aaFloat)
         val floatCenter = LinearLayout(this).apply {
@@ -464,7 +464,7 @@ class MainActivity : Activity() {
         val aaTop = text("Aa", 12f).apply {
             background = resources.getDrawable(R.drawable.bg_aa, theme)
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            setOnClickListener { placeholder("Reader settings") }
+            setOnClickListener { showTextScaleDialog() }
         }
         readingTop?.addView(aaTop, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1078,25 +1078,80 @@ class MainActivity : Activity() {
 
     // --- Page surface: touch scroll (M1) + render -----------------------
 
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var dragged: Boolean = false
+
     private fun onPageTouch(event: MotionEvent): Boolean {
         val tab = activeTab ?: return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 lastTouchRawY = event.rawY
+                downX = event.x
+                downY = event.y
+                dragged = false
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 val last = lastTouchRawY
                 lastTouchRawY = event.rawY
+                if (last != null && kotlin.math.abs(event.rawY - last) > 2f) {
+                    dragged = true
+                }
                 if (last != null) {
                     nativeTouchScroll(tab.handle, (last - event.rawY).toInt())
                     render()
                 }
                 return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> lastTouchRawY = null
+            MotionEvent.ACTION_UP -> {
+                lastTouchRawY = null
+                if (!dragged) {
+                    val loc = IntArray(2)
+                    imageView?.getLocationOnScreen(loc)
+                    val sx = downX
+                    val sy = downY
+                    val url = nativeLinkAt(tab.handle, sx, sy)
+                    if (!url.isNullOrBlank()) {
+                        loadUrlDirect(url)
+                    }
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> lastTouchRawY = null
         }
         return false
+    }
+
+    private fun showTextScaleDialog() {
+        val tab = activeTab ?: return
+        val labels = arrayOf("100%", "125%", "150%", "175%", "200%")
+        val scales = floatArrayOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+        AlertDialog.Builder(this)
+            .setTitle("Text size")
+            .setItems(labels) { _, which ->
+                if (nativeSetTextScale(tab.handle, scales[which]) == 0) render()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showHistory() {
+        val tab = activeTab ?: return
+        val entries = (tab.history + listOf(tab.url))
+            .filter { it.isNotBlank() && it != HOME_URL }
+            .distinct()
+            .reversed()
+        if (entries.isEmpty()) {
+            Toast.makeText(this, "No history yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("History")
+            .setItems(entries.toTypedArray()) { _, which ->
+                loadUrlDirect(entries[which])
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun render() {
@@ -1162,6 +1217,8 @@ class MainActivity : Activity() {
     private external fun nativeCurrentUrl(handle: Long): String?
     private external fun nativeTitle(handle: Long): String?
     private external fun nativeRenderInto(handle: Long, out: ByteArray): Int
+    private external fun nativeLinkAt(handle: Long, x: Float, y: Float): String?
+    private external fun nativeSetTextScale(handle: Long, scale: Float): Int
     private external fun nativeSetPaused(handle: Long, paused: Int): Int
     private external fun nativeTouchScroll(handle: Long, dy: Int): Int
     private external fun nativeDestroy(handle: Long): Int

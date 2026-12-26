@@ -3372,6 +3372,83 @@ impl WebView {
         self.current_url.as_deref()
     }
 
+    /// Resolve `href` against the current URL (RFC 3986 subset used by
+    /// the loader: absolute, root-relative, and relative paths).
+    /// Returns the absolute URL, or `None` for empty/fragment-only
+    /// hrefs. Hosts use this to turn a hit-tested link into a load.
+    pub fn resolve_url(&self, href: &str) -> Option<String> {
+        let href = href.trim();
+        if href.is_empty() || href.starts_with('#') {
+            return None;
+        }
+        if href.contains("://") {
+            return Some(href.to_owned());
+        }
+        let base = self.current_url.as_deref()?;
+        let (scheme, rest) = base.split_once("://")?;
+        let (authority, path) = match rest.split_once('/') {
+            Some((auth, p)) => (auth, format!("/{p}")),
+            None => (rest, "/".to_owned()),
+        };
+        if let Some(stripped) = href.strip_prefix("//") {
+            return Some(format!("{scheme}://{stripped}"));
+        }
+        if href.starts_with('/') {
+            return Some(format!("{scheme}://{authority}{href}"));
+        }
+        let dir_end = path.rfind('/')?;
+        let mut out = format!("{scheme}://{authority}{}", &path[..=dir_end]);
+        out.push_str(href);
+        Some(out)
+    }
+
+    /// Hit-test a surface point (`x`, `y` in device px) against the
+    /// last layout and return the nearest enclosing link target:
+    /// the resolved `href` of the closest ancestor `<a>` (or the
+    /// element itself) whose laid-out box contains the point.
+    /// The point is in surface coords; page-space `y` adds the
+    /// current scroll offset (zoom-adjusted like paint). Returns
+    /// `None` when nothing linked contains the point. Hosts call
+    /// this on tap-up (not drags) to navigate.
+    pub fn link_at(&self, x: f32, y: f32) -> Option<String> {
+        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+            return None;
+        }
+        let layout_w = self.css_viewport_width() as f32;
+        let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
+        let page_x = x / self.zoom;
+        let page_y = y / self.zoom + self.scroll_y;
+        let mut best: Option<(feather_dom::NodeId, f32)> = None;
+        fn walk(
+            bx: &feather_layout::LayoutBox,
+            px: f32,
+            py: f32,
+            best: &mut Option<(feather_dom::NodeId, f32)>,
+        ) {
+            let r = bx.rect;
+            if px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height {
+                let area = r.width.saturating_mul(r.height);
+                let dominated = best.is_none_or(|(_, a)| area <= a);
+                if dominated {
+                    *best = Some((bx.node, area));
+                }
+            }
+            for child in &bx.children {
+                walk(child, px, py, best);
+            }
+        }
+        walk(&lay.root, page_x, page_y, &mut best);
+        let mut node = best?.0;
+        loop {
+            if self.document.tag_name(node).eq_ignore_ascii_case("a") {
+                if let Some(href) = self.document.get_attr(node, "href") {
+                    return self.resolve_url(href);
+                }
+            }
+            node = self.document.parent_of(node)?;
+        }
+    }
+
     /// Answer a [`WebViewEvent::PermissionRequested`] (F5,
     /// SECURITY §6).
     ///

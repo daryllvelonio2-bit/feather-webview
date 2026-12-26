@@ -15,7 +15,7 @@ use std::panic::AssertUnwindSafe;
 
 use feather_webview::{WebView, WebViewBuilder};
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jbyteArray, jint, jlong, jstring};
+use jni::sys::{jbyteArray, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
 
 /// Wrap a [`WebView`] for JNI lifetime. Leaked intentionally: the Activity
@@ -267,6 +267,50 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
         // reinterpret the byte slice via chunk copy.
         let signed: Vec<i8> = rgba[..len as usize].iter().map(|b| *b as i8).collect();
         let _ = env.set_byte_array_region(&out, 0, &signed);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeLinkAt(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    x: jfloat,
+    y: jfloat,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        match webview.link_at(x, y) {
+            Some(url) => match env.new_string(url) {
+                Ok(s) => s.into_raw(),
+                Err(_) => std::ptr::null_mut(),
+            },
+            None => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetTextScale(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    scale: jfloat,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.set_text_scale(scale);
         0
     })
 }
