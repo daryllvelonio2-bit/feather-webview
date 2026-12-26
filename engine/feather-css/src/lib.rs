@@ -297,6 +297,9 @@ pub enum Clear {
 pub enum Position {
     Static,
     Relative,
+    Absolute,
+    Fixed,
+    Sticky,
 }
 
 /// `flex-direction` computed value.
@@ -846,6 +849,12 @@ impl Position {
             Some(Self::Static)
         } else if kw_eq(v, "relative") {
             Some(Self::Relative)
+        } else if kw_eq(v, "absolute") {
+            Some(Self::Absolute)
+        } else if kw_eq(v, "fixed") {
+            Some(Self::Fixed)
+        } else if kw_eq(v, "sticky") {
+            Some(Self::Sticky)
         } else {
             None
         }
@@ -2923,7 +2932,7 @@ fn extract_gradient_color(value: &str) -> Option<Color> {
     let idx = lower.find("gradient(")?;
     let inner = value[idx + 9..].split(')').next().unwrap_or("");
     for part in inner.split(',') {
-        let tok = part.trim().split_whitespace().next().unwrap_or("");
+        let tok = part.split_whitespace().next().unwrap_or("");
         if let Some(c) = parse_color(tok) {
             return Some(c);
         }
