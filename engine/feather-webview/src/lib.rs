@@ -404,12 +404,100 @@ fn tag_eq_any(tag: &str, candidates: &[&str]) -> bool {
 /// are `str::split_whitespace`'s (`char::is_whitespace`), unchanged.
 fn collapse_whitespace(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    push_collapsed_whitespace(&mut out, text);
+    out
+}
+
+/// Append `text` with whitespace collapsed (`split_whitespace().join(" ")`)
+/// into `out` (lane 26): same single pass as [`collapse_whitespace`],
+/// but streaming into the caller's buffer so subtree text never
+/// materializes as a full intermediate String. Separator rule: exactly
+/// one ASCII space between non-whitespace runs, nothing leading/trailing.
+/// Callers continuing a shared buffer across segments use
+/// [`push_collapsed_subtree_text`], which carries the token state.
+fn push_collapsed_whitespace(out: &mut String, text: &str) {
     for (i, part) in text.split_whitespace().enumerate() {
         if i > 0 {
             out.push(' ');
         }
         out.push_str(part);
     }
+}
+
+/// Append the collapsed text of `id`'s subtree directly into `out`
+/// (lane 26): walks every descendant text node in document order and
+/// collapses whitespace as if the subtree text were one concatenated
+/// string. Byte-identical to `collapse_whitespace(&doc.text_content(id))`:
+/// the separator/token-boundary state is carried across text-node
+/// boundaries, so a token split across siblings (`"ab"` + `"cd"` →
+/// `"abcd"`) or whitespace split across siblings (`"a "` + `" b"` →
+/// `"a b"`) collapses exactly like the joined form. No intermediate
+/// subtree String is built; only the result in `out` allocates.
+fn push_collapsed_subtree_text(
+    out: &mut String,
+    doc: &feather_dom::Document,
+    id: feather_dom::NodeId,
+) {
+    fn walk(
+        doc: &feather_dom::Document,
+        id: feather_dom::NodeId,
+        out: &mut String,
+        emitted_any: &mut bool,
+        prev_ws: &mut bool,
+    ) {
+        let Ok(node) = doc.node(id) else { return };
+        match &node.data {
+            feather_dom::NodeData::Text(t) => {
+                if t.is_empty() {
+                    return;
+                }
+                // Continuation only for a run starting at byte 0 when
+                // the previous text char (possibly in an earlier node)
+                // was non-whitespace. `prev_ws` starts `true`, so the
+                // very first run never continues.
+                let continues = !*prev_ws;
+                let mut run_start: Option<usize> = None;
+                let mut first_run = true;
+                for (i, ch) in t.char_indices() {
+                    if ch.is_whitespace() {
+                        if let Some(start) = run_start.take() {
+                            if !(first_run && continues) && *emitted_any {
+                                out.push(' ');
+                            }
+                            out.push_str(&t[start..i]);
+                            *emitted_any = true;
+                            first_run = false;
+                        }
+                    } else if run_start.is_none() {
+                        run_start = Some(i);
+                    }
+                }
+                if let Some(start) = run_start {
+                    if !(first_run && continues) && *emitted_any {
+                        out.push(' ');
+                    }
+                    out.push_str(&t[start..]);
+                    *emitted_any = true;
+                }
+                *prev_ws = t.chars().last().is_some_and(char::is_whitespace);
+            }
+            _ => {
+                for &child in doc.children_of(id) {
+                    walk(doc, child, out, emitted_any, prev_ws);
+                }
+            }
+        }
+    }
+    let mut emitted_any = false;
+    let mut prev_ws = true;
+    walk(doc, id, out, &mut emitted_any, &mut prev_ws);
+}
+
+/// Collapsed-whitespace text of a subtree without materializing the
+/// raw concatenation (lane 26): allocates only the result.
+fn collapsed_subtree_text(doc: &feather_dom::Document, id: feather_dom::NodeId) -> String {
+    let mut out = String::new();
+    push_collapsed_subtree_text(&mut out, doc, id);
     out
 }
 
@@ -844,25 +932,58 @@ impl ReaderDocument {
         out.trim_end().to_string()
     }
     pub fn to_html(&self) -> String {
-        let esc = |s: &str| {
-            s.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-        };
+        // Block text streams escaped straight into the output buffer
+        // (lane 26): the old closure built up to three chained
+        // `replace` copies per block (one per `&`/`<`/`>`) plus a
+        // `format!` string per block. `push_escape_html` escapes `"`
+        // too, which the old closure never did — a quote inside block
+        // text is inert inside element content, but emitting `&quot;`
+        // would change the bytes. So escape exactly `&`, `<`, `>` in
+        // one streaming pass here (same `&`-first-in-effect rule: the
+        // output is never re-scanned).
+        fn push_reader_escape(out: &mut String, s: &str) {
+            let mut run_start = 0usize;
+            for (i, ch) in s.char_indices() {
+                let esc = match ch {
+                    '&' => "&amp;",
+                    '<' => "&lt;",
+                    '>' => "&gt;",
+                    _ => continue,
+                };
+                out.push_str(&s[run_start..i]);
+                out.push_str(esc);
+                run_start = i + ch.len_utf8();
+            }
+            out.push_str(&s[run_start..]);
+        }
         let mut h = String::from("<!doctype html><html><head><meta charset=\"utf-8\"><style>body{font-family:serif;max-width:38em;margin:2em auto;line-height:1.6;padding:0 1em}h1{font-size:1.6em}blockquote{border-left:3px solid #888;margin-left:0;padding-left:1em;color:#444}</style></head><body>");
         if !self.title.is_empty() {
-            h.push_str(&format!("<h1>{}</h1>", esc(&self.title)));
+            h.push_str("<h1>");
+            push_reader_escape(&mut h, &self.title);
+            h.push_str("</h1>");
         }
         for b in &self.blocks {
             match b {
                 ReaderBlock::Heading { level, text } => {
                     let lvl = (*level).clamp(2, 6);
-                    h.push_str(&format!("<h{lvl}>{}</h{lvl}>", esc(text)));
+                    h.push_str(&format!("<h{lvl}>"));
+                    push_reader_escape(&mut h, text);
+                    h.push_str(&format!("</h{lvl}>"));
                 }
-                ReaderBlock::Paragraph(t) => h.push_str(&format!("<p>{}</p>", esc(t))),
-                ReaderBlock::ListItem(t) => h.push_str(&format!("<p>- {}</p>", esc(t))),
+                ReaderBlock::Paragraph(t) => {
+                    h.push_str("<p>");
+                    push_reader_escape(&mut h, t);
+                    h.push_str("</p>");
+                }
+                ReaderBlock::ListItem(t) => {
+                    h.push_str("<p>- ");
+                    push_reader_escape(&mut h, t);
+                    h.push_str("</p>");
+                }
                 ReaderBlock::Quote(t) => {
-                    h.push_str(&format!("<blockquote>{}</blockquote>", esc(t)))
+                    h.push_str("<blockquote>");
+                    push_reader_escape(&mut h, t);
+                    h.push_str("</blockquote>");
                 }
             }
         }
@@ -1414,8 +1535,9 @@ pub fn extract_reader(doc: &feather_dom::Document, title: Option<&str>) -> Reade
             && tag.as_bytes()[1].is_ascii_digit()
             && matches!(tag.as_bytes()[1], b'1'..=b'6')
         {
-            let text = doc.text_content(id);
-            let text = collapse_whitespace(&text);
+            // Lane 26: collapse the subtree in place instead of
+            // building `text_content` then a second collapsed copy.
+            let text = collapsed_subtree_text(doc, id);
             if !text.is_empty() {
                 let level = tag[1..].parse().unwrap_or(2);
                 blocks.push(ReaderBlock::Heading { level, text });
@@ -1426,8 +1548,7 @@ pub fn extract_reader(doc: &feather_dom::Document, title: Option<&str>) -> Reade
             || tag.eq_ignore_ascii_case("blockquote")
             || tag.eq_ignore_ascii_case("li")
         {
-            let text = doc.text_content(id);
-            let text = collapse_whitespace(&text);
+            let text = collapsed_subtree_text(doc, id);
             if text.len() >= 20 {
                 blocks.push(if tag.eq_ignore_ascii_case("blockquote") {
                     ReaderBlock::Quote(text)
@@ -1509,8 +1630,10 @@ fn a11y_name(doc: &feather_dom::Document, id: feather_dom::NodeId) -> String {
         }
         return String::new();
     }
-    let text = doc.text_content(id);
-    collapse_whitespace(&text)
+    // Lane 26: stream the collapsed subtree text directly; the old
+    // path built the raw concatenated String, then a second
+    // collapsed copy of it, for every a11y name.
+    collapsed_subtree_text(doc, id)
 }
 
 pub fn build_a11y_tree(
@@ -1555,8 +1678,7 @@ pub fn build_a11y_tree(
                 }
                 // Text-only generic leaves collapse to text on parent.
                 if role == "generic" && children.is_empty() {
-                    let text = doc.text_content(id);
-                    let text = collapse_whitespace(&text);
+                    let text = collapsed_subtree_text(doc, id);
                     if text.is_empty() {
                         return None;
                     }
@@ -5333,5 +5455,88 @@ mod tests {
             .expect("register");
         webview.load_url("APP://page").expect("load");
         assert_eq!(webview.title(), Some("Lane25"));
+    }
+
+    #[test]
+    fn lane26_collapsed_subtree_matches_joined_text() {
+        // The streaming subtree collapse (lane 26) must be
+        // byte-identical to collapse_whitespace(text_content(...)):
+        // tokens split across sibling text nodes stay whole, and
+        // whitespace split across siblings still separates tokens.
+        let mut webview = WebView::new().expect("build");
+        webview
+            .load_html(
+                concat!(
+                    "<div id=\"x\"><span>ab</span><span>cd</span></div>",
+                    "<div id=\"y\">a <span> b</span> c</div>",
+                    "<p id=\"z\">wide   <b>gap</b>\ttail</p>",
+                ),
+                None,
+            )
+            .expect("load");
+        let doc = webview.document();
+        fn find(doc: &feather_dom::Document, want: &str) -> feather_dom::NodeId {
+            fn walk(
+                doc: &feather_dom::Document,
+                id: feather_dom::NodeId,
+                want: &str,
+            ) -> Option<feather_dom::NodeId> {
+                if doc.get_attr(id, "id") == Some(want) {
+                    return Some(id);
+                }
+                for &ch in doc.children_of(id) {
+                    if let Some(f) = walk(doc, ch, want) {
+                        return Some(f);
+                    }
+                }
+                None
+            }
+            walk(doc, doc.document_node(), want).expect("node")
+        }
+        for want in ["x", "y", "z"] {
+            let node = find(doc, want);
+            assert_eq!(
+                collapsed_subtree_text(doc, node),
+                collapse_whitespace(&doc.text_content(node)),
+                "subtree #{want}"
+            );
+        }
+        // Split-token case pins the joined output exactly.
+        assert_eq!(collapsed_subtree_text(doc, find(doc, "x")), "abcd");
+        assert_eq!(collapsed_subtree_text(doc, find(doc, "y")), "a b c");
+        // Reader extraction over the same document keeps the collapsed
+        // heading/paragraph text (the p#z text is >= 20 chars collapsed).
+        let reader = extract_reader(doc, None);
+        assert!(reader.blocks.iter().any(|b| matches!(
+            b,
+            ReaderBlock::Paragraph(t) if t == "wide gap tail"
+        )));
+    }
+
+    #[test]
+    fn lane26_reader_html_escapes_without_quote_expansion() {
+        // Reader to_html streams escaped text (lane 26) with exactly
+        // the old &/< /> escaping: quotes in block text stay literal
+        // (the old chained-replace closure never escaped them), while
+        // & < > expand exactly as before and & is never re-scanned.
+        let doc = ReaderDocument {
+            title: "A \"B\" & <C>".to_owned(),
+            blocks: vec![
+                ReaderBlock::Paragraph("x &lt; y \"q\" <z>".to_owned()),
+                ReaderBlock::Quote("5 > 3 & 2 < 4".to_owned()),
+            ],
+        };
+        let html = doc.to_html();
+        assert!(html.contains("<h1>A \"B\" &amp; &lt;C&gt;</h1>"), "{html}");
+        assert!(
+            html.contains("<p>x &amp;lt; y \"q\" &lt;z&gt;</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<blockquote>5 &gt; 3 &amp; 2 &lt; 4</blockquote>"),
+            "{html}"
+        );
+        assert!(!html.contains("&quot;"), "quote expanded: {html}");
+        assert!(!html.contains("&amp;amp;"), "double escaped: {html}");
     }
 }
