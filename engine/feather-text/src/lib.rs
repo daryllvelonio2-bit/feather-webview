@@ -446,6 +446,86 @@ fn place_on_fresh_line(
     }
 }
 
+/// Wrap-prefix (lane 46): return the first greedy line of `text` as a
+/// borrowed slice + measured width, allocating nothing — the caller
+/// (feather-layout inline flush) advances by the consumed byte range
+/// itself instead of re-wrapping all remaining text (`wrap_text`)
+/// and `find`-ing the line text per line. Width is byte-identical to
+/// `wrap_text(..).first()` on the same input (same greedy loop:
+/// whitespace split, single-space packing, char-break for overlong
+/// words; empty/whitespace-only input yields `None`). The third
+/// return value is `true` when the slice is byte-identical to the
+/// legacy line text (every packed separator is exactly one `' '` and
+/// a char-broken head is a word prefix, both always substrings);
+/// when `false` the caller normalizes by joining the slice's words
+/// with single spaces (one allocation, exact legacy text) — the
+/// slice still spans the consumed range so the cursor advances
+/// identically either way.
+pub fn wrap_first_line<'t>(
+    text: &'t str,
+    font_size_px: f32,
+    bold: bool,
+    max_width: f32,
+) -> Option<(&'t str, f32, bool)> {
+    let max_width = if max_width > 0.0 {
+        max_width
+    } else {
+        f32::INFINITY
+    };
+    let space_w = measure_text(" ", font_size_px, bold);
+    let mut words = text.split_whitespace();
+    let first = words.next()?;
+    let first_start = text.len() - text.trim_start().len();
+    // Fresh-line placement of the first word (same char-break as
+    // `place_on_fresh_line`): if the word fits, it seeds the current
+    // line; otherwise its head is the first line.
+    let first_w = measure_text(first, font_size_px, bold);
+    if first_w > max_width {
+        let mut take = 0usize;
+        let mut acc = 0.0f32;
+        for (idx, ch) in first.char_indices() {
+            let cw = char_width(ch, font_size_px, bold);
+            if acc + cw > max_width && idx > 0 {
+                break;
+            }
+            acc += cw;
+            take = idx + ch.len_utf8();
+        }
+        if take == 0 {
+            take = first.chars().next().map(char::len_utf8).unwrap_or(0);
+            acc = measure_text(&first[..take], font_size_px, bold);
+        }
+        return Some((&first[..take], acc, true));
+    }
+    let mut end = first_start + first.len();
+    let mut width = first_w;
+    let mut prev_end = end;
+    let mut exact = true;
+    for word in words {
+        let word_w = measure_text(word, font_size_px, bold);
+        if width + space_w + word_w <= max_width {
+            // Words from `split_whitespace` are separated in `text`
+            // by the whitespace run preceding this word (legacy join
+            // collapses it to one space in the line text); the slice
+            // stays byte-identical to the legacy line only when that
+            // run is exactly one space.
+            let rest = &text[prev_end..];
+            let sep_len = rest.len() - rest.trim_start().len();
+            if sep_len != 1 || !rest.starts_with(' ') {
+                exact = false;
+            }
+            let word_start = prev_end + sep_len;
+            end = word_start + word.len();
+            width += space_w + word_w;
+            prev_end = end;
+        } else {
+            // Overflow: first line ends at the previous word's end.
+            break;
+        }
+    }
+    Some((&text[first_start..end], width, exact))
+}
+
 /// Greedy word wrap (COMPONENTS §feather-text, P0): split on whitespace,
 /// pack words until `max_width`, break long words by character.
 /// Empty input yields one empty line (height still counts).
