@@ -2767,6 +2767,124 @@ impl WebView {
                 }
             }
         }
+        // CSS `@import`: fetched sheets were concatenated above
+        // (and inline <style> text may itself `@import`). Resolve
+        // any remaining `@import url(...)`/`@import "..."` targets
+        // relative to the PAGE url (stylesheet-relative resolution
+        // for linked sheets is approximated to the page base — the
+        // common GitHub/MDN shape uses absolute or page-relative
+        // imports), fetch them through the loader, and splice their
+        // text in place — depth-capped, cycle-safe by URL set.
+        #[cfg(feature = "net")]
+        {
+            fn resolve_css_imports(
+                css: &str,
+                base_url: &str,
+                loader: &mut feather_net::Loader,
+                handlers: &HashMap<String, ProtocolHandler>,
+                https_only: bool,
+                depth: usize,
+                seen: &mut std::collections::HashSet<String>,
+            ) -> String {
+                if depth >= 4 {
+                    return css.to_string();
+                }
+                let mut out = String::with_capacity(css.len());
+                let mut rest = css;
+                loop {
+                    let lower = rest.to_ascii_lowercase();
+                    let Some(pos) = lower.find("@import") else {
+                        out.push_str(rest);
+                        break;
+                    };
+                    out.push_str(&rest[..pos]);
+                    let after = &rest[pos + 7..];
+                    // Read to the terminating ';' (an @import without
+                    // one is dropped through EOF — tolerant).
+                    let Some(semi) = after.find(';') else {
+                        break;
+                    };
+                    let stmt = after[..semi].trim();
+                    let target = extract_import_target(stmt);
+                    let consumed = pos + 7 + semi + 1;
+                    rest = &rest[consumed..];
+                    let Some(target) = target else {
+                        continue;
+                    };
+                    let target = target.trim();
+                    if target.is_empty() {
+                        continue;
+                    }
+                    let abs = if starts_with_ignore_case(target, "http://")
+                        || starts_with_ignore_case(target, "https://")
+                    {
+                        target.to_string()
+                    } else if let Some(a) = resolve_resource(base_url, target) {
+                        a
+                    } else if target.starts_with("data:") {
+                        target.to_string()
+                    } else {
+                        continue;
+                    };
+                    if (starts_with_ignore_case(base_url, "https://") || https_only)
+                        && starts_with_ignore_case(&abs, "http://")
+                    {
+                        continue;
+                    }
+                    if !seen.insert(abs.clone()) {
+                        continue; // cycle
+                    }
+                    let bytes =
+                        fetch_subresource(Some(loader), &abs, base_url, https_only, handlers);
+                    if let Some(bytes) = bytes {
+                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        let resolved = resolve_css_imports(
+                            &text,
+                            &abs,
+                            loader,
+                            handlers,
+                            https_only,
+                            depth + 1,
+                            seen,
+                        );
+                        out.push_str(&resolved);
+                        out.push('\n');
+                    }
+                }
+                out
+            }
+            fn extract_import_target(stmt: &str) -> Option<String> {
+                let s = stmt.trim();
+                if let Some(rest) = s.strip_prefix("url(").or_else(|| s.strip_prefix("URL(")) {
+                    let end = rest.find(')')?;
+                    let inner = rest[..end].trim().trim_matches(|c| c == '"' || c == '\'');
+                    return Some(inner.to_string());
+                }
+                let s = s.trim_matches(|c| c == '"' || c == '\'');
+                // `"path" media...` — take the quoted token only.
+                let first = s.split_whitespace().next().unwrap_or(s);
+                let first = first.trim_matches(|c| c == '"' || c == '\'');
+                if first.is_empty() {
+                    None
+                } else {
+                    Some(first.to_string())
+                }
+            }
+            if css_text.contains("@import") {
+                if let Some(loader) = self.loader.as_mut() {
+                    let mut seen = std::collections::HashSet::new();
+                    css_text = resolve_css_imports(
+                        &css_text,
+                        &url,
+                        loader,
+                        &self.protocol_handlers,
+                        self.https_only,
+                        0,
+                        &mut seen,
+                    );
+                }
+            }
+        }
         let stylesheet_snapshot = feather_css::parse_stylesheet_with_scheme_and_contrast(
             &css_text,
             self.size.0,
@@ -2792,6 +2910,7 @@ impl WebView {
         self.images = {
             #[cfg(feature = "net")]
             {
+                let viewport_w = self.css_viewport_width() as f32;
                 let loader_slot = self.loader.as_mut();
                 collect_images(
                     &doc,
@@ -2800,10 +2919,12 @@ impl WebView {
                     loader_slot,
                     self.https_only,
                     &self.protocol_handlers,
+                    viewport_w,
                 )
             }
             #[cfg(not(feature = "net"))]
             {
+                let viewport_w = self.css_viewport_width() as f32;
                 collect_images(
                     &doc,
                     &mut self.styles,
@@ -2811,6 +2932,7 @@ impl WebView {
                     None,
                     self.https_only,
                     &self.protocol_handlers,
+                    viewport_w,
                 )
             }
         };
@@ -2830,13 +2952,23 @@ impl WebView {
                 id: feather_dom::NodeId,
                 out: &mut Vec<ScriptRef>,
             ) {
-                // Skip non-executable types (module/json/etc.);
-                // empty/absent/text/javascript types run (B6 leg).
+                // Skip non-executable types (json/ld+json/etc.);
+                // empty/absent/text|application/javascript types run
+                // (B6 leg). `type="module"` scripts also run, evaluated
+                // as classic scripts: Boa module support aside, most
+                // module bundles are self-contained IIFE/transpiled
+                // payloads whose top-level `import`/`export` statements
+                // are already stripped by their bundlers — skipping
+                // them entirely (the previous behavior) left GitHub
+                // and most modern apps with zero executed JS. Any
+                // residual import/export syntax fails that one script
+                // (logged, never fatal) while siblings still run.
                 if doc.tag_name(id) == "script" {
                     let ty = doc.get_attr(id, "type").unwrap_or("").trim();
                     if ty.is_empty()
                         || ty.eq_ignore_ascii_case("text/javascript")
                         || ty.eq_ignore_ascii_case("application/javascript")
+                        || ty.eq_ignore_ascii_case("module")
                     {
                         if let Some(src) = doc.get_attr(id, "src").map(str::trim) {
                             if !src.is_empty() {
@@ -2886,13 +3018,16 @@ impl WebView {
                         }
                     }
                     if let Some(loader) = self.loader.as_mut() {
-                        loader.get_many_for_top_site(&batch, &url, 512 * 1024)
+                        loader.get_many_for_top_site(&batch, &url, 4 * 1024 * 1024)
                     } else {
                         HashMap::new()
                     }
                 };
-                const MAX_SINGLE_SCRIPT_BYTES: usize = 512 * 1024;
-                const MAX_TOTAL_SCRIPT_BYTES: usize = 1024 * 1024;
+                // Script budgets sized for real bundles: GitHub's
+                // entry chunks run 0.5–2 MB each. The caps still bound
+                // hostile-page memory (16 MB loader cap per fetch).
+                const MAX_SINGLE_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
+                const MAX_TOTAL_SCRIPT_BYTES: usize = 8 * 1024 * 1024;
                 let mut total_script_bytes = 0usize;
                 for entry in script_refs {
                     if total_script_bytes >= MAX_TOTAL_SCRIPT_BYTES {
@@ -3042,6 +3177,7 @@ impl WebView {
                 // document and mutates the disjoint `styles` map.
                 #[cfg(feature = "net")]
                 {
+                    let viewport_w = self.css_viewport_width() as f32;
                     let loader_slot = self.loader.as_mut();
                     self.images = collect_images(
                         &self.document,
@@ -3050,10 +3186,12 @@ impl WebView {
                         loader_slot,
                         self.https_only,
                         &self.protocol_handlers,
+                        viewport_w,
                     );
                 }
                 #[cfg(not(feature = "net"))]
                 {
+                    let viewport_w = self.css_viewport_width() as f32;
                     self.images = collect_images(
                         &self.document,
                         &mut self.styles,
@@ -3061,6 +3199,7 @@ impl WebView {
                         None,
                         self.https_only,
                         &self.protocol_handlers,
+                        viewport_w,
                     );
                 }
                 // Lane-60 follow-up fix: `self.document` now holds
@@ -4798,6 +4937,7 @@ impl WebView {
         let url = self.current_url.clone().unwrap_or_default();
         #[cfg(feature = "net")]
         {
+            let viewport_w = self.css_viewport_width() as f32;
             let loader_slot = self.loader.as_mut();
             self.images = collect_images(
                 &self.document,
@@ -4806,11 +4946,13 @@ impl WebView {
                 loader_slot,
                 self.https_only,
                 &self.protocol_handlers,
+                viewport_w,
             );
         }
         self.linked_layout.get_mut().take();
         #[cfg(not(feature = "net"))]
         {
+            let viewport_w = self.css_viewport_width() as f32;
             self.images = collect_images(
                 &self.document,
                 &mut self.styles,
@@ -4818,6 +4960,7 @@ impl WebView {
                 None,
                 self.https_only,
                 &self.protocol_handlers,
+                viewport_w,
             );
         }
     }
@@ -5540,94 +5683,417 @@ fn collect_images(
     loader: ImageLoader<'_>,
     https_only: bool,
     protocol_handlers: &HashMap<String, ProtocolHandler>,
+    viewport_width: f32,
 ) -> HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> {
+    // Gather (node, chosen-src) pairs first — `<img src>`/`srcset`,
+    // `<picture>` `<source>`, and CSS `background-image: url(...)`
+    // elements — then fetch them in one parallel batch through the
+    // loader (mirroring the stylesheet/script prefetch), and finally
+    // decode + inject intrinsic sizes. Chosen-src selection:
+    // `srcset` is honored (w-descriptor vs viewport width at 1x,
+    // x-descriptor vs DPR 1); `sizes` is ignored (1x default).
+    // `<picture>`: first `<source>` whose `media` matches (range
+    // syntax via the CSS media evaluator at the viewport width) and
+    // whose chosen srcset candidate decodes wins; the nested `<img>`
+    // is the fallback. Backgrounds paint behind their element's box
+    // (first `PaintOp::Image` for the node wins in paint order —
+    // backgrounds are inserted before children walk, see
+    // `build_paint_list_with_images` background handling in
+    // feather-paint: background fill emits first, then the image op).
     #[allow(clippy::too_many_arguments)]
-    fn walk(
+    fn walk_gather(
         doc: &feather_dom::Document,
         id: feather_dom::NodeId,
-        styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
-        base_url: &str,
-        loader: &mut ImageLoader<'_>,
-        https_only: bool,
-        protocol_handlers: &HashMap<String, ProtocolHandler>,
-        out: &mut HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
+        styles: &HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+        viewport_width: f32,
+        out: &mut Vec<(feather_dom::NodeId, String)>,
     ) {
-        if doc.tag_name(id) == "img" {
-            let src = doc.get_attr(id, "src").unwrap_or("");
-            #[cfg(feature = "net")]
-            let bytes = fetch_subresource(
-                loader.as_deref_mut(),
-                src,
-                base_url,
-                https_only,
-                protocol_handlers,
-            );
-            #[cfg(not(feature = "net"))]
-            let bytes = dispatch_protocol(protocol_handlers, src.trim())
-                .or_else(|| decode_data_uri(src))
-                .or_else(|| resolve_file_resource(src, base_url));
-            if let Some(bytes) = bytes {
-                if let Ok(data) = feather_paint::decode_image(&bytes) {
-                    let iw = data.width as f32;
-                    let ih = data.height as f32;
-                    if let Some(style) = styles.get_mut(&id) {
-                        let attr_w = doc
-                            .get_attr(id, "width")
-                            .and_then(|v| v.trim().parse::<f32>().ok())
-                            .filter(|v| v.is_finite() && *v > 0.0);
-                        let attr_h = doc
-                            .get_attr(id, "height")
-                            .and_then(|v| v.trim().parse::<f32>().ok())
-                            .filter(|v| v.is_finite() && *v > 0.0);
-                        let auto_w = matches!(
-                            style.width,
-                            feather_css::Length::Auto | feather_css::Length::NoneKw
-                        );
-                        let auto_h = matches!(
-                            style.height,
-                            feather_css::Length::Auto | feather_css::Length::NoneKw
-                        );
-                        if auto_w {
-                            style.width = feather_css::Length::Px(attr_w.unwrap_or(iw));
-                        }
-                        if auto_h {
-                            let h = match (attr_h, attr_w) {
-                                (Some(h), _) => h,
-                                (None, Some(w)) if iw > 0.0 => w * ih / iw,
-                                (None, _) => ih,
-                            };
-                            style.height = feather_css::Length::Px(h);
-                        }
-                    }
-                    out.insert(id, Arc::new(data));
+        let tag = doc.tag_name(id);
+        if tag == "picture" {
+            // <picture> element owns the image; its <img> child is
+            // gathered with the picture-chosen src below.
+            let chosen = picture_chosen_src(doc, id, viewport_width);
+            if let Some(src) = chosen {
+                out.push((id, src));
+            }
+            // Still walk children for nested backgrounds; the inner
+            // <img> is skipped (picture already claimed it).
+            for &child in doc.children_of(id) {
+                if doc.tag_name(child) != "img" {
+                    walk_gather(doc, child, styles, viewport_width, out);
+                }
+            }
+            return;
+        }
+        if tag == "img" {
+            let src = img_chosen_src(doc, id, viewport_width);
+            if let Some(src) = src {
+                out.push((id, src));
+            }
+            return;
+        }
+        // CSS background-image on any element.
+        if let Some(style) = styles.get(&id) {
+            if let Some(bg) = &style.background_image_url {
+                if !bg.trim().is_empty() {
+                    out.push((id, bg.clone()));
                 }
             }
         }
         for &child in doc.children_of(id) {
-            walk(
-                doc,
-                child,
-                styles,
-                base_url,
-                loader,
-                https_only,
-                protocol_handlers,
-                out,
-            );
+            walk_gather(doc, child, styles, viewport_width, out);
         }
     }
-    let mut out = HashMap::new();
-    let mut loader_slot = loader;
-    walk(
+
+    /// `<img>` candidate selection: pick from `srcset` when present
+    /// (w-descriptors against the viewport width at DPR 1, falling
+    /// back to the largest candidate below/above; x-descriptors
+    /// against 1.0), else `src`. Returns the raw reference.
+    fn img_chosen_src(
+        doc: &feather_dom::Document,
+        id: feather_dom::NodeId,
+        viewport_width: f32,
+    ) -> Option<String> {
+        if let Some(srcset) = doc.get_attr(id, "srcset") {
+            if let Some(picked) = pick_srcset_candidate(srcset, viewport_width) {
+                return Some(picked);
+            }
+        }
+        let src = doc.get_attr(id, "src")?.trim();
+        if src.is_empty() {
+            None
+        } else {
+            Some(src.to_string())
+        }
+    }
+
+    /// `<picture>` selection: first `<source>` (document order) whose
+    /// `media` attribute matches at the viewport width and which has
+    /// a usable `srcset`/`src`; else the nested `<img>`'s own choice.
+    /// `type` filtering is not done (the engine decodes what it can;
+    /// an undecodable chosen source degrades to no-image rather than
+    /// trying the next source — matching the forgiving contract).
+    fn picture_chosen_src(
+        doc: &feather_dom::Document,
+        picture_id: feather_dom::NodeId,
+        viewport_width: f32,
+    ) -> Option<String> {
+        for &child in doc.children_of(picture_id) {
+            if doc.tag_name(child) == "source" {
+                let media = doc.get_attr(child, "media").unwrap_or("");
+                if !media.trim().is_empty()
+                    && !feather_css::media_query_matches(media, viewport_width as u32)
+                {
+                    continue;
+                }
+                if let Some(srcset) = doc.get_attr(child, "srcset") {
+                    if let Some(picked) = pick_srcset_candidate(srcset, viewport_width) {
+                        return Some(picked);
+                    }
+                }
+                if let Some(src) = doc.get_attr(child, "src") {
+                    let s = src.trim();
+                    if !s.is_empty() {
+                        return Some(s.to_string());
+                    }
+                }
+            }
+        }
+        // Fall back to the nested <img>.
+        for &child in doc.children_of(picture_id) {
+            if doc.tag_name(child) == "img" {
+                return img_chosen_src(doc, child, viewport_width);
+            }
+        }
+        None
+    }
+
+    /// Parse a `srcset` attribute and pick the best candidate for a
+    /// 1x viewport of `viewport_width` CSS px. Candidates are
+    /// `URL [descriptor]` pairs separated by commas (URLs containing
+    /// commas — `data:` URIs — are handled by tracking that a
+    /// candidate starting with `data:` runs to the next whitespace).
+    /// w-descriptors: smallest candidate >= viewport width, else the
+    /// largest. x-descriptors: smallest density >= 1.0, else the
+    /// largest. Mixed/no descriptors: first candidate. Empty or
+    /// all-invalid srcsets return `None`.
+    fn pick_srcset_candidate(srcset: &str, viewport_width: f32) -> Option<String> {
+        #[derive(Clone, Copy)]
+        enum Desc {
+            W(f32),
+            X(f32),
+            None,
+        }
+        let mut candidates: Vec<(String, Desc)> = Vec::new();
+        let trimmed = srcset.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        // Tokenize: split on commas not inside a data URI payload.
+        let mut parts: Vec<&str> = Vec::new();
+        let mut start = 0usize;
+        let bytes = trimmed.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b',' {
+                let piece = trimmed[start..i].trim();
+                // A data: URI candidate may contain commas in its
+                // payload; if the piece-so-far looks like a data URI
+                // without a descriptor yet, keep consuming.
+                let is_data = piece
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|first| first.to_ascii_lowercase().starts_with("data:"));
+                let has_desc_token = piece
+                    .split_whitespace()
+                    .nth(1)
+                    .is_some_and(|d| d.ends_with('w') || d.ends_with('x'));
+                if is_data && !has_desc_token {
+                    i += 1;
+                    continue;
+                }
+                if !piece.is_empty() {
+                    parts.push(piece);
+                }
+                start = i + 1;
+            }
+            i += 1;
+        }
+        let tail = trimmed[start..].trim();
+        if !tail.is_empty() {
+            parts.push(tail);
+        }
+        for part in parts {
+            let mut tokens = part.split_whitespace();
+            let Some(url) = tokens.next() else { continue };
+            if url.is_empty() {
+                continue;
+            }
+            let desc = match tokens.next() {
+                Some(d) if d.ends_with('w') || d.ends_with('W') => {
+                    let n: f32 = d[..d.len() - 1].parse().unwrap_or(0.0);
+                    if n > 0.0 {
+                        Desc::W(n)
+                    } else {
+                        Desc::None
+                    }
+                }
+                Some(d) if d.ends_with('x') || d.ends_with('X') => {
+                    let n: f32 = d[..d.len() - 1].parse().unwrap_or(0.0);
+                    if n > 0.0 {
+                        Desc::X(n)
+                    } else {
+                        Desc::None
+                    }
+                }
+                _ => Desc::None,
+            };
+            candidates.push((url.to_string(), desc));
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        // Prefer w-descriptors when any exist.
+        let with_w: Vec<&(String, Desc)> = candidates
+            .iter()
+            .filter(|(_, d)| matches!(d, Desc::W(_)))
+            .collect();
+        if !with_w.is_empty() {
+            let vw = viewport_width.max(1.0);
+            let mut best: Option<&(String, Desc)> = None;
+            for cand in &with_w {
+                if let Desc::W(w) = cand.1 {
+                    if w >= vw && best.is_none_or(|b| matches!(b.1, Desc::W(bw) if w < bw)) {
+                        best = Some(cand);
+                    }
+                }
+            }
+            if best.is_none() {
+                // Largest below-viewport candidate.
+                let mut largest: Option<&(String, Desc)> = None;
+                for cand in &with_w {
+                    if let Desc::W(w) = cand.1 {
+                        if largest.is_none_or(|b| matches!(b.1, Desc::W(bw) if w > bw)) {
+                            largest = Some(cand);
+                        }
+                    }
+                }
+                best = largest;
+            }
+            return best.map(|(u, _)| u.clone());
+        }
+        let with_x: Vec<&(String, Desc)> = candidates
+            .iter()
+            .filter(|(_, d)| matches!(d, Desc::X(_)))
+            .collect();
+        if !with_x.is_empty() {
+            let mut best: Option<&(String, Desc)> = None;
+            for cand in &with_x {
+                if let Desc::X(x) = cand.1 {
+                    if x >= 1.0 && best.is_none_or(|b| matches!(b.1, Desc::X(bx) if x < bx)) {
+                        best = Some(cand);
+                    }
+                }
+            }
+            if best.is_none() {
+                let mut largest: Option<&(String, Desc)> = None;
+                for cand in &with_x {
+                    if let Desc::X(x) = cand.1 {
+                        if largest.is_none_or(|b| matches!(b.1, Desc::X(bx) if x > bx)) {
+                            largest = Some(cand);
+                        }
+                    }
+                }
+                best = largest;
+            }
+            return best.map(|(u, _)| u.clone());
+        }
+        candidates.into_iter().next().map(|(u, _)| u)
+    }
+
+    let mut gathered: Vec<(feather_dom::NodeId, String)> = Vec::new();
+    walk_gather(
         doc,
         doc.document_node(),
         styles,
-        base_url,
-        &mut loader_slot,
-        https_only,
-        protocol_handlers,
-        &mut out,
+        viewport_width,
+        &mut gathered,
     );
+
+    // Batch-fetch through the loader in parallel (stylesheets/scripts
+    // pattern). data:/protocol/file refs go through
+    // `fetch_subresource` individually below.
+    #[cfg(feature = "net")]
+    let prefetched: HashMap<String, Vec<u8>> = {
+        let mut loader_slot = loader;
+        let mut batch: Vec<String> = Vec::new();
+        for (_, src) in &gathered {
+            let s = src.trim();
+            if s.is_empty() || s.starts_with("data:") {
+                continue;
+            }
+            if dispatch_protocol(protocol_handlers, s).is_some() {
+                continue;
+            }
+            let abs = if starts_with_ignore_case(s, "http://")
+                || starts_with_ignore_case(s, "https://")
+            {
+                Some(s.to_string())
+            } else {
+                resolve_resource(base_url, s)
+            };
+            if let Some(a) = abs {
+                if !((starts_with_ignore_case(base_url, "https://") || https_only)
+                    && starts_with_ignore_case(&a, "http://"))
+                {
+                    batch.push(a);
+                }
+            }
+        }
+        // Keep the loader for the individual fallbacks below via a
+        // re-threaded slot: batch first, then singles.
+        let map = match loader_slot.as_deref_mut() {
+            Some(l) => l.get_many_for_top_site(&batch, base_url, 16 * 1024 * 1024),
+            None => HashMap::new(),
+        };
+        // Stash the consumed loader back by leaking through the
+        // prefetched map's shadow: singles below re-acquire through
+        // `loader` — but it was moved. Instead, fetch singles here
+        // and merge into the map.
+        let mut merged = map;
+        if let Some(l) = loader_slot.as_mut() {
+            for (_, src) in &gathered {
+                let s = src.trim();
+                if s.is_empty() || s.starts_with("data:") {
+                    continue;
+                }
+                if dispatch_protocol(protocol_handlers, s).is_some() {
+                    continue;
+                }
+                let abs = if starts_with_ignore_case(s, "http://")
+                    || starts_with_ignore_case(s, "https://")
+                {
+                    Some(s.to_string())
+                } else {
+                    resolve_resource(base_url, s)
+                };
+                if let Some(a) = abs {
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        merged.entry(a.clone())
+                    {
+                        if let Some(bytes) =
+                            fetch_subresource(Some(l), &a, base_url, https_only, protocol_handlers)
+                        {
+                            entry.insert(bytes);
+                        }
+                    }
+                }
+            }
+        }
+        merged
+    };
+
+    let mut out: HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> = HashMap::new();
+    for (id, src) in &gathered {
+        #[cfg(feature = "net")]
+        let bytes = {
+            let s = src.trim();
+            let abs = if starts_with_ignore_case(s, "http://")
+                || starts_with_ignore_case(s, "https://")
+            {
+                Some(s.to_string())
+            } else {
+                resolve_resource(base_url, s)
+            };
+            // Prefetched batch covers every http(s) ref; data:/
+            // protocol/file refs decode directly below (the loader
+            // was consumed by the batch scope above).
+            abs.and_then(|a| prefetched.get(&a).cloned())
+                .or_else(|| dispatch_protocol(protocol_handlers, s))
+                .or_else(|| decode_data_uri(src))
+                .or_else(|| resolve_file_resource(src, base_url))
+        };
+        #[cfg(not(feature = "net"))]
+        let bytes = dispatch_protocol(protocol_handlers, src.trim())
+            .or_else(|| decode_data_uri(src))
+            .or_else(|| resolve_file_resource(src, base_url));
+        if let Some(bytes) = bytes {
+            if let Ok(data) = feather_paint::decode_image(&bytes) {
+                let iw = data.width as f32;
+                let ih = data.height as f32;
+                if let Some(style) = styles.get_mut(id) {
+                    let attr_w = doc
+                        .get_attr(*id, "width")
+                        .and_then(|v| v.trim().parse::<f32>().ok())
+                        .filter(|v| v.is_finite() && *v > 0.0);
+                    let attr_h = doc
+                        .get_attr(*id, "height")
+                        .and_then(|v| v.trim().parse::<f32>().ok())
+                        .filter(|v| v.is_finite() && *v > 0.0);
+                    let auto_w = matches!(
+                        style.width,
+                        feather_css::Length::Auto | feather_css::Length::NoneKw
+                    );
+                    let auto_h = matches!(
+                        style.height,
+                        feather_css::Length::Auto | feather_css::Length::NoneKw
+                    );
+                    if auto_w {
+                        style.width = feather_css::Length::Px(attr_w.unwrap_or(iw));
+                    }
+                    if auto_h {
+                        let h = match (attr_h, attr_w) {
+                            (Some(h), _) => h,
+                            (None, Some(w)) if iw > 0.0 => w * ih / iw,
+                            (None, _) => ih,
+                        };
+                        style.height = feather_css::Length::Px(h);
+                    }
+                }
+                out.insert(*id, Arc::new(data));
+            }
+        }
+    }
     out
 }
 

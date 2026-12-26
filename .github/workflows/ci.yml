@@ -302,8 +302,6 @@ jobs:
           ls -lh "$APK"
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$APK" | head -5
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" list "$APK" | grep -E 'libfeather_android|MainActivity|classes' | head -10
-      # No x86_64 emulator smoke test: mobile-first (ADR-006) targets
-      # physical arm64 devices only; the arm64 APK above is the artifact.
       - name: Upload android artifact
         uses: actions/upload-artifact@v4
         with:

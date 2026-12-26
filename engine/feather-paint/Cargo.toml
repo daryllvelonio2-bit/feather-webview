@@ -17,6 +17,14 @@ png = "0.17"
 jpeg-decoder = "0.3"
 gif = "0.13"
 image-webp = "0.2"
+# SVG rasterization for `<img src="*.svg">` and CSS background SVGs
+# (ADR-013, gated behind the `svg` feature so static-minimal builds
+# stay under the PERFORMANCE §1 tiers; enabled by feather-webview
+# `net` builds and the mobile host).
+# resvg 0.45 has no `tiny-skia` feature (tiny-skia is a mandatory
+# dep); default-features=false keeps the rasterizer minimal. Pinned
+# to 0.45 for MSRV 1.88 (0.47+ needs newer rustc; see CI resolver).
+resvg = { version = "0.45", optional = true, default-features = false }
 
 feather-css = { path = "../feather-css", version = "0.1" }
 feather-layout = { path = "../feather-layout", version = "0.1" }
@@ -24,6 +32,10 @@ feather-text = { path = "../feather-text", version = "0.1" }
 
 [features]
 default = []
+# SVG `<img>`/background decoding (ADR-013): pulls resvg+tiny-skia.
+# Off by default to keep the static tier small; `feather-webview`
+# enables it under `net`.
+svg = ["dep:resvg"]
 
 [lints]
 workspace = true

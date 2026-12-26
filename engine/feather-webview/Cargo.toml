@@ -16,7 +16,7 @@ feather-dom = { path = "../feather-dom", version = "0.1" }
 feather-css = { path = "../feather-css", version = "0.1" }
 feather-layout = { path = "../feather-layout", version = "0.1" }
 feather-text = { path = "../feather-text", version = "0.1" }
-feather-paint = { path = "../feather-paint", version = "0.1" }
+feather-paint = { path = "../feather-paint", version = "0.1", features = ["svg"] }
 feather-js = { path = "../feather-js", version = "0.1", optional = true }
 feather-net = { path = "../feather-net", version = "0.1", optional = true }
 thiserror.workspace = true

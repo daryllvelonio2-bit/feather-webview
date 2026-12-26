@@ -14,7 +14,8 @@ android {
         versionCode = 4
         versionName = "0.2.1"
         // arm64-v8a only: physical Android devices (mobile-first,
-        // ADR-006). No emulator (x86_64) ABI is packaged.
+        // ADR-006). Verification runs on the physical handset via
+        // scrcpy virtual display; no emulator ABI is packaged.
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 

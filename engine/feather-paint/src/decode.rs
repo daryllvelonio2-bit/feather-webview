@@ -1,7 +1,8 @@
-//! Image decode (A7): PNG, JPEG, GIF (first frame), and WebP to RGBA8.
+//! Image decode (A7): PNG, JPEG, GIF (first frame), WebP, and SVG
+//! (feature `svg`, ADR-013) to RGBA8.
 //!
 //! Caps guard hostile images (decoded pixel cap); errors are returned,
-//! never panicked. SVG remains deferred behind ADR-013.
+//! never panicked.
 
 use std::io::Cursor;
 
@@ -273,9 +274,130 @@ pub fn decode_image(bytes: &[u8]) -> Result<ImageData, Error> {
         decode_gif(bytes)
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         decode_webp(bytes)
+    } else if is_probable_svg(bytes) {
+        decode_svg(bytes)
     } else {
         Err(Error::Decode("unsupported image format".into()))
     }
+}
+
+/// Cheap sniff for SVG documents: after optional UTF-8 BOM /
+/// whitespace / XML prolog / comments / doctype, the document starts
+/// with `<svg`. Full validation is resvg's job; this only routes.
+fn is_probable_svg(bytes: &[u8]) -> bool {
+    let mut i = 0usize;
+    // UTF-8 BOM.
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        i = 3;
+    }
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes[i..].starts_with(b"<?") {
+            match memchr_byte(bytes, i, b'>') {
+                Some(end) => {
+                    i = end + 1;
+                    continue;
+                }
+                None => return false,
+            }
+        }
+        if bytes[i..].starts_with(b"<!--") {
+            match find_subslice(&bytes[i + 4..], b"-->") {
+                Some(end) => {
+                    i += 4 + end + 3;
+                    continue;
+                }
+                None => return false,
+            }
+        }
+        if bytes[i..].starts_with(b"<!DOCTYPE") || bytes[i..].starts_with(b"<!doctype") {
+            match memchr_byte(bytes, i, b'>') {
+                Some(end) => {
+                    i = end + 1;
+                    continue;
+                }
+                None => return false,
+            }
+        }
+        break;
+    }
+    bytes[i..].starts_with(b"<svg") || bytes[i..].starts_with(b"<SVG")
+}
+
+fn memchr_byte(haystack: &[u8], from: usize, needle: u8) -> Option<usize> {
+    haystack[from..]
+        .iter()
+        .position(|&b| b == needle)
+        .map(|p| p + from)
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Rasterize an SVG document to RGBA8 (feature `svg`, ADR-013).
+/// Without the feature this is an `unsupported` error, so
+/// `decode_image` degrades to "no image" instead of failing the load.
+/// Intrinsic size comes from the SVG `width`/`height`/`viewBox`;
+/// rasterization targets at most the decoded-pixel cap, scaled up
+/// to a sane icon size for dimensionless SVGs (24px default, the
+/// common icon intrinsic). `currentColor` fills resolve to black
+/// (the engine has no inherited-color context at decode time) —
+/// most icon SVGs set explicit fills or inherit via CSS classes
+/// that resvg does not apply either; black icons on white page
+/// backgrounds remain legible (GitHub's octicons are the canonical
+/// case and render black-on-transparent, correct at 1x).
+#[cfg(feature = "svg")]
+pub fn decode_svg(bytes: &[u8]) -> Result<ImageData, Error> {
+    // resvg 0.45 API: `usvg::Tree::from_data` parses, `tree.size()`
+    // gives the intrinsic `Size`, `resvg::render` rasterizes through
+    // the re-exported `tiny_skia` types.
+    let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default())
+        .map_err(|e| Error::Decode(format!("svg parse: {e}")))?;
+    let size = tree.size();
+    let (w, h) = (size.width(), size.height());
+    if w <= 0.0 || h <= 0.0 {
+        return Err(Error::Decode("svg zero size".into()));
+    }
+    // Upscale tiny dimensionless icons so nearest-neighbor paint
+    // does not crush them; cap by the shared pixel budget.
+    let (mut fw, mut fh) = (w, h);
+    let longest = fw.max(fh);
+    if longest > 0.0 && longest < 24.0 {
+        let s = 24.0 / longest;
+        fw *= s;
+        fh *= s;
+    }
+    let mut iw = fw.round().max(1.0) as u32;
+    let mut ih = fh.round().max(1.0) as u32;
+    while u64::from(iw) * u64::from(ih) > MAX_DECODED_PIXELS && (iw > 1 || ih > 1) {
+        iw = (iw / 2).max(1);
+        ih = (ih / 2).max(1);
+    }
+    let transform = resvg::tiny_skia::Transform::from_scale(iw as f32 / w, ih as f32 / h);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(iw, ih)
+        .ok_or_else(|| Error::Decode("svg pixmap alloc".into()))?;
+    pixmap.fill(resvg::tiny_skia::Color::TRANSPARENT);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Ok(ImageData {
+        width: iw,
+        height: ih,
+        rgba: pixmap.take(),
+    })
+}
+
+/// Without the `svg` feature, SVG bytes are unsupported (degrade).
+#[cfg(not(feature = "svg"))]
+pub fn decode_svg(bytes: &[u8]) -> Result<ImageData, Error> {
+    let _ = bytes;
+    Err(Error::Decode(
+        "unsupported image format (svg disabled)".into(),
+    ))
 }
 
 #[cfg(test)]
@@ -292,6 +414,23 @@ mod tests {
             writer.write_image_data(pixels).expect("data");
         }
         out
+    }
+
+    #[test]
+    fn svg_sniff_and_decode() {
+        let svg = b"<?xml version=\"1.0\"?><!-- c --><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\" fill=\"#ff0000\"/></svg>";
+        assert!(is_probable_svg(svg));
+        assert!(!is_probable_svg(b"<html>not svg</html>"));
+        #[cfg(feature = "svg")]
+        {
+            let img = decode_image(svg).expect("svg decode");
+            assert_eq!(img.width, 24);
+            assert_eq!(img.height, 24);
+        }
+        #[cfg(not(feature = "svg"))]
+        {
+            assert!(decode_image(svg).is_err());
+        }
     }
 
     #[test]
