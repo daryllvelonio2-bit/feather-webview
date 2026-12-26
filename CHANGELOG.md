@@ -38,6 +38,23 @@ RELEASE.md.
   (FR-X1/FR-X2/FR-X3 lossless; pin test
   `lane27_compute_styles_borrowed_cascade_lossless`). X3 stays
   IN_PROGRESS — no PASS claimed.
+- **Lane-31 allocation-free character-reference decoding (perf/lane31-fresh off origin/main bcfe6eb; IN_PROGRESS — pending CI, E-037; A1 stays PASS, X3 stays IN_PROGRESS — no PASS claim):**
+  `feather-html` `decode_reference` no longer allocates per reference:
+  it returns the decoded `char` directly (was a one-char `String`
+  via `ch.to_string()`), folds decimal/hex digits into a saturating
+  accumulator in the scanning pass (was a digit `String` collect +
+  `u32` re-parse; overflow still maps to U+FFFD, never wraps), and
+  probes named references through a 7-byte stack buffer instead of
+  a name `String` (longer names cannot match the table). Text,
+  quoted/unquoted attribute values, and RCDATA all share the path;
+  consumed counts and every decoded byte are unchanged (FR-A1,
+  FR-X2 lossless). New pin tests cover the 7-char longest name,
+  over-long names, overflow digit runs, and direct `consumed`
+  pins. CI-only verification (no local builds per AGENTS.md §2.2;
+  `cargo fmt` only).
+- Fix for run 51874449121 (`lane31_direct_decode_reference_pins` asserted
+  consumed 11 / starts 20,29 for `&#x1F600;` (9 chars) — corrected to
+  9 / 18,27; decoder was correct, test arithmetic was wrong).
 - **D5 find-in-page speedup leg (feat/lane12-speedup, IN_PROGRESS — pending CI, E-034; rebased onto origin/main 2b292e0 — #58 C3-perf + #61 paint-perf kept):**
   `find_in_page` now compares candidate windows in place with ASCII
   case folding instead of allocating a lowercased copy of every
