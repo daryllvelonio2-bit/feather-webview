@@ -43,6 +43,16 @@ RELEASE.md.
   into one buffer. Behavior unchanged (FR-X2 lossless); B7/E2/E3/H3/X3
   stay IN_PROGRESS — no PASS claimed. CI-only verification (no local
   builds per AGENTS.md §2.2; `cargo fmt` only).
+- **A12/X3 PDF streamed-assembly leg (lane 34, lane34-perf, IN_PROGRESS — pending CI, E-039; rebased onto origin/main 2057779 — E-038 renumbered E-039 after main E-038 lane-30; #79 lane-31 + #80 lane-30 + #81 lane-32 kept):**
+  `feather-paint` `render_paint_list_pdf` now streams each PDF
+  object straight into the output buffer between xref offsets
+  instead of staging nine owned `Vec<u8>` copies plus per-object
+  `format!` header strings (and a full second copy of the content
+  stream). Header, object order, xref entries, `/Length`, image
+  XObject, and trailer are byte-identical (FR-A12, FR-X2
+  lossless; pin test `lane34_pdf_streamed_assembly_lossless`).
+  A12/X3 stay IN_PROGRESS — no PASS claimed. CI-only verification
+  (no local builds per AGENTS.md §2.2; `cargo fmt` only).
 - **X3 DOM/text allocation leg (lane 29, lane29-perf-usability, IN_PROGRESS — pending CI, E-037):**
   `feather-dom` `dump()` streams every node directly into one
   pre-sized buffer (was one `format!` String per node/attribute
