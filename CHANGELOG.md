@@ -36,6 +36,19 @@ RELEASE.md.
   `lane44_cache_store_path_lossless`). No public API change. Row C3
   stays IN_PROGRESS — no PASS claimed. CI-only verification (no local
   builds per AGENTS.md §2.2; `cargo fmt` only).
+- **X3 paint row-blit leg (lane 42, feat/perf-lane42, IN_PROGRESS — pending CI, E-044):**
+  `feather-paint` `draw_image`, `draw_box_shadow`, and the
+  `Transformed` device blit slice each visible row-segment once
+  (`get_mut(row range)`, saturated offsets) and walk it in place
+  instead of per-pixel bounds checks + `get_mut(idx)` — the lane-41
+  text pattern applied to the remaining raster paths. Sampling,
+  opacity/coverage rounding, `a==0`/`coverage<=0` skips, blend
+  order, and off-screen/clipped behavior are byte-identical
+  (FR-A6/FR-A8/FR-A9, FR-X2 lossless; pin
+  `lane42_image_shadow_transformed_row_blits_lossless`). No public
+  API change. Rows A6/A8 stay PASS as-is, A9/X3 stay IN_PROGRESS —
+  no PASS claimed. CI-only verification (no local builds per
+  AGENTS.md §2.2; `cargo fmt` only).
 - **X3 paint/text text-run leg (lane 41, lane41-perf-usability, IN_PROGRESS — pending CI, E-041):**
   `feather-text::advance_width` sums per-char advances without
   rasterizing/caching masks (bit-identical value/order to summing
@@ -83,6 +96,21 @@ RELEASE.md.
   multibyte selector/value content are byte-identical (FR-A2/FR-A9,
   FR-X2 lossless; pin test
   `lane40_stylesheet_scanner_borrowed_slices_lossless`). Rows A9/X3
+  stay IN_PROGRESS — no PASS claimed. CI-only verification (no local
+  builds per AGENTS.md §2.2; `cargo fmt` only).
+- **X3 CSS compound-selector borrowed-byte leg (lane 39, lane39-perf-usability, IN_PROGRESS — pending CI, E-044):**
+  `parse_compound` in `feather-css` no longer collects a `Vec<char>`
+  (one 4-byte cell per char) plus a scratch `String` per
+  identifier/attr/nth-arg: it scans raw bytes and borrows idents as
+  `&str` slices of the input (syntax bytes are ASCII, so they can
+  never occur inside a multi-byte scalar; non-ASCII ident bytes end
+  or fail an ident exactly as before), and `parse_selector` keeps
+  each compound as a borrowed `&str` range instead of copying it
+  into an owned `String`. Only the `Compound` fields themselves
+  (lowercased tag/names, stripped nth-arg) are owned copies now.
+  Fields, specificity, invalid-selector `None` paths, and cascade
+  matching are byte-identical (FR-A2, FR-X2 lossless; pin test
+  `lane39_parse_compound_borrowed_bytes_lossless`). Rows A3/A9/X3
   stay IN_PROGRESS — no PASS claimed. CI-only verification (no local
   builds per AGENTS.md §2.2; `cargo fmt` only).
 - **X3 CSS selector/value tokenizer borrowed-range leg (lane 35, perf/lane35-fresh, IN_PROGRESS — pending CI, E-039):**

@@ -492,9 +492,16 @@ jobs:
             adb shell am start -W -n org.feather.host/.MainActivity
             sleep 6
             adb shell pidof org.feather.host && echo "HOST_PROCESS_ALIVE"
-            adb shell screencap -p /sdcard/feather-smoke.png
-            adb pull /sdcard/feather-smoke.png feather-smoke.png
-            ls -lh feather-smoke.png
+            # Screencap+pull hardening (run 51880493779): host alive, app
+            # launched, but `adb pull` failed instantly (exit 1, no output);
+            # a transient adb transport drop killed the job despite proof.
+            # Retry screencap+pull (separate lines do not share vars under
+            # this runner, so join with ";"), verify the PNG is non-empty
+            # and pullable, and tolerate a missing screenshot only after
+            # the final attempt (the pidof/launch checks above are the
+            # launch proof; the APK artifact upload has no-files=warn).
+            OK=0; for n in 1 2 3; do adb shell screencap -p /sdcard/feather-smoke.png && adb shell ls -l /sdcard/feather-smoke.png && rm -f feather-smoke.png && adb pull /sdcard/feather-smoke.png feather-smoke.png && [ -s feather-smoke.png ] && { OK=1; break; }; echo "screencap/pull attempt $n failed; retrying"; sleep 3; done; [ "$OK" = 1 ] || echo "WARNING: screenshot unavailable after 3 attempts (launch already proven by HOST_PROCESS_ALIVE)"
+            ls -lh feather-smoke.png 2>/dev/null || echo "no screenshot file (see WARNING above)"
             adb shell dumpsys activity activities | grep -m1 -i 'mResumedActivity\|topResumedActivity' || true
       - name: Upload android artifact
         uses: actions/upload-artifact@v4
