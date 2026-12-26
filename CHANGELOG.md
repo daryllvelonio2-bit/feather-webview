@@ -6,6 +6,22 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3 paint/text text-run leg (lane 41, lane41-perf-usability, IN_PROGRESS — pending CI, E-041):**
+  `feather-text::advance_width` sums per-char advances without
+  rasterizing/caching masks (bit-identical value/order to summing
+  `glyph(..).advance`); `feather-paint::op_local_bounds` uses it
+  for TextRun hulls instead of a locked glyph probe per char.
+  `draw_text_run` clips each glyph rect to the buffer once and
+  slices visible row-segments in place instead of per-pixel
+  bounds checks + `get_mut` indexing. Pixels, blend order,
+  mask==0/a==0 skips, and off-screen behavior byte-identical
+  (FR-A5/FR-A8, FR-X2 lossless; pins
+  `lane41_advance_width_matches_glyph_advance_sum` +
+  `lane41_text_blit_clipped_and_advance_bounds_lossless`). No
+  public API change (additive `advance_width`). Rows A8/A5 stay
+  as-is, X3 stays IN_PROGRESS — no PASS claimed. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt`
+  only).
 - **X3 DOM text_content exact-size leg (lane 38, feat/perf-lane38-nextleg42, IN_PROGRESS — pending CI):**
   `feather-dom` `text_content()` now exact-sizes its result with a
   no-allocation counting walk (`text_content_len`, text payloads
