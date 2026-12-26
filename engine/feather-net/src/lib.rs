@@ -735,11 +735,11 @@ impl Loader {
                     merged.from_cache = true;
                     merged.from_revalidation = true;
                     self.cache.remove_url(&merged.final_url);
-                    if !cache_request_no_store(extra_headers) {
-                        if cacheable_response(&merged, extra_headers) {
-                            let retained = merged.clone();
-                            self.cache.store_owned(retained, extra_headers);
-                        }
+                    if !cache_request_no_store(extra_headers)
+                        && cacheable_response(&merged, extra_headers)
+                    {
+                        let retained = merged.clone();
+                        self.cache.store_owned(retained, extra_headers);
                     }
                     return Ok(merged);
                 }
@@ -764,10 +764,11 @@ impl Loader {
             // Lane 44: gate on the borrowed response and store with
             // `Set-Cookie` stripped in place — one retained copy (the
             // body is no longer cloned on the store path).
-            if self.cache.enabled() && !cache_request_no_store(extra_headers) {
-                if cacheable_response(&result, extra_headers) {
-                    self.cache.store_for_response(&result, extra_headers);
-                }
+            if self.cache.enabled()
+                && !cache_request_no_store(extra_headers)
+                && cacheable_response(&result, extra_headers)
+            {
+                self.cache.store_for_response(&result, extra_headers);
             }
             // A revalidation that returned non-`304` replaced the stale
             // entry on store, or left it invalid if not storable.
