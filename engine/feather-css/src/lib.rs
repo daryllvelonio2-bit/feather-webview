@@ -5915,7 +5915,7 @@ mod tests {
         assert_eq!(c.classes, vec!["card".to_string()]);
         assert_eq!(
             c.attrs,
-            vec![("data-x".to_string(), Some("a b".to_string()))]
+            vec![("data-x".to_string(), Some("a b".to_string()), AttrOp::Eq)]
         );
         assert_eq!(c.pseudos, vec![Pseudo::NthChild(2, 1)]);
         assert_eq!(full.specificity, (1, 3, 1));
@@ -5936,17 +5936,20 @@ mod tests {
         );
         // Attr presence-only + unquoted value; ws trimmed, name lowered.
         let a = parse_selector("[ DATA-X ]").expect("attr presence");
-        assert_eq!(a.parts[0].0.attrs, vec![("data-x".to_string(), None)]);
+        assert_eq!(
+            a.parts[0].0.attrs,
+            vec![("data-x".to_string(), None, AttrOp::Exact)]
+        );
         let a = parse_selector("[ href = /x ]").expect("attr value");
         assert_eq!(
             a.parts[0].0.attrs,
-            vec![("href".to_string(), Some("/x".to_string()))]
+            vec![("href".to_string(), Some("/x".to_string()), AttrOp::Eq)]
         );
         // Multibyte attr value kept verbatim (bytes never split a scalar).
         let a = parse_selector("[href='héllo']").expect("attr multibyte");
         assert_eq!(
             a.parts[0].0.attrs,
-            vec![("href".to_string(), Some("héllo".to_string()))]
+            vec![("href".to_string(), Some("héllo".to_string()), AttrOp::Eq)]
         );
         // nth-child variants.
         assert_eq!(
@@ -6814,7 +6817,6 @@ mod tests {
         assert_eq!(cs.get(&d1).expect("d1").font_weight, 400);
     }
 
-    #[test]
     #[test]
     fn media_range_syntax_matches() {
         // MQ4 range syntax (GitHub Primer shape): width comparisons

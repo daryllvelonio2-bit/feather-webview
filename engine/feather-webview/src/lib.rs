@@ -2910,6 +2910,7 @@ impl WebView {
         self.images = {
             #[cfg(feature = "net")]
             {
+                let viewport_w = self.css_viewport_width() as f32;
                 let loader_slot = self.loader.as_mut();
                 collect_images(
                     &doc,
@@ -2918,11 +2919,12 @@ impl WebView {
                     loader_slot,
                     self.https_only,
                     &self.protocol_handlers,
-                    self.css_viewport_width() as f32,
+                    viewport_w,
                 )
             }
             #[cfg(not(feature = "net"))]
             {
+                let viewport_w = self.css_viewport_width() as f32;
                 collect_images(
                     &doc,
                     &mut self.styles,
@@ -2930,7 +2932,7 @@ impl WebView {
                     None,
                     self.https_only,
                     &self.protocol_handlers,
-                    self.css_viewport_width() as f32,
+                    viewport_w,
                 )
             }
         };
@@ -3175,6 +3177,7 @@ impl WebView {
                 // document and mutates the disjoint `styles` map.
                 #[cfg(feature = "net")]
                 {
+                    let viewport_w = self.css_viewport_width() as f32;
                     let loader_slot = self.loader.as_mut();
                     self.images = collect_images(
                         &self.document,
@@ -3183,11 +3186,12 @@ impl WebView {
                         loader_slot,
                         self.https_only,
                         &self.protocol_handlers,
-                        self.css_viewport_width() as f32,
+                        viewport_w,
                     );
                 }
                 #[cfg(not(feature = "net"))]
                 {
+                    let viewport_w = self.css_viewport_width() as f32;
                     self.images = collect_images(
                         &self.document,
                         &mut self.styles,
@@ -3195,7 +3199,7 @@ impl WebView {
                         None,
                         self.https_only,
                         &self.protocol_handlers,
-                        self.css_viewport_width() as f32,
+                        viewport_w,
                     );
                 }
                 // Lane-60 follow-up fix: `self.document` now holds
@@ -4933,6 +4937,7 @@ impl WebView {
         let url = self.current_url.clone().unwrap_or_default();
         #[cfg(feature = "net")]
         {
+            let viewport_w = self.css_viewport_width() as f32;
             let loader_slot = self.loader.as_mut();
             self.images = collect_images(
                 &self.document,
@@ -4941,12 +4946,13 @@ impl WebView {
                 loader_slot,
                 self.https_only,
                 &self.protocol_handlers,
-                self.css_viewport_width() as f32,
+                viewport_w,
             );
         }
         self.linked_layout.get_mut().take();
         #[cfg(not(feature = "net"))]
         {
+            let viewport_w = self.css_viewport_width() as f32;
             self.images = collect_images(
                 &self.document,
                 &mut self.styles,
@@ -4954,7 +4960,7 @@ impl WebView {
                 None,
                 self.https_only,
                 &self.protocol_handlers,
-                self.css_viewport_width() as f32,
+                viewport_w,
             );
         }
     }
@@ -6026,7 +6032,6 @@ fn collect_images(
     };
 
     let mut out: HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> = HashMap::new();
-    let mut loader_slot2 = loader;
     for (id, src) in &gathered {
         #[cfg(feature = "net")]
         let bytes = {
@@ -6040,7 +6045,7 @@ fn collect_images(
             };
             abs.and_then(|a| prefetched.get(&a).cloned()).or_else(|| {
                 fetch_subresource(
-                    loader_slot2.as_deref_mut(),
+                    loader_slot.as_deref_mut(),
                     src,
                     base_url,
                     https_only,
@@ -6052,7 +6057,6 @@ fn collect_images(
         let bytes = dispatch_protocol(protocol_handlers, src.trim())
             .or_else(|| decode_data_uri(src))
             .or_else(|| resolve_file_resource(src, base_url));
-        let _ = &loader_slot2;
         if let Some(bytes) = bytes {
             if let Ok(data) = feather_paint::decode_image(&bytes) {
                 let iw = data.width as f32;
