@@ -1902,11 +1902,24 @@ pub fn sample_page_animations(
     elapsed_ms: f32,
     reduced_motion: bool,
 ) -> Vec<SampledAnimation> {
+    // Lane 36 (A9/X3): index `@keyframes` by name once per call
+    // instead of a linear `iter().find()` scan per animated node per
+    // frame. `entry().or_insert` keeps the FIRST definition for a
+    // duplicated name, exactly like the old `find()`, so sampled
+    // output is byte-identical; only the lookup cost changes
+    // (O(keyframes + nodes) vs O(nodes × keyframes)).
+    let kf_by_name: std::collections::HashMap<&str, &feather_css::Keyframes> = {
+        let mut map = std::collections::HashMap::with_capacity(sheet.keyframes.len());
+        for kf in &sheet.keyframes {
+            map.entry(kf.name.as_str()).or_insert(kf);
+        }
+        map
+    };
     let mut out = Vec::new();
     fn walk(
         doc: &feather_dom::Document,
         styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
-        sheet: &feather_css::Stylesheet,
+        kf_by_name: &std::collections::HashMap<&str, &feather_css::Keyframes>,
         id: feather_dom::NodeId,
         elapsed_ms: f32,
         reduced_motion: bool,
@@ -1914,7 +1927,7 @@ pub fn sample_page_animations(
     ) {
         if let Some(st) = styles.get(&id) {
             if let Some(spec) = &st.animation {
-                if let Some(kf) = sheet.keyframes.iter().find(|k| k.name == spec.name) {
+                if let Some(kf) = kf_by_name.get(spec.name.as_str()) {
                     if reduced_motion {
                         out.push(SampledAnimation {
                             node: id,
@@ -1934,13 +1947,13 @@ pub fn sample_page_animations(
             }
         }
         for &ch in doc.children_of(id) {
-            walk(doc, styles, sheet, ch, elapsed_ms, reduced_motion, out)
+            walk(doc, styles, kf_by_name, ch, elapsed_ms, reduced_motion, out)
         }
     }
     walk(
         doc,
         styles,
-        sheet,
+        &kf_by_name,
         doc.document_node(),
         elapsed_ms,
         reduced_motion,
