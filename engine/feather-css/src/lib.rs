@@ -1104,7 +1104,10 @@ pub struct ComputedStyle {
 pub fn ua_display(tag: &str) -> Display {
     if kw_matches(
         tag,
-        &["head", "title", "meta", "link", "base", "script", "style"],
+        &[
+            "head", "title", "meta", "link", "base", "script", "style", "template", "svg", "defs",
+            "clippath", "mask", "symbol", "datalist",
+        ],
     ) {
         return Display::None;
     }
@@ -1123,6 +1126,7 @@ pub fn ua_display(tag: &str) -> Display {
             "html",
             "body",
             "div",
+            "center",
             "p",
             "h1",
             "h2",
@@ -1133,8 +1137,12 @@ pub fn ua_display(tag: &str) -> Display {
             "ul",
             "ol",
             "li",
+            "dl",
+            "dt",
+            "dd",
             "section",
             "article",
+            "aside",
             "header",
             "footer",
             "main",
@@ -1145,6 +1153,15 @@ pub fn ua_display(tag: &str) -> Display {
             "fieldset",
             "figure",
             "figcaption",
+            "details",
+            "summary",
+            "dialog",
+            "caption",
+            "address",
+            "hgroup",
+            "search",
+            "menu",
+            "noscript",
             "hr",
         ],
     ) {
@@ -1239,6 +1256,13 @@ pub fn parse_color(value: &str) -> Option<Color> {
                 let b = parse_pair(&h[2..3])? * 17;
                 Some(Color::rgb(r, g, b))
             }
+            4 => {
+                let r = parse_pair(&h[0..1])? * 17;
+                let g = parse_pair(&h[1..2])? * 17;
+                let b = parse_pair(&h[2..3])? * 17;
+                let a = parse_pair(&h[3..4])? * 17;
+                Some(Color { r, g, b, a })
+            }
             6 => {
                 let r = parse_pair(&h[0..2])?;
                 let g = parse_pair(&h[2..4])?;
@@ -1255,31 +1279,49 @@ pub fn parse_color(value: &str) -> Option<Color> {
             _ => None,
         };
     }
-    if let Some(inner) =
-        strip_ascii_case_insensitive_prefix(v, "rgb(").and_then(|s| s.strip_suffix(')'))
+    if let Some(inner) = strip_ascii_case_insensitive_prefix(v, "rgb(")
+        .or_else(|| strip_ascii_case_insensitive_prefix(v, "rgba("))
+        .and_then(|s| s.strip_suffix(')'))
     {
-        // Speedup (lane 22): stream the comma parts instead of
-        // collecting a Vec<&str>; require exactly 3 parts.
-        let mut it = inner.split(',').map(str::trim);
+        if inner.contains(',') {
+            let mut it = inner.split(',').map(str::trim);
+            let p0 = it.next()?;
+            let p1 = it.next()?;
+            let p2 = it.next()?;
+            let p3 = it.next();
+            if it.next().is_some() {
+                return None;
+            }
+            let ch = [parse_channel(p0)?, parse_channel(p1)?, parse_channel(p2)?];
+            let a = if let Some(ap) = p3 {
+                let alpha = parse_alpha(ap)?;
+                (alpha * 255.0).round() as u8
+            } else {
+                255
+            };
+            return Some(Color {
+                r: ch[0],
+                g: ch[1],
+                b: ch[2],
+                a,
+            });
+        }
+        // CSS Color 4 space-separated: `rgb(240 246 252)` / `rgb(240 246 252 / 0.8)`.
+        let (rgb_part, alpha_part) = match inner.split_once('/') {
+            Some((l, r)) => (l, Some(r.trim())),
+            None => (inner, None),
+        };
+        let mut it = rgb_part.split_whitespace();
         let (Some(p0), Some(p1), Some(p2), None) = (it.next(), it.next(), it.next(), it.next())
         else {
             return None;
         };
         let ch = [parse_channel(p0)?, parse_channel(p1)?, parse_channel(p2)?];
-        return Some(Color::rgb(ch[0], ch[1], ch[2]));
-    }
-    if let Some(inner) =
-        strip_ascii_case_insensitive_prefix(v, "rgba(").and_then(|s| s.strip_suffix(')'))
-    {
-        let mut it = inner.split(',').map(str::trim);
-        let (Some(p0), Some(p1), Some(p2), Some(p3), None) =
-            (it.next(), it.next(), it.next(), it.next(), it.next())
-        else {
-            return None;
+        let a = if let Some(ap) = alpha_part {
+            (parse_alpha(ap)? * 255.0).round() as u8
+        } else {
+            255
         };
-        let ch = [parse_channel(p0)?, parse_channel(p1)?, parse_channel(p2)?];
-        let alpha: f32 = p3.parse().ok()?;
-        let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
         return Some(Color {
             r: ch[0],
             g: ch[1],
@@ -1287,20 +1329,72 @@ pub fn parse_color(value: &str) -> Option<Color> {
             a,
         });
     }
-    if let Some(inner) =
-        strip_ascii_case_insensitive_prefix(v, "hsl(").and_then(|s| s.strip_suffix(')'))
+    if let Some(inner) = strip_ascii_case_insensitive_prefix(v, "hsl(")
+        .or_else(|| strip_ascii_case_insensitive_prefix(v, "hsla("))
+        .and_then(|s| s.strip_suffix(')'))
     {
-        let mut it = inner.split(',').map(str::trim);
+        let (hsl_part, alpha_part) = if inner.contains(',') {
+            let mut it = inner.split(',').map(str::trim);
+            let p0 = it.next()?;
+            let p1 = it.next()?;
+            let p2 = it.next()?;
+            let p3 = it.next();
+            if it.next().is_some() {
+                return None;
+            }
+            let h: f32 = p0.parse().ok()?;
+            let s: f32 = p1.trim_end_matches('%').parse::<f32>().ok()? / 100.0;
+            let l: f32 = p2.trim_end_matches('%').parse::<f32>().ok()? / 100.0;
+            let mut c = hsl_to_rgb(h, s, l);
+            if let Some(ap) = p3 {
+                c.a = (parse_alpha(ap)? * 255.0).round() as u8;
+            }
+            return Some(c);
+        } else {
+            match inner.split_once('/') {
+                Some((l, r)) => (l, Some(r.trim())),
+                None => (inner, None),
+            }
+        };
+        let mut it = hsl_part.split_whitespace();
         let (Some(p0), Some(p1), Some(p2), None) = (it.next(), it.next(), it.next(), it.next())
         else {
             return None;
         };
-        let h: f32 = p0.parse().ok()?;
+        let h: f32 = p0.trim_end_matches("deg").parse().ok()?;
         let s: f32 = p1.trim_end_matches('%').parse::<f32>().ok()? / 100.0;
         let l: f32 = p2.trim_end_matches('%').parse::<f32>().ok()? / 100.0;
-        return Some(hsl_to_rgb(h, s, l));
+        let mut c = hsl_to_rgb(h, s, l);
+        if let Some(ap) = alpha_part {
+            c.a = (parse_alpha(ap)? * 255.0).round() as u8;
+        }
+        return Some(c);
+    }
+    if let Some(inner) =
+        strip_ascii_case_insensitive_prefix(v, "light-dark(").and_then(|s| s.strip_suffix(')'))
+    {
+        let mut depth = 0i32;
+        for (idx, ch) in inner.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth = (depth - 1).max(0),
+                ',' if depth == 0 => {
+                    return parse_color(&inner[..idx]);
+                }
+                _ => {}
+            }
+        }
+        return None;
     }
     named_color(v)
+}
+
+fn parse_alpha(p: &str) -> Option<f32> {
+    if let Some(pct) = p.strip_suffix('%') {
+        Some((pct.parse::<f32>().ok()? / 100.0).clamp(0.0, 1.0))
+    } else {
+        Some(p.parse::<f32>().ok()?.clamp(0.0, 1.0))
+    }
 }
 
 fn parse_channel(p: &str) -> Option<u8> {
@@ -2278,6 +2372,9 @@ fn parse_compound(text: &str) -> Option<Compound> {
                 }
                 let name = read_ident(bytes, text, &mut i).to_ascii_lowercase();
                 match name.as_str() {
+                    "root" => {
+                        tag = Some("html".to_owned());
+                    }
                     "first-child" => pseudos.push(Pseudo::FirstChild),
                     "last-child" => pseudos.push(Pseudo::LastChild),
                     "hover" => pseudos.push(Pseudo::Hover),
@@ -2634,7 +2731,9 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
                     keyframes.extend(inner.keyframes);
                 }
             } else if (prelude.len() >= 6 && prelude[..6].eq_ignore_ascii_case("@layer"))
-                || (prelude.len() >= 9 && prelude[..9].eq_ignore_ascii_case("@supports"))
+                || (prelude.len() >= 9
+                    && prelude[..9].eq_ignore_ascii_case("@supports")
+                    && !prelude.to_ascii_lowercase().contains(" not "))
             {
                 // Unwrap @layer / @supports blocks so modern stylesheets
                 // (GitHub Primer, Tailwind, MDN, Substack) keep their rules.
@@ -2724,55 +2823,63 @@ fn media_matches(
     // folded (stripped case-insensitively), preserving the old
     // behavior on `100PX`. Unknown features/values still never
     // match.
-    let mut ok = true;
-    let mut rest = prelude;
-    loop {
-        let Some(open) = rest.find('(') else { break };
-        let Some(close) = rest[open..].find(')') else {
-            break;
-        };
-        let cond = rest[open + 1..open + close].trim();
-        if let Some((feature, value)) = cond.split_once(':') {
-            let feature = feature.trim();
-            let value = value.trim();
-            if feature.eq_ignore_ascii_case("prefers-color-scheme") {
-                ok = ok && scheme.as_str().eq_ignore_ascii_case(value);
-            } else if feature.eq_ignore_ascii_case("prefers-contrast") {
-                // `more` matches only the host More preference;
-                // `no-preference` matches only NoPreference;
-                // `custom` (UA-adjusted) matches neither host
-                // setting, and `forced:`/`less:` (Media Queries 5)
-                // match nothing in this leg. Unknown values match
-                // neither (no panic).
-                ok = ok
-                    && ((value.eq_ignore_ascii_case("more")
-                        && contrast == ContrastPreference::More)
-                        || (value.eq_ignore_ascii_case("no-preference")
-                            && contrast == ContrastPreference::NoPreference));
-            } else {
-                let px_value = match strip_ascii_case_insensitive_suffix(value, "px") {
-                    Some(v) => v.trim(),
-                    None => value,
-                };
-                let px: f32 = px_value.parse().unwrap_or(f32::NAN);
-                if px.is_nan() {
-                    return false;
-                }
-                let w = viewport_width as f32;
-                if feature.eq_ignore_ascii_case("min-width") {
-                    ok = ok && w >= px;
-                } else if feature.eq_ignore_ascii_case("max-width") {
-                    ok = ok && w <= px;
-                } else {
-                    return false;
-                }
-            }
-        } else {
+    // Evaluate each comma-separated media query list entry (OR);
+    // within one query, all `(feature: value)` conditions are ANDed.
+    prelude.split(',').any(|branch| {
+        let lower_branch = branch.to_ascii_lowercase();
+        let has_print = lower_branch
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|tok| tok == "print");
+        let has_screen_or_all = lower_branch
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|tok| tok == "screen" || tok == "all");
+        if has_print && !has_screen_or_all {
             return false;
         }
-        rest = &rest[open + close + 1..];
-    }
-    ok
+        let mut ok = true;
+        let mut rest = branch;
+        loop {
+            let Some(open) = rest.find('(') else { break };
+            let Some(close) = rest[open..].find(')') else {
+                break;
+            };
+            let cond = rest[open + 1..open + close].trim();
+            if let Some((feature, value)) = cond.split_once(':') {
+                let feature = feature.trim();
+                let value = value.trim();
+                if feature.eq_ignore_ascii_case("prefers-color-scheme") {
+                    ok = ok && scheme.as_str().eq_ignore_ascii_case(value);
+                } else if feature.eq_ignore_ascii_case("prefers-contrast") {
+                    ok = ok
+                        && ((value.eq_ignore_ascii_case("more")
+                            && contrast == ContrastPreference::More)
+                            || (value.eq_ignore_ascii_case("no-preference")
+                                && contrast == ContrastPreference::NoPreference));
+                } else {
+                    let px_value = match strip_ascii_case_insensitive_suffix(value, "px") {
+                        Some(v) => v.trim(),
+                        None => value,
+                    };
+                    let px: f32 = px_value.parse().unwrap_or(f32::NAN);
+                    if px.is_nan() {
+                        return false;
+                    }
+                    let w = viewport_width as f32;
+                    if feature.eq_ignore_ascii_case("min-width") {
+                        ok = ok && w >= px;
+                    } else if feature.eq_ignore_ascii_case("max-width") {
+                        ok = ok && w <= px;
+                    } else {
+                        return false;
+                    }
+                }
+            } else {
+                return false;
+            }
+            rest = &rest[open + close + 1..];
+        }
+        ok
+    })
 }
 
 /// 1-based position of `id` among its element siblings, plus the
@@ -4086,6 +4193,13 @@ hr { border-top-width: 1px; border-top-style: solid; border-top-color: #d0d7de; 
 blockquote { margin-left: 16px; margin-right: 16px; color: #57606a; } \
 pre { background-color: #f6f8fa; padding: 8px; } \
 code { background-color: #f6f8fa; } \
+input, textarea { display: inline-block; border: 1px solid #8c959f; padding: 6px; min-width: 120px; min-height: 22px; background-color: #ffffff; color: #1f2328; border-radius: 4px; } \
+button { display: inline-block; border: 1px solid #8c959f; padding: 6px; background-color: #f6f8fa; color: #1f2328; border-radius: 4px; } \
+[hidden] { display: none; } \
+[popover] { display: none; } \
+[slot=\"dropdown\"] { display: none; } \
+center { text-align: center; } \
+table, td, th { text-align: left; } \
 ";
 
 /// Built-in UA stylesheet, parsed once per process (lane 53).
@@ -4201,15 +4315,26 @@ pub fn compute_styles(
     for &id in &elements {
         // Lane 27: borrow tag (no per-element String) — ua_display
         // already compares case-insensitively via kw_matches.
+        let tag = doc.tag_name(id);
+        let parent_id = doc.parent_of(id);
+        let ua_closed_dialog =
+            tag.eq_ignore_ascii_case("dialog") && doc.get_attr(id, "open").is_none();
+        let ua_closed_details_child = !tag.eq_ignore_ascii_case("summary")
+            && parent_id.is_some_and(|p| {
+                doc.tag_name(p).eq_ignore_ascii_case("details") && doc.get_attr(p, "open").is_none()
+            });
         let mut style = ComputedStyle {
-            display: ua_display(doc.tag_name(id)),
+            display: if ua_closed_dialog || ua_closed_details_child {
+                Display::None
+            } else {
+                ua_display(tag)
+            },
             ..ComputedStyle::default()
         };
 
         // Inheritance base: borrow parent computed (no full clone of
         // its strings/transitions/transform per element). Values are
         // copied into `style` below only where inherited.
-        let parent_id = doc.parent_of(id);
         let parent_font_size = parent_id
             .and_then(|p| computed.get(&p))
             .map(|p| p.font_size)
@@ -4326,6 +4451,12 @@ pub fn compute_styles(
                 apply_declaration(&mut style, property.as_ref(), &resolved, parent_font_size);
             } else {
                 apply_declaration(&mut style, property.as_ref(), value, parent_font_size);
+            }
+        }
+        // HTML presentational `bgcolor` fallback (e.g. Hacker News).
+        if style.background_color.a == 0 {
+            if let Some(bg) = doc.get_attr(id, "bgcolor").and_then(parse_color) {
+                style.background_color = bg;
             }
         }
         computed.insert(id, style);
@@ -4707,10 +4838,11 @@ mod tests {
         assert_eq!(strip_comments("a/*unterminated"), "a");
         assert_eq!(strip_comments("héllo"), "héllo");
         assert_eq!(strip_comments(""), "");
-        // Functional colors: exact arity enforced without collecting.
+        // Functional colors: CSS Color 4 accepts rgb/rgba and hsl/hsla
+        // aliases with optional 4th alpha component.
         assert_eq!(parse_color("rgb(1,2,3)"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(parse_color("rgb(1,2)"), None);
-        assert_eq!(parse_color("rgb(1,2,3,4)"), None);
+        assert_eq!(parse_color("rgb(1,2,3,4)"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(
             parse_color("rgba(1, 2, 3, 0.5)"),
             Some(Color {
@@ -4720,7 +4852,7 @@ mod tests {
                 a: 128,
             })
         );
-        assert_eq!(parse_color("rgba(1,2,3)"), None);
+        assert_eq!(parse_color("rgba(1,2,3)"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(
             parse_color("hsl(0, 100%, 50%)"),
             Some(Color::rgb(255, 0, 0))
@@ -5496,18 +5628,18 @@ mod tests {
         assert_eq!(decls.len(), 1);
         assert_eq!(decls[0].value, "blue");
         assert!(decls[0].important);
-        // rgb()/rgba()/hsl() shapes: exact arity enforced.
+        // rgb()/rgba()/hsl() shapes: CSS Color 4 optional alpha supported.
         assert_eq!(parse_color("rgb( 1 , 2 , 3 )"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(parse_color("rgb(1,2)"), None);
-        assert_eq!(parse_color("rgb(1,2,3,4)"), None);
+        assert_eq!(parse_color("rgb(1,2,3,4)"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(
             parse_color("rgba(1,2,3,0.5)"),
             parse_color("rgba(1, 2, 3, 0.5)")
         );
-        assert_eq!(parse_color("rgba(1,2,3)"), None);
+        assert_eq!(parse_color("rgba(1,2,3)"), Some(Color::rgb(1, 2, 3)));
         assert!(parse_color("hsl(120, 50%, 50%)").is_some());
         assert_eq!(parse_color("hsl(120, 50%)"), None);
-        assert_eq!(parse_color("hsl(120, 50%, 50%, 0.5)"), None);
+        assert!(parse_color("hsl(120, 50%, 50%, 0.5)").is_some());
         // Box shorthand arity: 5 values or a bad token drops the decl.
         assert!(expand_box_shorthand("margin", "1px 2px 3px 4px 5px", false).is_empty());
         assert!(expand_box_shorthand("margin", "1px bogus", false).is_empty());
@@ -5922,5 +6054,53 @@ mod tests {
         let cs = compute_styles(&doc, &css, 1280);
         assert_eq!(cs.get(&g).expect("g").display, Display::Grid);
         assert_eq!(cs.get(&g).expect("g").grid_columns, 3);
+    }
+
+    #[test]
+    fn root_selector_and_color4_syntax_and_supports_not() {
+        assert_eq!(
+            parse_color("rgb(240 246 252 / 0.5)"),
+            Some(Color {
+                r: 240,
+                g: 246,
+                b: 252,
+                a: 128
+            })
+        );
+        assert_eq!(
+            parse_color("#f0f8"),
+            Some(Color {
+                r: 255,
+                g: 0,
+                b: 255,
+                a: 136
+            })
+        );
+        assert_eq!(ua_display("template"), Display::None);
+        assert_eq!(ua_display("svg"), Display::None);
+        assert_eq!(ua_display("center"), Display::Block);
+        assert_eq!(
+            parse_color("light-dark(#eeeeee, #222222)"),
+            Some(Color::rgb(238, 238, 238))
+        );
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let p = doc.append_element(html, "p", vec![]).expect("p");
+        let css = parse_stylesheet(
+            ":root { --bg: #ffffff; } @supports not (color: red) { p { color: #ff0000; } } @media print { p { color: #00ff00; } } p { background-color: var(--bg); }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let ps = cs.get(&p).expect("p");
+        assert_eq!(ps.background_color, Color::rgb(255, 255, 255));
+        assert_eq!(ps.color, Color::rgb(0, 0, 0));
+        let hidden_div = doc
+            .append_element(html, "div", vec![("hidden".into(), "".into())])
+            .expect("hidden");
+        let tbl = doc.append_element(html, "table", vec![]).expect("table");
+        let cs2 = compute_styles(&doc, &css, 1280);
+        assert_eq!(cs2.get(&hidden_div).expect("hidden").display, Display::None);
+        assert_eq!(cs2.get(&tbl).expect("table").text_align, "left");
     }
 }

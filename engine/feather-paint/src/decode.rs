@@ -1,7 +1,7 @@
-//! Image decode (A7, P0): PNG + JPEG to RGBA8.
+//! Image decode (A7): PNG, JPEG, GIF (first frame), and WebP to RGBA8.
 //!
 //! Caps guard hostile images (decoded pixel cap); errors are returned,
-//! never panicked. GIF/WebP/SVG are later per STANDARDS (WebP/AVIF/SVG).
+//! never panicked. SVG remains deferred behind ADR-013.
 
 use std::io::Cursor;
 
@@ -180,7 +180,86 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<ImageData, Error> {
     })
 }
 
-/// Decode PNG or JPEG by sniffing the magic bytes.
+/// Decode the first frame of a GIF image into RGBA8.
+///
+/// # Errors
+///
+/// Returns [`Error::Decode`] for malformed or oversized data.
+pub fn decode_gif(bytes: &[u8]) -> Result<ImageData, Error> {
+    let mut opts = gif::DecodeOptions::new();
+    opts.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = opts
+        .read_info(Cursor::new(bytes))
+        .map_err(|e| Error::Decode(format!("gif header: {e}")))?;
+    let width = u32::from(decoder.width());
+    let height = u32::from(decoder.height());
+    check_dims(width, height)?;
+    let frame = decoder
+        .read_next_frame()
+        .map_err(|e| Error::Decode(format!("gif frame: {e}")))?
+        .ok_or_else(|| Error::Decode("gif has no frames".into()))?;
+    let fw = u32::from(frame.width);
+    let fh = u32::from(frame.height);
+    check_dims(fw, fh)?;
+    let count4 = (fw as usize).saturating_mul(fh as usize).saturating_mul(4);
+    if frame.buffer.len() < count4 {
+        return Err(Error::Decode("short gif RGBA buffer".into()));
+    }
+    Ok(ImageData {
+        width: fw,
+        height: fh,
+        rgba: frame.buffer[..count4].to_vec(),
+    })
+}
+
+/// Decode a WebP image (lossy or lossless) into RGBA8.
+///
+/// # Errors
+///
+/// Returns [`Error::Decode`] for malformed or oversized data.
+pub fn decode_webp(bytes: &[u8]) -> Result<ImageData, Error> {
+    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))
+        .map_err(|e| Error::Decode(format!("webp header: {e}")))?;
+    let (width, height) = decoder.dimensions();
+    check_dims(width, height)?;
+    let count = (width as usize).saturating_mul(height as usize);
+    let count4 = count.saturating_mul(4);
+    let has_alpha = decoder.has_alpha();
+    let expected = decoder
+        .output_buffer_size()
+        .ok_or_else(|| Error::Decode("webp output size overflow".into()))?;
+    if expected as u64 > MAX_DECODED_PIXELS * 4 {
+        return Err(Error::Decode("webp buffer exceeds cap".into()));
+    }
+    let mut buf = vec![0u8; expected];
+    decoder
+        .read_image(&mut buf)
+        .map_err(|e| Error::Decode(format!("webp decode: {e}")))?;
+    let rgba = if has_alpha && buf.len() >= count4 {
+        buf[..count4].to_vec()
+    } else if !has_alpha && buf.len() >= count.saturating_mul(3) {
+        let mut out = vec![0u8; count4];
+        for (px, dst) in buf[..count.saturating_mul(3)]
+            .chunks_exact(3)
+            .zip(out.chunks_exact_mut(4))
+        {
+            dst[0] = px[0];
+            dst[1] = px[1];
+            dst[2] = px[2];
+            dst[3] = 255;
+        }
+        out
+    } else {
+        return Err(Error::Decode("webp pixel count mismatch".into()));
+    };
+    Ok(ImageData {
+        width,
+        height,
+        rgba,
+    })
+}
+
+/// Decode PNG, JPEG, GIF, or WebP by sniffing the magic bytes.
 ///
 /// # Errors
 ///
@@ -190,6 +269,10 @@ pub fn decode_image(bytes: &[u8]) -> Result<ImageData, Error> {
         decode_png(bytes)
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         decode_jpeg(bytes)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        decode_gif(bytes)
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        decode_webp(bytes)
     } else {
         Err(Error::Decode("unsupported image format".into()))
     }
@@ -281,6 +364,8 @@ mod tests {
     fn hostile_and_unknown_images_error_not_panic() {
         assert!(decode_image(&[]).is_err());
         assert!(decode_image(b"not an image").is_err());
+        assert!(decode_image(b"GIF89a").is_err());
+        assert!(decode_image(b"RIFF0000WEBP").is_err());
         assert!(decode_png(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).is_err());
         assert!(decode_jpeg(&[0xff, 0xd8, 0xff, 0xe0]).is_err());
         // 1x1 PNG header claiming huge dimensions is rejected/capped safely.

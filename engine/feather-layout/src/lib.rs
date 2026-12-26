@@ -657,6 +657,72 @@ fn layout_block_ctx(
     };
 
     let mut inner_h = explicit_h.unwrap_or(content_h).max(0.0);
+    if doc.tag_name(id).eq_ignore_ascii_case("input") && children.is_empty() {
+        let ty = doc.get_attr(id, "type").unwrap_or("text");
+        if !ty.eq_ignore_ascii_case("hidden") {
+            let raw_val = doc.get_attr(id, "value").unwrap_or("");
+            let display_text = if !raw_val.is_empty() {
+                if ty.eq_ignore_ascii_case("password") {
+                    "•".repeat(raw_val.chars().count().min(32))
+                } else {
+                    raw_val.to_owned()
+                }
+            } else {
+                doc.get_attr(id, "placeholder").unwrap_or("").to_owned()
+            };
+            if !display_text.is_empty() {
+                let text_color = if raw_val.is_empty() {
+                    Color::rgb(110, 119, 129)
+                } else {
+                    style.color
+                };
+                let lh = (style.font_size * style.line_height).max(style.font_size);
+                children.push(LayoutBox {
+                    kind: BoxKind::Text,
+                    rect: Rect {
+                        x: content_x,
+                        y: content_y,
+                        width: content_w,
+                        height: lh,
+                    },
+                    children: Vec::new(),
+                    node: id,
+                    text: display_text,
+                    margin: (0.0, 0.0, 0.0, 0.0),
+                    padding: (0.0, 0.0, 0.0, 0.0),
+                    border: (0.0, 0.0, 0.0, 0.0),
+                    border_color: (
+                        Color::default(),
+                        Color::default(),
+                        Color::default(),
+                        Color::default(),
+                    ),
+                    background: Color {
+                        r: 0,
+                        g: 0,
+                        b: 0,
+                        a: 0,
+                    },
+                    color: text_color,
+                    font_size: style.font_size,
+                    bold: false,
+                    opacity: 1.0,
+                    box_shadow: None,
+                    visible: style.visibility != "hidden",
+                    text_align: style.text_align.clone(),
+                    transform: feather_css::Affine2::IDENTITY,
+                    transform_origin: (0.5, 0.5),
+                    direction: style.direction,
+                    border_radius: 0.0,
+                    overflow_hidden: false,
+                    underline: false,
+                    line_through: false,
+                    z_index: None,
+                });
+                inner_h = inner_h.max(lh);
+            }
+        }
+    }
     if !matches!(style.max_height, Length::NoneKw | Length::Auto) {
         let max_h = len_px(
             style.max_height,
@@ -958,10 +1024,18 @@ fn layout_block_children(
                 if inline_node.is_none() {
                     inline_node = Some(child_id);
                 }
-                if !inline_text.is_empty() && !text.is_empty() {
-                    inline_text.push(' ');
+                let t = text.trim();
+                if !t.is_empty() {
+                    let starts_punct = t.starts_with([
+                        ',', '.', ':', ';', '!', '?', ')', ']', '}', '%', '\u{2019}', '\u{201D}',
+                    ]);
+                    let ends_opener = inline_text
+                        .ends_with([' ', '(', '[', '{', '\u{2018}', '\u{201C}', '-', '/']);
+                    if !inline_text.is_empty() && !starts_punct && !ends_opener {
+                        inline_text.push(' ');
+                    }
+                    inline_text.push_str(t);
                 }
-                inline_text.push_str(text);
             }
             NodeData::Element(_) => {
                 let default_style = ComputedStyle::default();
@@ -1074,6 +1148,44 @@ fn layout_block_children(
                     children.push(placed);
                     continue;
                 }
+                fn has_media_or_table_descendant(
+                    doc: &Document,
+                    styles: &HashMap<NodeId, ComputedStyle>,
+                    id: NodeId,
+                    depth: usize,
+                ) -> bool {
+                    if depth > 12 {
+                        return false;
+                    }
+                    for &cid in doc.children_of(id) {
+                        let Ok(cn) = doc.node(cid) else {
+                            continue;
+                        };
+                        if matches!(cn.data, NodeData::Element(_)) {
+                            let ds = styles
+                                .get(&cid)
+                                .map(|s| s.display)
+                                .unwrap_or(Display::Inline);
+                            if ds == Display::None
+                                || doc.get_attr(cid, "hidden").is_some()
+                                || doc.get_attr(cid, "popover").is_some()
+                            {
+                                continue;
+                            }
+                            let tag = doc.tag_name(cid);
+                            if tag.eq_ignore_ascii_case("img")
+                                || tag.eq_ignore_ascii_case("table")
+                                || tag.eq_ignore_ascii_case("tr")
+                                || tag.eq_ignore_ascii_case("td")
+                                || tag.eq_ignore_ascii_case("th")
+                                || has_media_or_table_descendant(doc, styles, cid, depth + 1)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                    false
+                }
                 let is_block = matches!(
                     child_ref.display,
                     Display::Block
@@ -1085,7 +1197,7 @@ fn layout_block_children(
                         | Display::Table
                         | Display::TableRow
                         | Display::TableCell
-                );
+                ) || has_media_or_table_descendant(doc, styles, child_id, 0);
                 if is_block {
                     flush_inline(
                         children,
@@ -1158,14 +1270,56 @@ fn layout_block_children(
                     // speculative separator (pop iff zero landed),
                     // so both separator rules hold even if the probe
                     // and the append ever disagree.
-                    let needs_sep = !inline_text.is_empty() && doc.text_content_len(child_id) > 0;
-                    if needs_sep {
-                        inline_text.push(' ');
+                    fn append_visible_text(
+                        doc: &Document,
+                        styles: &HashMap<NodeId, ComputedStyle>,
+                        id: NodeId,
+                        out: &mut String,
+                    ) -> usize {
+                        let Ok(node) = doc.node(id) else {
+                            return 0;
+                        };
+                        if let NodeData::Text(t) = &node.data {
+                            let trimmed = t.trim();
+                            if trimmed.is_empty() {
+                                return 0;
+                            }
+                            let starts_punct = trimmed.starts_with([
+                                ',', '.', ':', ';', '!', '?', ')', ']', '}', '%', '\u{2019}',
+                                '\u{201D}',
+                            ]);
+                            let ends_opener = out
+                                .ends_with([' ', '(', '[', '{', '\u{2018}', '\u{201C}', '-', '/']);
+                            if !out.is_empty() && !starts_punct && !ends_opener {
+                                out.push(' ');
+                            }
+                            let before = out.len();
+                            out.push_str(trimmed);
+                            return out.len() - before;
+                        }
+                        if let NodeData::Element(el) = &node.data {
+                            if el.tag.eq_ignore_ascii_case("script")
+                                || el.tag.eq_ignore_ascii_case("style")
+                                || el.tag.eq_ignore_ascii_case("template")
+                                || el.tag.eq_ignore_ascii_case("head")
+                                || el.tag.eq_ignore_ascii_case("title")
+                                || el.tag.eq_ignore_ascii_case("svg")
+                                || el.tag.eq_ignore_ascii_case("defs")
+                                || el.tag.eq_ignore_ascii_case("symbol")
+                            {
+                                return 0;
+                            }
+                            if styles.get(&id).is_some_and(|s| s.display == Display::None) {
+                                return 0;
+                            }
+                        }
+                        let mut added = 0usize;
+                        for &c in doc.children_of(id) {
+                            added += append_visible_text(doc, styles, c, out);
+                        }
+                        added
                     }
-                    let appended = doc.append_text_content(child_id, &mut inline_text);
-                    if appended == 0 && needs_sep {
-                        inline_text.pop();
-                    }
+                    let _ = append_visible_text(doc, styles, child_id, &mut inline_text);
                 }
             }
             _ => {}
@@ -1275,7 +1429,8 @@ fn apply_flex_factors(items: &mut [FlexItem<'_>], indices: &[usize], free: f32) 
             for &i in indices {
                 let scaled = items[i].shrink * items[i].content_main.max(1.0);
                 let cut = (-free) * scaled / total_shrink;
-                items[i].content_main = (items[i].content_main - cut).max(0.0);
+                let floor = items[i].content_main.min(28.0);
+                items[i].content_main = (items[i].content_main - cut).max(floor);
             }
         }
     }
@@ -1389,12 +1544,22 @@ fn layout_table_row(
     if cells.is_empty() {
         return 0.0;
     }
-    let cell_w = (content_w / cells.len() as f32).max(1.0);
+    let default_style = ComputedStyle::default();
+    let weights: Vec<f32> = cells
+        .iter()
+        .map(|&cid| {
+            let cs = styles.get(&cid).unwrap_or(&default_style);
+            let iw = intrinsic_content_width(doc, styles, cid, cs);
+            iw.clamp(36.0, content_w * 0.85)
+        })
+        .collect();
+    let total_w: f32 = weights.iter().sum::<f32>().max(1.0);
     let mut row_h = 0.0f32;
+    let mut x = content_x;
     for (idx, &cid) in cells.iter().enumerate() {
+        let cell_w = ((content_w * weights[idx]) / total_w).max(1.0);
         let mut cell_style = styles.get(&cid).cloned().unwrap_or_default();
         cell_style.width = Length::Px(cell_w);
-        let x = content_x + idx as f32 * cell_w;
         let b = layout_block(
             doc,
             styles,
@@ -1406,6 +1571,7 @@ fn layout_table_row(
             viewport_h,
             viewport_w,
         );
+        x += cell_w;
         row_h = row_h.max(b.rect.height);
         children.push(b);
     }

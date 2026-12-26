@@ -83,7 +83,9 @@ class MainActivity : Activity() {
         @Volatile var destroyed: Boolean = false,
     )
 
-    private val engineExec = Executors.newSingleThreadExecutor()
+    private val engineExec = Executors.newSingleThreadExecutor { r ->
+        Thread(null, r, "feather-engine", 8L * 1024 * 1024).apply { isDaemon = true }
+    }
     private var renderBuffer: ByteArray? = null
     private var renderBitmap: Bitmap? = null
 
@@ -231,7 +233,10 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
+            ).apply {
+                topMargin = dp(48)
+                bottomMargin = dp(126)
+            },
         )
 
         // Top pills row: Personal ▾ | shield 32 Trackers Blocked | history
@@ -323,6 +328,8 @@ class MainActivity : Activity() {
         // always sits above the system bar.
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#FBFBFC"))
+            elevation = dp(4).toFloat()
             setPadding(dp(16), dp(6), dp(16), dp(6) + dp(28))
         }
         root.addView(
@@ -580,6 +587,20 @@ class MainActivity : Activity() {
                     if (!handleSystemBack()) finish()
                 },
             )
+        }
+        val launchUrl = intent?.getStringExtra("url")?.trim()
+        if (!launchUrl.isNullOrBlank()) {
+            root.post {
+                normalizeUrl(launchUrl)?.let { loadUrlDirect(it) }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        val launchUrl = intent?.getStringExtra("url")?.trim()
+        if (!launchUrl.isNullOrBlank()) {
+            normalizeUrl(launchUrl)?.let { loadUrlDirect(it) }
         }
     }
 
@@ -887,7 +908,7 @@ class MainActivity : Activity() {
         if (url.isBlank() || url == HOME_URL) return
         val gen = ++tab.loadGen
         tab.loading = true
-        showNotice("Reloading ${hostOf(url)}…")
+        showLoading("Reloading ${hostOf(url)}…")
         updateChrome()
         engineExec.execute {
             if (tab.destroyed || tab.loadGen != gen) return@execute
@@ -1272,9 +1293,18 @@ class MainActivity : Activity() {
     }
 
     private fun showNotice(message: String) {
+        noticeView?.setTextColor(Color.parseColor("#B00020"))
+        noticeView?.setBackgroundColor(Color.parseColor("#FFEBEE"))
         noticeView?.text = message
         noticeView?.visibility = View.VISIBLE
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showLoading(message: String) {
+        noticeView?.setTextColor(Color.parseColor("#1D4E89"))
+        noticeView?.setBackgroundColor(Color.parseColor("#EEF3FA"))
+        noticeView?.text = message
+        noticeView?.visibility = View.VISIBLE
     }
 
     private fun hideNotice() {
@@ -1312,8 +1342,9 @@ class MainActivity : Activity() {
         val gen = ++tab.loadGen
         tab.loading = true
         if (tab === activeTab) {
+            imageView?.setImageBitmap(null)
             syncAddressBar()
-            showNotice("Loading ${hostOf(url)}…")
+            showLoading("Loading ${hostOf(url)}…")
             updateChrome()
         }
         engineExec.execute {
@@ -1681,8 +1712,12 @@ class MainActivity : Activity() {
                     val sy = downY
                     engineExec.execute {
                         if (tab.destroyed || tab.loading) return@execute
-                        val url = synchronized(tab.engineLock) {
-                            if (tab.destroyed) null else nativeTapAt(tab.handle, sx, sy)
+                        val url: String?
+                        val inputInfo: String?
+                        synchronized(tab.engineLock) {
+                            if (tab.destroyed) return@execute
+                            url = nativeTapAt(tab.handle, sx, sy)
+                            inputInfo = if (url.isNullOrBlank()) nativeFocusedInput(tab.handle) else null
                         }
                         runOnUiThread {
                             if (tab.destroyed) return@runOnUiThread
@@ -1693,6 +1728,9 @@ class MainActivity : Activity() {
                                 syncAddressBar()
                                 updateChrome()
                                 render()
+                                if (!inputInfo.isNullOrBlank()) {
+                                    showPageInputDialog(tab, inputInfo)
+                                }
                             }
                         }
                     }
@@ -1701,6 +1739,34 @@ class MainActivity : Activity() {
             MotionEvent.ACTION_CANCEL -> lastTouchRawY = null
         }
         return false
+    }
+
+    private fun showPageInputDialog(tab: Tab, raw: String) {
+        val parts = raw.split("\n", limit = 3)
+        val isPassword = parts.getOrNull(0) == "1"
+        val label = parts.getOrNull(1).orEmpty().ifBlank { "Input" }
+        val current = parts.getOrNull(2).orEmpty()
+        val edit = EditText(this).apply {
+            setText(current)
+            hint = label
+            setSelection(text.length)
+            if (isPassword) {
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(label)
+            .setView(edit)
+            .setPositiveButton("Done") { _, _ ->
+                val value = edit.text.toString()
+                synchronized(tab.engineLock) {
+                    if (!tab.destroyed) nativeSetFocusedInput(tab.handle, value)
+                }
+                render()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showTextScaleDialog() {
@@ -2033,6 +2099,8 @@ class MainActivity : Activity() {
     private external fun nativeImeCommit(handle: Long, text: String): Int
     private external fun nativeLinkAt(handle: Long, x: Float, y: Float): String?
     private external fun nativeTapAt(handle: Long, x: Float, y: Float): String?
+    private external fun nativeFocusedInput(handle: Long): String?
+    private external fun nativeSetFocusedInput(handle: Long, value: String): Int
     private external fun nativeSetTextScale(handle: Long, scale: Float): Int
     private external fun nativeSetZoom(handle: Long, scale: Float): Int
     private external fun nativeGetZoom(handle: Long): Float

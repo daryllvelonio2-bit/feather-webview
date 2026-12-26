@@ -16,7 +16,9 @@ pub mod pdf;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub use decode::{decode_image, decode_jpeg, decode_png, ImageData, MAX_DECODED_PIXELS};
+pub use decode::{
+    decode_gif, decode_image, decode_jpeg, decode_png, decode_webp, ImageData, MAX_DECODED_PIXELS,
+};
 use feather_css::Color;
 use feather_layout::{BoxKind, LayoutBox, Rect};
 pub use pdf::render_paint_list_pdf;
@@ -407,13 +409,27 @@ pub fn build_paint_list_with_images(
             }
         }
         let next_clip = if b.overflow_hidden && !subtree_affine {
+            if b.rect.width <= 2.0 || b.rect.height <= 2.0 {
+                return;
+            }
+            let empty = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            };
             match clip {
-                Some(c) => intersect_rect(c, orect),
+                Some(c) => Some(intersect_rect(c, orect).unwrap_or(empty)),
                 None => Some(orect),
             }
         } else {
             clip
         };
+        if let Some(c) = next_clip {
+            if c.width <= 0.0 || c.height <= 0.0 {
+                return;
+            }
+        }
         if b.kind != BoxKind::Text {
             let needs_z_sort = b.children.iter().any(|c| c.z_index.unwrap_or(0) != 0);
             if needs_z_sort {
