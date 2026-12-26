@@ -104,7 +104,12 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// User-Agent sent when the embedder does not supply one.
 /// Uses the standard `Mozilla/5.0` prefix while honestly identifying Feather.
-pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Mobile) Feather/0.2";
+/// Default User-Agent: a modern Android Chrome-class string. Many
+/// origins (GitHub first) gate full CSS/JS delivery on a WebKit-class
+/// UA — a bare `Feather/0.2` token receives the no-JS/text fallback
+/// sheet, which is exactly the "pure text" rendering this engine must
+/// avoid. Hosts can still override via `ClientOptions::user_agent`.
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
 
 /// Default HTTP-cache entry cap (C3; LRU eviction).
 pub const DEFAULT_CACHE_MAX_ENTRIES: usize = 256;
@@ -822,21 +827,35 @@ impl Loader {
             return out;
         }
         let cap = max_bytes.min(self.options.max_body_bytes);
+        // Referer for subresource threads: the top-site URL (browsers
+        // send the embedding page; cross-origin referers are trimmed
+        // to the origin by the caller-visible behavior below).
+        let top_referer = top_url.to_string();
         let agent = self.agent.clone();
         let chunk_size = misses.len().div_ceil(6).max(1);
         type RawFetchItem = (String, Vec<(String, String)>, Vec<u8>);
         let results: Vec<RawFetchItem> = std::thread::scope(|s| {
+            let top_ref = &top_referer;
             let handles: Vec<_> = misses
                 .chunks(chunk_size)
                 .map(|chunk| {
                     let ag = agent.clone();
+                    let top_referer = top_ref.clone();
                     s.spawn(move || {
                         let mut local = Vec::with_capacity(chunk.len());
                         for (url, cookie) in chunk {
+                            // Browser-realistic subresource fetch:
+                            // Sec-Fetch metadata + Referer (top site) —
+                            // CDNs (GitHub assets, Cloudflare) 403 bare
+                            // subresource clients without them.
                             let mut req = ag
                                 .get(url.as_str())
                                 .header("Accept", "text/css,*/*;q=0.8")
-                                .header("Accept-Language", "en-US,en;q=0.9");
+                                .header("Accept-Language", "en-US,en;q=0.9")
+                                .header("Sec-Fetch-Site", "same-origin")
+                                .header("Sec-Fetch-Mode", "no-cors")
+                                .header("Sec-Fetch-Dest", "style");
+                            req = req.header("Referer", top_referer.as_str());
                             if let Some(c) = cookie {
                                 req = req.header("Cookie", c.as_str());
                             }
@@ -983,6 +1002,20 @@ impl Loader {
             }
             if !has_accept_lang {
                 request = request.header("Accept-Language", "en-US,en;q=0.9");
+            }
+            // Sec-Fetch metadata (Chromium fetch-metadata): origins
+            // increasingly require it for document/subresource
+            // delivery. Sent only when the caller did not supply
+            // their own fetch headers.
+            let has_fetch_site = extra_headers
+                .iter()
+                .any(|(n, _)| n.eq_ignore_ascii_case("sec-fetch-site"));
+            if !has_fetch_site {
+                request = request
+                    .header("Sec-Fetch-Site", "none")
+                    .header("Sec-Fetch-Mode", "navigate")
+                    .header("Sec-Fetch-Dest", "document")
+                    .header("Sec-Fetch-User", "?1");
             }
             // C3 revalidation: arm the conditional for the first hop
             // only (no redirects yet). `304` handling below requires

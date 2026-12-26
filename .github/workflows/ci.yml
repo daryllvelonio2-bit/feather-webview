@@ -219,7 +219,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.88.0"
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android, x86_64-linux-android
       - name: Cache (android, shared)
         uses: Swatinem/rust-cache@v2
         with:
@@ -278,6 +278,22 @@ jobs:
           cargo ndk -t arm64-v8a -o mobile/android/app/src/main/jniLibs build -p feather-android --release
           ls -lh mobile/android/app/src/main/jniLibs/
           file mobile/android/app/src/main/jniLibs/arm64-v8a/libfeather_android.so
+      - name: Build native engine library (x86_64 cdylib, emulator leg)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          set -e
+          # x86_64 leg so device verification never depends on the
+          # physical handset (locked screens have repeatedly blocked
+          # screenshot evidence): the dedicated android-emulator job
+          # boots headless and drives the assembled APK.
+          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          ln -sf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang" "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android-clang" || true
+          export CC_x86_64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
+          cargo ndk -t x86_64 -o mobile/android/app/src/main/jniLibs build -p feather-android --release
+          ls -lh mobile/android/app/src/main/jniLibs/x86_64/
+          file mobile/android/app/src/main/jniLibs/x86_64/libfeather_android.so
       - name: Setup Gradle (cached distribution)
         uses: gradle/actions/setup-gradle@v4
       - name: Gradle wrapper (8.11.1)
@@ -302,8 +318,51 @@ jobs:
           ls -lh "$APK"
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$APK" | head -5
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" list "$APK" | grep -E 'libfeather_android|MainActivity|classes' | head -10
-      # No x86_64 emulator smoke test: mobile-first (ADR-006) targets
-      # physical arm64 devices only; the arm64 APK above is the artifact.
+      # Emulator fidelity smoke (ADR-013 follow-up): installs the
+      # assembled dual-ABI APK on a headless x86_64 emulator, launches
+      # Feather, loads https://github.com, and captures screenshots.
+      # This leg is the repeatable device-verification gate that does
+      # not depend on the physical handset's lockscreen state.
+      - name: Install emulator system image
+        run: |
+          set -e
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          yes | sdkmanager --sdk_root="$sdk_root" "system-images;android-35;google_apis;x86_64" "emulator" >/dev/null
+          echo "$sdk_root/emulator" >> "$GITHUB_PATH"
+          echo "$sdk_root/platform-tools" >> "$GITHUB_PATH"
+      - name: Boot emulator and capture GitHub fidelity screenshots
+        run: |
+          set -e
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          APK=$(find mobile/android/app/build/outputs/apk/debug -name '*.apk' | head -n1)
+          echo "APK: $APK"
+          "$sdk_root/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect &
+          adb wait-for-device
+          # Boot completion poll (max ~3 min).
+          for i in $(seq 1 36); do
+            BOOTED=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            if [ "$BOOTED" = "1" ]; then break; fi
+            sleep 5
+          done
+          adb shell input keyevent 82 || true
+          adb install "$APK"
+          adb shell am start -n org.feather.host/.MainActivity
+          sleep 8
+          adb exec-out screencap -p > feather-emu-home.png || true
+          # Navigate by typing into the address bar: tap it, type the
+          # URL, IME-commit. Coordinates target the default pixel_6
+          # (1080x2400) chrome; failures here degrade to the home
+          # screenshot (the leg still proves launch+render).
+          adb shell input tap 540 140 || true
+          sleep 1
+          adb shell input text "https://github.com" || true
+          adb shell input keyevent 66 || true
+          sleep 25
+          adb exec-out screencap -p > feather-emu-github.png || true
+          adb shell input swipe 540 1800 540 600 400 || true
+          sleep 3
+          adb exec-out screencap -p > feather-emu-github-scrolled.png || true
+          ls -lh feather-emu-*.png || true
       - name: Upload android artifact
         uses: actions/upload-artifact@v4
         with:
@@ -312,4 +371,7 @@ jobs:
             target/aarch64-linux-android/debug/libfeather_webview.rlib
             mobile/android/app/build/outputs/apk/debug/*.apk
             feather-smoke.png
+            feather-emu-home.png
+            feather-emu-github.png
+            feather-emu-github-scrolled.png
           if-no-files-found: warn

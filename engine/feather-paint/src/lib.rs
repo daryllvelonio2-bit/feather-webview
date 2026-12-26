@@ -17,7 +17,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use decode::{
-    decode_gif, decode_image, decode_jpeg, decode_png, decode_webp, ImageData, MAX_DECODED_PIXELS,
+    decode_gif, decode_image, decode_jpeg, decode_png, decode_svg, decode_webp, ImageData,
+    MAX_DECODED_PIXELS,
 };
 use feather_css::Color;
 use feather_layout::{BoxKind, LayoutBox, Rect};
@@ -353,18 +354,22 @@ pub fn build_paint_list_with_images(
                     orect,
                 );
             }
-            if matches!(b.kind, BoxKind::Block | BoxKind::Flex) {
-                if let Some(src) = images.get(&b.node) {
-                    emit(
-                        list,
-                        PaintOp::Image {
-                            rect: orect,
-                            src: Arc::clone(src),
-                            opacity,
-                        },
-                        orect,
-                    );
-                }
+            // Image content: `<img>`/`<picture>` replaced content and
+            // CSS `background-image` share the engine's images map
+            // (keyed by node). Emitted once, over the background fill
+            // and under borders/content — the rasterizer stretches to
+            // the border box (forgiving default; cover/contain
+            // refinements land with the background-position leg).
+            if let Some(src) = images.get(&b.node) {
+                emit(
+                    list,
+                    PaintOp::Image {
+                        rect: orect,
+                        src: Arc::clone(src),
+                        opacity,
+                    },
+                    orect,
+                );
             }
             if b.kind == BoxKind::Text && !b.text.is_empty() {
                 let visible_in_clip = match (subtree_affine, clip) {

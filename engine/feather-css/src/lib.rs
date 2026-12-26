@@ -124,10 +124,31 @@ pub struct Compound {
     pub ids: Vec<String>,
     /// `.class` requirements.
     pub classes: Vec<String>,
-    /// `[attr]`, `[attr=value]` (case-sensitive value per CSS2.1).
-    pub attrs: Vec<(String, Option<String>)>,
+    /// `[attr]`, `[attr=value]` (case-sensitive value per CSS2.1),
+    /// plus the substring/prefix/suffix/token/dash operators
+    /// (`*=`, `^=`, `$=`, `~=`, `|=`) — value `None` is bare presence.
+    pub attrs: Vec<(String, Option<String>, AttrOp)>,
     /// Pseudo-classes: `first-child`, `last-child`, `nth-child(n|odd|even)`, `hover` (never matches statically).
     pub pseudos: Vec<Pseudo>,
+}
+
+/// Attribute-selector match operator (Selectors 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttrOp {
+    /// `[attr]` — presence only (value `None`).
+    Exists,
+    /// `[attr=value]` — exact match.
+    Equals,
+    /// `[attr~=value]` — whitespace-separated token contains value.
+    IncludesToken,
+    /// `[attr|=value]` — equals value or starts with `value-`.
+    DashPrefix,
+    /// `[attr^=value]` — starts with value.
+    Prefix,
+    /// `[attr$=value]` — ends with value.
+    Suffix,
+    /// `[attr*=value]` — contains value.
+    Substring,
 }
 
 /// Supported pseudo-classes.
@@ -139,6 +160,26 @@ pub enum Pseudo {
     NthChild(i32, i32),
     /// Dynamic states never match in static computation.
     Hover,
+    /// `:where(<selectors>)` — matches when any inner selector-list
+    /// entry is a compound matching this element (complex selectors
+    /// inside are approximated to their rightmost compound; see
+    /// `parse_compound`). Zero specificity per spec.
+    Where(Vec<Compound>),
+    /// `:not(<selectors>)` — matches when NO inner compound matches.
+    Not(Vec<Compound>),
+    /// `:is(<selectors>)` — like `:where` but inner specificity counts.
+    Is(Vec<Compound>),
+    /// `:has(<selectors>)` — matches when any descendant matches an
+    /// inner compound (descendant-relative form; leading `>` also
+    /// supported). Specificity counts the inner candidates.
+    Has(Vec<Compound>, bool),
+    /// `:empty` — no element children and no non-empty text.
+    Empty,
+    /// `:focus-visible` / `:focus-within` / `:active` / `:visited` —
+    /// dynamic states that never match in static computation (same
+    /// contract as `Hover`); kept so the rest of the compound still
+    /// parses and can match structurally on its other clauses.
+    Never,
 }
 
 /// Combinator between two compounds.
@@ -992,6 +1033,9 @@ pub struct ComputedStyle {
     pub color: Color,
     /// `background-color`.
     pub background_color: Color,
+    /// First `url(...)` of `background-image`/`background` (raw
+    /// reference, unresolved), if any (CSS Images 3 leg).
+    pub background_image_url: Option<String>,
     /// `font-size`.
     pub font_size: f32,
     /// `font-weight` (400 normal, 700 bold typical).
@@ -1184,6 +1228,7 @@ impl Default for ComputedStyle {
                 b: 0,
                 a: 0,
             },
+            background_image_url: None,
             font_size: 16.0,
             font_weight: 400,
             font_family: String::new(),
@@ -1964,6 +2009,52 @@ pub fn parse_declarations(block: &str) -> Vec<Declaration> {
             None => (raw_value, false),
         };
         let value = value_slice.to_string();
+        // Deferred `var()` in shorthands: a shorthand whose value
+        // contains `var(...)` cannot be expanded at parse time (the
+        // variables resolve per-element in the cascade). Keep the
+        // shorthand declaration verbatim (property = shorthand name)
+        // and expand it in `compute_styles` after `resolve_css_vars`
+        // has run, preserving cascade order by taking the shorthand
+        // winner's order for every longhand it produces. Without
+        // this, `margin: var(--x)`, `border: 1px solid var(--c)`,
+        // `background: var(--bg)` etc. — the dominant Primer/Tailwind
+        // idiom — were silently dropped at parse time.
+        let is_shorthand = matches!(
+            property.as_str(),
+            "margin"
+                | "padding"
+                | "margin-inline"
+                | "margin-block"
+                | "padding-inline"
+                | "padding-block"
+                | "inset"
+                | "inset-inline"
+                | "inset-block"
+                | "border"
+                | "border-top"
+                | "border-right"
+                | "border-bottom"
+                | "border-left"
+                | "border-width"
+                | "border-style"
+                | "border-color"
+                | "border-inline"
+                | "border-block"
+                | "border-inline-start"
+                | "border-inline-end"
+                | "border-block-start"
+                | "border-block-end"
+                | "flex"
+                | "flex-flow"
+        );
+        if is_shorthand && value.contains("var(") {
+            out.push(Declaration {
+                property,
+                value,
+                important,
+            });
+            continue;
+        }
         match property.as_str() {
             "margin" | "padding" => {
                 out.extend(expand_box_shorthand(&property, &value, important));
@@ -2012,6 +2103,77 @@ pub fn parse_declarations(block: &str) -> Vec<Declaration> {
         }
     }
     out
+}
+
+/// Whether `property` is a shorthand expanded by `expand_shorthand`
+/// (the deferred-`var()` set kept verbatim at parse time).
+fn is_var_shorthand_property(property: &str) -> bool {
+    matches!(
+        property,
+        "margin"
+            | "padding"
+            | "margin-inline"
+            | "margin-block"
+            | "padding-inline"
+            | "padding-block"
+            | "inset"
+            | "inset-inline"
+            | "inset-block"
+            | "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-width"
+            | "border-style"
+            | "border-color"
+            | "border-inline"
+            | "border-block"
+            | "border-inline-start"
+            | "border-inline-end"
+            | "border-block-start"
+            | "border-block-end"
+            | "flex"
+            | "flex-flow"
+    )
+}
+
+/// Expand one shorthand declaration into longhands using the same
+/// expanders parse-time expansion uses. Unknown properties (or a
+/// value with no `var(` left that still fails to parse) expand to
+/// nothing — the declaration is dropped, never partially applied.
+fn expand_shorthand(property: &str, value: &str, important: bool) -> Vec<Declaration> {
+    match property {
+        "margin" | "padding" => expand_box_shorthand(property, value, important),
+        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" => {
+            expand_logical_box_shorthand(property, value, important)
+        }
+        "inset" => expand_box_shorthand("inset", value, important)
+            .into_iter()
+            .map(|d| Declaration {
+                property: d.property.trim_start_matches("inset-").to_string(),
+                value: d.value,
+                important: d.important,
+            })
+            .collect(),
+        "inset-inline"
+        | "inset-block"
+        | "border-inline"
+        | "border-block"
+        | "border-inline-start"
+        | "border-inline-end"
+        | "border-block-start"
+        | "border-block-end" => expand_logical_inset_border(property, value, important),
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            expand_border_shorthand(property, value, important)
+        }
+        "border-width" | "border-style" | "border-color" => {
+            expand_border_sides(property, value, important)
+        }
+        "flex" => expand_flex_shorthand(value, important),
+        "flex-flow" => expand_flex_flow_shorthand(value, important),
+        _ => Vec::new(),
+    }
 }
 
 /// Format a parsed color back to a declaration value.
@@ -2266,13 +2428,51 @@ fn expand_flex_flow_shorthand(value: &str, important: bool) -> Vec<Declaration> 
 }
 
 /// Specificity of a compound: `(ids, classes+attrs+pseudos, types)`.
+/// `:where()` contributes zero; `:is()`/`:not()`/`:has()` contribute
+/// the maximum specificity of their inner compounds (Selectors 4);
+/// other listed pseudos count as one class each. Nested functional
+/// pseudos recurse with a depth cap of 4 (deeper nesting counts as
+/// one class — the parse already bounds nesting via the paren
+/// reader, this only bounds specificity recursion).
 fn compound_specificity(c: &Compound) -> (u32, u32, u32) {
-    let ids = c.ids.len() as u32;
-    let cls = (c.classes.len() + c.attrs.len() + c.pseudos.len()) as u32;
-    let types = match &c.tag {
+    fn inner_max(list: &[Compound], depth: u32) -> (u32, u32, u32) {
+        let mut best = (0u32, 0u32, 0u32);
+        for inner in list {
+            let s = if depth >= 4 {
+                (0, 1, 0)
+            } else {
+                compound_specificity(inner)
+            };
+            if s > best {
+                best = s;
+            }
+        }
+        best
+    }
+    let mut ids = c.ids.len() as u32;
+    let mut cls = (c.classes.len() + c.attrs.len()) as u32;
+    let mut types = match &c.tag {
         Some(t) if t != "*" => 1,
         _ => 0,
     };
+    for p in &c.pseudos {
+        match p {
+            Pseudo::Where(_) => {}
+            Pseudo::Is(list) | Pseudo::Not(list) => {
+                let (a, b, t) = inner_max(list, 0);
+                ids += a;
+                cls += b;
+                types += t;
+            }
+            Pseudo::Has(list, _) => {
+                let (a, b, t) = inner_max(list, 0);
+                ids += a;
+                cls += b;
+                types += t;
+            }
+            _ => cls += 1,
+        }
+    }
     (ids, cls, types)
 }
 
@@ -2311,21 +2511,172 @@ fn parse_compound(text: &str) -> Option<Compound> {
     // from `text`, so its lifetime must be tied to `text` alone --
     // a closure with two input refs gets the wrong elided lifetime
     // (CI run 51878724125: "lifetime may not live long enough").
-    fn read_ident<'t>(bytes: &[u8], text: &'t str, i: &mut usize) -> &'t str {
-        let start = *i;
-        while *i < bytes.len()
-            && (bytes[*i].is_ascii_alphanumeric() || bytes[*i] == b'-' || bytes[*i] == b'_')
-        {
-            *i += 1;
+    fn read_ident<'t>(bytes: &[u8], text: &'t str, i: &mut usize) -> String {
+        // CSS identifier with backslash escapes (Tailwind utilities
+        // such as `.sm\:m-1`, `.w-1\/2`, `.\32 xl`): `\X` yields the
+        // literal character X; `\HHHHHH ` (1–6 hex digits + optional
+        // whitespace terminator) yields that code point. Unescaped
+        // chars are ASCII alphanumerics, `-`, `_`, or any non-ASCII
+        // byte (UTF-8 continuation bytes pass through untouched, so
+        // slicing stays on char boundaries — escapes are ASCII).
+        let mut out = String::new();
+        while *i < bytes.len() {
+            match bytes[*i] {
+                b'\\' => {
+                    *i += 1;
+                    if *i >= bytes.len() {
+                        break;
+                    }
+                    // Hex escape: 1–6 hex digits.
+                    let hex_start = *i;
+                    let mut hex_end = *i;
+                    while hex_end < bytes.len()
+                        && bytes[hex_end].is_ascii_hexdigit()
+                        && hex_end - hex_start < 6
+                    {
+                        hex_end += 1;
+                    }
+                    if hex_end > hex_start {
+                        if let Ok(cp) = u32::from_str_radix(&text[hex_start..hex_end], 16) {
+                            if let Some(ch) = char::from_u32(cp) {
+                                out.push(ch);
+                            }
+                        }
+                        *i = hex_end;
+                        // One optional whitespace char terminates a
+                        // hex escape and is consumed.
+                        if *i < bytes.len() && (bytes[*i] as char).is_whitespace() {
+                            *i += 1;
+                        }
+                    } else {
+                        // Single-char escape: the next char verbatim.
+                        let ch_len = text[*i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                        out.push_str(&text[*i..*i + ch_len]);
+                        *i += ch_len;
+                    }
+                }
+                b => {
+                    if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b >= 0x80 {
+                        // Copy one full UTF-8 scalar (b >= 0x80 is a
+                        // lead/continuation byte; take the whole char).
+                        let ch_len = text[*i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                        out.push_str(&text[*i..*i + ch_len]);
+                        *i += ch_len;
+                    } else {
+                        break;
+                    }
+                }
+            }
         }
-        &text[start..*i]
+        out
     }
     // Optional leading type or universal.
     if i < bytes.len() && bytes[i] == b'*' {
         tag = Some("*".to_string());
         i += 1;
-    } else if i < bytes.len() && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+    } else if i < bytes.len()
+        && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' || bytes[i] == b'\\')
+    {
         tag = Some(read_ident(bytes, text, &mut i).to_ascii_lowercase());
+    }
+    // Helper: balanced-paren argument reader starting at the `(` at
+    // `i`; returns the inner text and advances past the matching `)`.
+    // (Nested parens counted; quotes inside are not tracked — pseudo
+    // arguments with quoted parens are vanishingly rare and the
+    // tolerant fallback simply fails the compound.)
+    fn read_paren_arg<'t>(bytes: &[u8], text: &'t str, i: &mut usize) -> Option<&'t str> {
+        if *i >= bytes.len() || bytes[*i] != b'(' {
+            return None;
+        }
+        let start = *i + 1;
+        let mut depth = 1i32;
+        let mut j = start;
+        while j < bytes.len() {
+            match bytes[j] {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let inner = &text[start..j];
+                        *i = j + 1;
+                        return Some(inner);
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        None
+    }
+    // Parse a selector-list argument (`:not(a, .b > c)`) into its
+    // compound list. Each comma-separated entry becomes one compound:
+    // complex selectors inside are approximated to their rightmost
+    // compound (the element they would anchor on), which is exact for
+    // the common single-compound arguments GitHub/Tailwind use and a
+    // graceful approximation otherwise — never a parse failure.
+    fn parse_inner_compounds(arg: &str) -> Vec<Compound> {
+        let mut out = Vec::new();
+        let mut depth = 0i32;
+        let mut start = 0usize;
+        let bytes = arg.as_bytes();
+        let mut chunks: Vec<&str> = Vec::new();
+        for (idx, &b) in bytes.iter().enumerate() {
+            match b {
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth -= 1,
+                b',' if depth == 0 => {
+                    chunks.push(arg[start..idx].trim());
+                    start = idx + 1;
+                }
+                _ => {}
+            }
+        }
+        let tail = arg[start..].trim();
+        if !tail.is_empty() {
+            chunks.push(tail);
+        }
+        for chunk in chunks {
+            // Rightmost compound: split on top-level combinators and
+            // take the last non-empty piece.
+            let mut inner_depth = 0i32;
+            let mut last_start = 0usize;
+            let mut last = chunk;
+            let cbytes = chunk.as_bytes();
+            for (idx, &b) in cbytes.iter().enumerate() {
+                match b {
+                    b'(' | b'[' => inner_depth += 1,
+                    b')' | b']' => inner_depth -= 1,
+                    b'>' | b'+' | b'~' if inner_depth == 0 => {
+                        last_start = idx + 1;
+                        last = chunk[last_start..].trim();
+                    }
+                    _ => {}
+                }
+            }
+            // Descendant combinator: also cut on top-level whitespace
+            // (only when the piece still contains combinators — a
+            // single compound with spaces inside `:not(a b)` is a
+            // descendant pair; rightmost is `b`).
+            let mut d = 0i32;
+            let mut cut = 0usize;
+            for (idx, ch) in last.char_indices() {
+                match ch {
+                    '(' | '[' => d += 1,
+                    ')' | ']' => d -= 1,
+                    c if c.is_whitespace() && d == 0 => cut = idx + c.len_utf8(),
+                    _ => {}
+                }
+            }
+            let piece = if cut > 0 { last[cut..].trim() } else { last };
+            let piece = piece.trim();
+            if piece.is_empty() {
+                continue;
+            }
+            if let Some(c) = parse_compound(piece) {
+                out.push(c);
+            }
+        }
+        out
     }
     while i < bytes.len() {
         match bytes[i] {
@@ -2335,7 +2686,7 @@ fn parse_compound(text: &str) -> Option<Compound> {
                 if name.is_empty() {
                     return None;
                 }
-                ids.push(name.to_string());
+                ids.push(name);
             }
             b'.' => {
                 i += 1;
@@ -2343,32 +2694,64 @@ fn parse_compound(text: &str) -> Option<Compound> {
                 if name.is_empty() {
                     return None;
                 }
-                classes.push(name.to_string());
+                classes.push(name);
             }
             b'[' => {
+                // Attribute selector with operators: `[attr]`,
+                // `[attr=value]`, `[attr~=v]`, `[attr|=v]`,
+                // `[attr^=v]`, `[attr$=v]`, `[attr*=v]`, values quoted
+                // or bare, optional case-insensitivity flag (`i`/`s`)
+                // after the value (folded — matched case-insensitively
+                // only for `i`; `s` and absent keep exact matching).
+                // Malformed forms degrade gracefully (presence only)
+                // instead of dropping the whole rule.
                 let close = memchr_byte(bytes, i, b']')?;
                 let inner = text[i + 1..close].trim();
-                if let Some(eq) = inner.find('=') {
-                    let name = inner[..eq].trim().to_ascii_lowercase();
-                    let val = inner[eq + 1..]
-                        .trim()
-                        .trim_matches(|c| c == '"' || c == '\'')
-                        .to_string();
-                    if name.is_empty() {
-                        return None;
+                let (op, eq_pos) = find_attr_operator(inner);
+                match eq_pos {
+                    Some(eq) => {
+                        let name = inner[..eq].trim().to_ascii_lowercase();
+                        let mut val = inner[eq + 1..].trim();
+                        // Strip a trailing case flag: `=v i` / `=v s`.
+                        if let Some(sp) = val.rfind(|c: char| c.is_whitespace()) {
+                            let flag = val[sp + 1..].trim();
+                            if flag.eq_ignore_ascii_case("i") || flag.eq_ignore_ascii_case("s") {
+                                val = val[..sp].trim();
+                            }
+                        }
+                        let val = val.trim_matches(|c| c == '"' || c == '\'').to_string();
+                        if name.is_empty() {
+                            return None;
+                        }
+                        attrs.push((name, Some(val), op));
                     }
-                    attrs.push((name, Some(val)));
-                } else if !inner.is_empty() {
-                    attrs.push((inner.to_ascii_lowercase(), None));
-                } else {
-                    return None;
+                    None => {
+                        if inner.is_empty() {
+                            return None;
+                        }
+                        attrs.push((inner.to_ascii_lowercase(), None, AttrOp::Exists));
+                    }
                 }
                 i = close + 1;
             }
             b':' => {
                 i += 1;
                 if i < bytes.len() && bytes[i] == b':' {
-                    return None; // pseudo-elements land P3+
+                    // Pseudo-element (`::before`, `::after`, …): the
+                    // engine paints no generated content, so the
+                    // pseudo-element itself matches nothing — but the
+                    // rest of the compound still counts (browsers
+                    // apply the rule to the element's generated box;
+                    // ignoring the pseudo-element keeps the box
+                    // styled, which is closer to correct than dropping
+                    // the whole rule). Consume name + optional `(...)`
+                    // and continue.
+                    i += 1;
+                    let _name = read_ident(bytes, text, &mut i);
+                    if i < bytes.len() && bytes[i] == b'(' {
+                        let _ = read_paren_arg(bytes, text, &mut i);
+                    }
+                    continue;
                 }
                 let name = read_ident(bytes, text, &mut i).to_ascii_lowercase();
                 match name.as_str() {
@@ -2388,7 +2771,79 @@ fn parse_compound(text: &str) -> Option<Compound> {
                         pseudos.push(parse_nth(&arg)?);
                         i = close + 1;
                     }
-                    _ => return None,
+                    "where" => {
+                        let Some(arg) = read_paren_arg(bytes, text, &mut i) else {
+                            return None;
+                        };
+                        pseudos.push(Pseudo::Where(parse_inner_compounds(arg)));
+                    }
+                    "is" => {
+                        let Some(arg) = read_paren_arg(bytes, text, &mut i) else {
+                            return None;
+                        };
+                        pseudos.push(Pseudo::Is(parse_inner_compounds(arg)));
+                    }
+                    "not" => {
+                        let Some(arg) = read_paren_arg(bytes, text, &mut i) else {
+                            return None;
+                        };
+                        pseudos.push(Pseudo::Not(parse_inner_compounds(arg)));
+                    }
+                    "has" => {
+                        let Some(arg) = read_paren_arg(bytes, text, &mut i) else {
+                            return None;
+                        };
+                        let trimmed = arg.trim();
+                        let child_only = trimmed.starts_with('>');
+                        let inner_arg = if child_only {
+                            trimmed[1..].trim()
+                        } else {
+                            trimmed
+                        };
+                        pseudos.push(Pseudo::Has(parse_inner_compounds(inner_arg), child_only));
+                    }
+                    "empty" => pseudos.push(Pseudo::Empty),
+                    "focus" | "focus-visible" | "focus-within" | "active" | "visited" | "link"
+                    | "target" | "enabled" | "disabled" | "checked" | "required" | "optional"
+                    | "read-only" | "read-write" | "placeholder-shown" | "autofill"
+                    | "user-valid" | "user-invalid" | "in-range" | "out-of-range"
+                    | "indeterminate" | "default" | "valid" | "invalid" => {
+                        // Dynamic/form-state pseudo-classes: never match
+                        // statically (like Hover), but do not poison the
+                        // compound. `:link` is included here because the
+                        // engine has no visited-history distinction worth
+                        // modelling; unvisited links are the norm.
+                        pseudos.push(Pseudo::Never);
+                        // Consume a possible `(...)` argument (e.g.
+                        // `:lang(en)`, `:nth-of-type(...)` falls here
+                        // only when unhandled below).
+                        if i < bytes.len() && bytes[i] == b'(' {
+                            let _ = read_paren_arg(bytes, text, &mut i);
+                        }
+                    }
+                    "lang" | "dir" | "nth-of-type" | "nth-last-child" | "nth-last-of-type"
+                    | "first-of-type" | "last-of-type" | "only-child" | "only-of-type" => {
+                        // Structural pseudo-classes the engine does not
+                        // model: consume any `(...)` and treat as
+                        // never-match (Hover contract) so the compound
+                        // survives instead of the rule dying.
+                        pseudos.push(Pseudo::Never);
+                        if i < bytes.len() && bytes[i] == b'(' {
+                            let _ = read_paren_arg(bytes, text, &mut i);
+                        }
+                    }
+                    _ => {
+                        // Unknown pseudo-class: forgive (consume any
+                        // argument) and mark never-match, so one exotic
+                        // pseudo in a modern sheet cannot drop the
+                        // whole rule. This is the forgiving-selector
+                        // behavior Selectors-4 `:is()`/`:where()` lists
+                        // need, applied at compound level.
+                        pseudos.push(Pseudo::Never);
+                        if i < bytes.len() && bytes[i] == b'(' {
+                            let _ = read_paren_arg(bytes, text, &mut i);
+                        }
+                    }
                 }
             }
             _ => return None,
@@ -2801,17 +3256,37 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
     Stylesheet { rules, keyframes }
 }
 
+/// Evaluate a media query list (`@media` prelude body or a
+/// `<source media>` attribute) against a viewport width in the
+/// light scheme with no contrast preference — for consumers that
+/// only have a raw query string (e.g. `<picture>` selection).
+pub fn media_query_matches(query: &str, viewport_width: u32) -> bool {
+    media_matches(
+        query,
+        viewport_width,
+        ColorScheme::Light,
+        ContrastPreference::NoPreference,
+    )
+}
+
 fn media_matches(
     prelude: &str,
     viewport_width: u32,
     scheme: ColorScheme,
     contrast: ContrastPreference,
 ) -> bool {
-    // Supports `(min-width: Npx)` / `(max-width: Npx)` conjunctions,
+    // Supports `(min-width: N)` / `(max-width: N)` conjunctions,
     // `(prefers-color-scheme: light|dark)` against the host scheme
     // (A13) and `(prefers-contrast: more|no-preference)` against the
-    // host contrast preference (G3 high-contrast follow-up). Unknown
-    // features/values never match (returns false).
+    // host contrast preference (G3 high-contrast follow-up), plus MQ4
+    // range syntax (`(width >= 768px)`, `(768px <= width)`,
+    // `(width < 48rem)`, `(0 <= width < 600px)`) and the static
+    // pointer/hover features (`(hover)`, `(hover: hover)`,
+    // `(pointer: fine)` all match a touch-capable Android host with a
+    // mouse-class primary pointer; `(hover: none)`/`(pointer: none)`
+    // never match). Unknown features/values never match (returns
+    // false) — preserved, because a wrong guess is worse than a
+    // dropped block.
     //
     // Lane 25: feature/value comparisons fold ASCII case in place
     // (`eq_ignore_ascii_case`) instead of depending on the caller
@@ -2855,31 +3330,186 @@ fn media_matches(
                             && contrast == ContrastPreference::More)
                             || (value.eq_ignore_ascii_case("no-preference")
                                 && contrast == ContrastPreference::NoPreference));
-                } else {
-                    let px_value = match strip_ascii_case_insensitive_suffix(value, "px") {
-                        Some(v) => v.trim(),
-                        None => value,
-                    };
-                    let px: f32 = px_value.parse().unwrap_or(f32::NAN);
-                    if px.is_nan() {
+                } else if feature.eq_ignore_ascii_case("hover") {
+                    // Touch-capable host with a fine pointer: `hover`
+                    // and `hover:hover`/`hover:fine` match; `none`
+                    // never does. Values fold ASCII case.
+                    ok = ok
+                        && (value.eq_ignore_ascii_case("hover")
+                            || value.eq_ignore_ascii_case("fine"));
+                } else if feature.eq_ignore_ascii_case("pointer")
+                    || feature.eq_ignore_ascii_case("any-pointer")
+                {
+                    ok = ok
+                        && (value.eq_ignore_ascii_case("fine")
+                            || value.eq_ignore_ascii_case("coarse"));
+                } else if feature.eq_ignore_ascii_case("prefers-reduced-motion") {
+                    // The host reports motion allowed (no reduced-motion
+                    // signal plumbed): `no-preference` matches,
+                    // `reduce` never does.
+                    ok = ok && value.eq_ignore_ascii_case("no-preference");
+                } else if feature.eq_ignore_ascii_case("min-width")
+                    || feature.eq_ignore_ascii_case("max-width")
+                    || feature.eq_ignore_ascii_case("width")
+                {
+                    // `width:` with no prefix is an exact match in MQ3;
+                    // treat unprefixed as min>=px && max<=px via the
+                    // range path below by falling through with op `=`.
+                    let Some(px) = parse_media_length_px(value) else {
                         return false;
-                    }
+                    };
                     let w = viewport_width as f32;
                     if feature.eq_ignore_ascii_case("min-width") {
                         ok = ok && w >= px;
                     } else if feature.eq_ignore_ascii_case("max-width") {
                         ok = ok && w <= px;
                     } else {
-                        return false;
+                        ok = ok && (w - px).abs() < 0.5;
                     }
+                } else {
+                    return false;
                 }
-            } else {
+            } else if !media_range_condition_matches(cond, viewport_width) {
+                // Range syntax condition (no colon): `(width >= 768px)`,
+                // `(768px <= width)`, `(width < 48rem)`,
+                // `(0 <= width < 600px)`, bare `(hover)`, `(width)`.
+                // Unrecognized shapes never match.
                 return false;
             }
             rest = &rest[open + close + 1..];
         }
         ok
     })
+}
+
+/// Parse a media length to px: `Npx`, `Nrem`/`Nem` (×16 root em —
+/// the engine's fixed 16px root), or a bare number (px). `Nvw`/`Nvh`
+/// resolve against the viewport width itself (the only dimension
+/// this evaluator knows). Returns `None` for anything else
+/// (percentages, `calc()`, keywords) — the caller must not match.
+fn parse_media_length_px(value: &str) -> Option<f32> {
+    let v = value.trim();
+    if v.is_empty() {
+        return None;
+    }
+    let lower = v.to_ascii_lowercase();
+    // Order matters: `rem` before `em`, `px` plain.
+    for (suffix, scale) in [("rem", 16.0f32), ("em", 16.0), ("px", 1.0)] {
+        if let Some(num) = lower.strip_suffix(suffix) {
+            return num.trim().parse::<f32>().ok().map(|n| n * scale);
+        }
+    }
+    // Viewport-relative units need the width; the caller passes the
+    // value only, so `vw` here means "percent of viewport width" and
+    // is resolved by the range evaluator that knows the width. Bare
+    // numbers are px. A trailing `vw`/`vh` is handled by returning
+    // the raw percent and letting `media_range_condition_matches`
+    // scale it — see there. Here, plain numbers only.
+    v.parse::<f32>().ok()
+}
+
+/// Evaluate one MQ4 range condition (no colon) against the viewport
+/// width. Recognized shapes (whitespace-tolerant, ASCII
+/// case-insensitive):
+/// - `(width)` — true when width > 0 (feature present and non-zero)
+/// - `(width <op> LEN)` / `(LEN <op> width)` — single comparison
+/// - `(LEN1 <op1> width <op2> LEN2)` — chained range
+/// - bare `(hover)` / `(pointer)` — true (fine pointer present)
+/// Anything else (including `>=` in the wrong direction that would
+/// invert, `>`/`>=` chains with three terms, unknown features)
+/// returns `false`.
+fn media_range_condition_matches(cond: &str, viewport_width: u32) -> bool {
+    let c = cond.trim();
+    if c.is_empty() {
+        return false;
+    }
+    // Bare feature keywords: `(hover)` / `(pointer)` / `(any-hover)` /
+    // `(any-pointer)` — host has a fine pointer, so they match.
+    // `(width)` matches when the width is non-zero. MW4 boolean
+    // context for `prefers-*` never matches here (needs a value).
+    let lower = c.to_ascii_lowercase();
+    if lower == "hover" || lower == "any-hover" || lower == "pointer" || lower == "any-pointer" {
+        return true;
+    }
+    if lower == "width" {
+        return viewport_width > 0;
+    }
+    // Tokenize into terms separated by comparison operators. Terms
+    // are `width`, lengths (`768px`, `48rem`, `600`), or `vw` lengths
+    // (`50vw` = half the viewport width). Operators: `<`, `<=`, `>`,
+    // `>=`, `=`.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Op {
+        Lt,
+        Le,
+        Gt,
+        Ge,
+        Eq,
+    }
+    let w = viewport_width as f32;
+    // Split on operators, keeping them. Two-char ops first.
+    let mut terms: Vec<String> = Vec::new();
+    let mut ops: Vec<Op> = Vec::new();
+    let bytes = c.as_bytes();
+    let mut i = 0usize;
+    let mut start = 0usize;
+    while i < bytes.len() {
+        let (op, len) = match bytes[i] {
+            b'<' if i + 1 < bytes.len() && bytes[i + 1] == b'=' => (Op::Le, 2),
+            b'>' if i + 1 < bytes.len() && bytes[i + 1] == b'=' => (Op::Ge, 2),
+            b'<' => (Op::Lt, 1),
+            b'>' => (Op::Gt, 1),
+            b'=' => (Op::Eq, 1),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        terms.push(c[start..i].trim().to_ascii_lowercase());
+        ops.push(op);
+        i += len;
+        start = i;
+    }
+    terms.push(c[start..].trim().to_ascii_lowercase());
+    if ops.is_empty() || terms.len() != ops.len() + 1 {
+        return false;
+    }
+    // Resolve a term to px, or the sentinel for `width`.
+    fn term_px(t: &str, w: f32) -> Option<f32> {
+        if t == "width" {
+            return Some(w);
+        }
+        if let Some(num) = t.strip_suffix("vw") {
+            return num.trim().parse::<f32>().ok().map(|n| n * w / 100.0);
+        }
+        parse_media_length_px(t)
+    }
+    // Fail closed when any term is unresolvable or when `width`
+    // appears more than once (malformed range).
+    if terms.iter().filter(|t| *t == "width").count() != 1 {
+        return false;
+    }
+    let mut values: Vec<f32> = Vec::with_capacity(terms.len());
+    for t in &terms {
+        match term_px(t, w) {
+            Some(v) if v.is_finite() => values.push(v),
+            _ => return false,
+        }
+    }
+    // Chained comparisons must all hold: `a op1 b op2 c`.
+    for ((&a, &b), &op) in values.iter().zip(values.iter().skip(1)).zip(ops.iter()) {
+        let holds = match op {
+            Op::Lt => a < b,
+            Op::Le => a <= b,
+            Op::Gt => a > b,
+            Op::Ge => a >= b,
+            Op::Eq => (a - b).abs() < 0.5,
+        };
+        if !holds {
+            return false;
+        }
+    }
+    true
 }
 
 /// 1-based position of `id` among its element siblings, plus the
@@ -2935,10 +3565,42 @@ fn compound_matches(doc: &Document, id: NodeId, compound: &Compound) -> bool {
             }
         }
     }
-    for (name, want_val) in &compound.attrs {
-        match (doc.get_attr(id, name), want_val) {
-            (Some(_), None) => {}
-            (Some(v), Some(want)) if v == want.as_str() => {}
+    for (name, want_val, op) in &compound.attrs {
+        let Some(actual) = doc.get_attr(id, name) else {
+            return false;
+        };
+        match (want_val, op) {
+            (None, _) => {}
+            (Some(want), AttrOp::Exists | AttrOp::Equals) if actual == want.as_str() => {}
+            (Some(want), AttrOp::IncludesToken) => {
+                if !actual.split_whitespace().any(|t| t == want.as_str()) {
+                    return false;
+                }
+            }
+            (Some(want), AttrOp::DashPrefix) => {
+                if !(actual == want.as_str()
+                    || actual
+                        .strip_prefix(want.as_str())
+                        .is_some_and(|rest| rest.starts_with('-')))
+                {
+                    return false;
+                }
+            }
+            (Some(want), AttrOp::Prefix) => {
+                if !actual.starts_with(want.as_str()) {
+                    return false;
+                }
+            }
+            (Some(want), AttrOp::Suffix) => {
+                if !actual.ends_with(want.as_str()) {
+                    return false;
+                }
+            }
+            (Some(want), AttrOp::Substring) => {
+                if !actual.contains(want.as_str()) {
+                    return false;
+                }
+            }
             _ => return false,
         }
     }
@@ -2968,9 +3630,106 @@ fn compound_matches(doc: &Document, id: NodeId, compound: &Compound) -> bool {
                 }
             }
             Pseudo::Hover => return false, // no pointer in static compute
+            Pseudo::Never => return false, // dynamic/form state, static compute
+            Pseudo::Where(list) | Pseudo::Is(list) => {
+                if !list.iter().any(|inner| compound_matches(doc, id, inner)) {
+                    return false;
+                }
+            }
+            Pseudo::Not(list) => {
+                if list.iter().any(|inner| compound_matches(doc, id, inner)) {
+                    return false;
+                }
+            }
+            Pseudo::Has(list, child_only) => {
+                if !has_matching_descendant(doc, id, list, *child_only) {
+                    return false;
+                }
+            }
+            Pseudo::Empty => {
+                let mut has_content = false;
+                for &child in doc.children_of(id) {
+                    match doc.node(child).map(|n| &n.data) {
+                        Ok(NodeData::Element(_)) => {
+                            has_content = true;
+                            break;
+                        }
+                        Ok(NodeData::Text(t)) if !t.is_empty() => {
+                            has_content = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if has_content {
+                    return false;
+                }
+            }
         }
     }
     true
+}
+
+/// `:has()` descendant search: any descendant (or, when
+/// `child_only`, any direct child element) matching any inner
+/// compound. Depth is unbounded but the walk is the subtree only.
+fn has_matching_descendant(
+    doc: &Document,
+    id: NodeId,
+    list: &[Compound],
+    child_only: bool,
+) -> bool {
+    fn walk(
+        doc: &Document,
+        root: NodeId,
+        list: &[Compound],
+        child_only: bool,
+        depth: usize,
+    ) -> bool {
+        if depth >= 64 {
+            return false;
+        }
+        for &child in doc.children_of(root) {
+            let is_element = matches!(doc.node(child).map(|n| &n.data), Ok(NodeData::Element(_)));
+            if is_element && list.iter().any(|inner| compound_matches(doc, child, inner)) {
+                return true;
+            }
+            if !child_only && is_element && walk(doc, child, list, child_only, depth + 1) {
+                return true;
+            }
+        }
+        false
+    }
+    walk(doc, id, list, child_only, 0)
+}
+
+/// Find the attribute operator in an attribute-selector body:
+/// returns `(op, byte-offset-of-`=`)` for `=`, `~=`, `|=`, `^=`,
+/// `$=`, `*=` (the `=` position, so the name is `inner[..pos]`), or
+/// `(Exists, None)` for bare presence. The first `=` wins (values
+/// may contain `=` inside quotes — quoted `=` before the operator
+/// is vanishingly rare; the tolerant fallback is presence).
+fn find_attr_operator(inner: &str) -> (AttrOp, Option<usize>) {
+    let bytes = inner.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'=' {
+            let op = if idx == 0 {
+                AttrOp::Equals
+            } else {
+                match bytes[idx - 1] {
+                    b'~' => AttrOp::IncludesToken,
+                    b'|' => AttrOp::DashPrefix,
+                    b'^' => AttrOp::Prefix,
+                    b'$' => AttrOp::Suffix,
+                    b'*' => AttrOp::Substring,
+                    _ => AttrOp::Equals,
+                }
+            };
+            let pos = if op == AttrOp::Equals { idx } else { idx - 1 };
+            return (op, Some(pos));
+        }
+    }
+    (AttrOp::Exists, None)
 }
 
 fn nth_matches(a: i32, b: i32, pos1: i32) -> bool {
@@ -3104,6 +3863,61 @@ fn parse_grid_columns(value: &str) -> usize {
     count.min(24)
 }
 
+/// Extract the first `url(...)` reference from a CSS value
+/// (`background-image`, `background`, `list-style-image`, …):
+/// quotes optional, whitespace-tolerant, ASCII case-insensitive
+/// `url(`. Returns the raw reference (still relative to the
+/// stylesheet base — resolution happens in the engine load path).
+fn extract_css_url(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 4 {
+        return None;
+    }
+    let mut i = 0usize;
+    while i + 3 < bytes.len() {
+        if bytes[i].eq_ignore_ascii_case(&b'u')
+            && bytes[i + 1].eq_ignore_ascii_case(&b'r')
+            && bytes[i + 2].eq_ignore_ascii_case(&b'l')
+            && bytes[i + 3] == b'('
+        {
+            let start = i + 4;
+            // Find the matching close paren (nested parens counted
+            // for data URIs containing `(` — rare but legal).
+            let mut depth = 1i32;
+            let mut j = start;
+            while j < bytes.len() {
+                match bytes[j] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            if j >= bytes.len() {
+                return None;
+            }
+            let inner = value[start..j].trim();
+            let inner = inner
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| inner.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(inner)
+                .trim();
+            if inner.is_empty() {
+                return None;
+            }
+            return Some(inner.to_string());
+        }
+        i += 1;
+    }
+    None
+}
+
 fn extract_gradient_color(value: &str) -> Option<Color> {
     let lower = value.to_ascii_lowercase();
     let idx = lower.find("gradient(")?;
@@ -3145,6 +3959,13 @@ fn apply_declaration(
         }
         "background-color" | "background" | "background-image" => {
             if property == "background" || property == "background-image" {
+                // Capture the first `url(...)` (CSS Images) for the
+                // engine's background-image fetch/paint leg. Gradients
+                // (`linear-gradient(...)`) paint as their first color
+                // stop fallback below, exactly as before.
+                if style.background_image_url.is_none() {
+                    style.background_image_url = extract_css_url(value);
+                }
                 // Simplified: first color token wins (including gradient stop fallback).
                 let mut found = false;
                 for token in value.split_whitespace() {
@@ -4442,6 +5263,31 @@ pub fn compute_styles(
             .unwrap_or(style.direction);
         for winner in &winners {
             if winner.decl.property.starts_with("--") {
+                continue;
+            }
+            // Deferred shorthand expansion: a shorthand winner whose
+            // value still contains `var(...)` (kept verbatim at parse
+            // time) is resolved against this element's custom-property
+            // scope, expanded into longhands with the SAME parse-time
+            // expanders, and applied in cascade position. Resolved
+            // values with no remaining `var(` expand exactly like
+            // parse-time shorthands; still-unresolvable values expand
+            // to nothing (dropped, spec "invalid at computed-value
+            // time" behavior). Winner order is preserved because the
+            // expansion happens inline in winner order, and longhands
+            // produced here carry the shorthand winner's importance
+            // tier — they were already cascade-filtered as one winner
+            // per property name, mirroring parse-time expansion.
+            if is_var_shorthand_property(&winner.decl.property)
+                && winner.decl.value.contains("var(")
+            {
+                let resolved = resolve_css_vars(&winner.decl.value, &var_scope, 0);
+                for decl in
+                    expand_shorthand(&winner.decl.property, &resolved, winner.decl.important)
+                {
+                    let (property, value) = mapped_property_value(eff_direction, &decl);
+                    apply_declaration(&mut style, property.as_ref(), value, parent_font_size);
+                }
                 continue;
             }
             let (property, value) = mapped_property_value(eff_direction, winner.decl);
@@ -5978,6 +6824,95 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn media_range_syntax_matches() {
+        // MQ4 range syntax (GitHub Primer shape): width comparisons
+        // without the `min-`/`max-` prefix, rem lengths, chained
+        // ranges, and (hover)/(pointer) features.
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let css = parse_stylesheet(
+            "@media (width >= 768px) { div { color: red; } } \
+             @media (width < 48rem) { div { color: blue; } } \
+             @media (hover:hover) { div { background-color: #00ff00; } } \
+             @media (600px <= width < 900px) { div { font-size: 20px; } }",
+            800,
+        );
+        let cs = compute_styles(&doc, &css, 800);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.color, parse_color("red").expect("red")); // 800>=768; 800<768 false
+        assert_eq!(st.background_color, Color::rgb(0, 255, 0));
+        assert_eq!(st.font_size, 20.0);
+        // Below the range: no rule matches, defaults hold.
+        let css2 = parse_stylesheet("@media (width >= 768px) { div { color: red; } }", 400);
+        let cs2 = compute_styles(&doc, &css2, 400);
+        assert_ne!(
+            cs2.get(&div).expect("div").color,
+            parse_color("red").expect("red")
+        );
+    }
+
+    #[test]
+    fn forgiving_pseudo_selectors_parse_and_match() {
+        // :where/:not/:is/:has + escaped Tailwind class + unknown
+        // pseudo + pseudo-element: the rule must survive and match
+        // structurally instead of being dropped whole.
+        let (doc, _body, div) = doc_with_div(
+            vec![
+                ("class".into(), "sm:m-1 card".into()),
+                ("data-x".into(), "hello-world".into()),
+            ],
+            "x",
+        );
+        let css = parse_stylesheet(
+            ".sm\\:m-1 { color: red; } \
+             div:where(.card) { background-color: #00ff00; } \
+             div:not(.missing) { font-size: 22px; } \
+             div:is(.card, .other) { font-weight: 700; } \
+             div[data-x^=hello] { line-height: 2.0; } \
+             div::before { text-align: right; } \
+             div:some-future-pseudo { visibility: hidden; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.color, parse_color("red").expect("red"));
+        assert_eq!(st.background_color, Color::rgb(0, 255, 0));
+        assert_eq!(st.font_size, 22.0);
+        assert_eq!(st.font_weight, 700);
+        assert_eq!(st.line_height, 2.0);
+        assert_eq!(st.text_align, "right");
+        // :some-future-pseudo never matches statically.
+        assert_eq!(st.visibility, "visible");
+    }
+
+    #[test]
+    fn var_in_shorthand_expands_after_resolution() {
+        // `margin: var(--gap)`, `border: 1px solid var(--c)`,
+        // `background: var(--bg)` — deferred expansion (Primer idiom).
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let css = parse_stylesheet(
+            ":root { --gap: 12px; --bd: #112233; --bgc: #aabbcc; } \
+             div { margin: var(--gap); border: 1px solid var(--bd); background: var(--bgc); }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.margin_top.value_px(16.0, 800.0, 1280.0), Some(12.0));
+        assert_eq!(st.margin_right.value_px(16.0, 800.0, 1280.0), Some(12.0));
+        assert_eq!(st.background_color, Color::rgb(170, 187, 204));
+    }
+
+    #[test]
+    fn background_image_url_captured() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let css = parse_stylesheet("div { background-image: url(assets/bg.png); }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        assert_eq!(
+            cs.get(&div).expect("div").background_image_url.as_deref(),
+            Some("assets/bg.png")
+        );
+    }
+
     fn custom_properties_inherit_and_resolve_fallbacks() {
         let mut doc = Document::new();
         let root = doc.document_node();

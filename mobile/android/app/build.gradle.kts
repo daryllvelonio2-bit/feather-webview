@@ -13,9 +13,10 @@ android {
         targetSdk = 35
         versionCode = 4
         versionName = "0.2.1"
-        // arm64-v8a only: physical Android devices (mobile-first,
-        // ADR-006). No emulator (x86_64) ABI is packaged.
-        ndk { abiFilters += listOf("arm64-v8a") }
+        // arm64-v8a (physical devices, mobile-first ADR-006) plus
+        // x86_64 (CI emulator fidelity leg; the physical-device lock
+        // has repeatedly blocked screenshot verification).
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     buildTypes {
