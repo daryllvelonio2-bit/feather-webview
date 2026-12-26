@@ -1472,7 +1472,8 @@ const READER_BLOCK_TAGS: &[&str] = &[
 /// which the shell owns). `<script>`/`<style>`/`<noscript>`/`<head>`
 /// subtrees and `display:none` nodes/styles are skipped, mirroring the
 /// a11y tree. An empty/whitespace-only query yields no matches.
-/// ASCII case folding only (full Unicode folding is a G4 follow-up).
+/// Unicode-simple case folding (G4): both sides fold via `to_lowercase`;
+/// match byte ranges are mapped back to original-text offsets.
 ///
 /// Speedup leg (lane 12, FR-X2 lossless): the scan compares bytes in
 /// place (`eq_ignore_ascii_case` on each candidate window) instead of
@@ -1489,12 +1490,17 @@ pub fn find_in_page(
     if needle.is_empty() {
         return Vec::new();
     }
+    // Unicode-simple folding: fold both sides with `to_lowercase`
+    // (may expand some codepoints, e.g. 'İ' -> "i̇"); offsets are
+    // reported in the ORIGINAL text by mapping folded byte ranges
+    // back through char boundaries. ASCII path stays byte-exact.
+    let needle_folded: String = needle.chars().flat_map(|c| c.to_lowercase()).collect();
     let mut out = Vec::new();
     fn walk(
         doc: &feather_dom::Document,
         styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
         id: feather_dom::NodeId,
-        needle: &str,
+        needle_folded: &str,
         out: &mut Vec<FindMatch>,
     ) {
         let node = match doc.node(id) {
@@ -1503,23 +1509,38 @@ pub fn find_in_page(
         };
         match &node.data {
             feather_dom::NodeData::Text(text) => {
-                let needle_bytes = needle.as_bytes();
+                if needle_folded.is_empty() {
+                    return;
+                }
+                // Folded haystack + map folded byte offset -> original
+                // byte offset (built per text node; nodes are short).
+                let mut folded = String::with_capacity(text.len());
+                let mut map: Vec<usize> = Vec::with_capacity(text.len() + 1);
+                for (orig_off, ch) in text.char_indices() {
+                    let fold_start = folded.len();
+                    for fc in ch.to_lowercase() {
+                        folded.push(fc);
+                    }
+                    let fold_end = folded.len();
+                    // Map every folded byte in [fold_start, fold_end) to orig_off.
+                    for _ in fold_start..fold_end {
+                        map.push(orig_off);
+                    }
+                    let _ = fold_start;
+                }
+                map.push(text.len());
                 let mut from = 0usize;
-                while from + needle_bytes.len() <= text.len() {
-                    // Only char boundaries can start a match: the
-                    // needle's first byte is ASCII-folded, so a
-                    // window starting mid-char (continuation byte)
-                    // never equals -- but slicing is avoided entirely,
-                    // so no boundary check is needed for safety.
-                    let window = &text.as_bytes()[from..from + needle_bytes.len()];
-                    if window.eq_ignore_ascii_case(needle_bytes) {
-                        let end = from + needle_bytes.len();
+                while from + needle_folded.len() <= folded.len() {
+                    if folded.as_bytes()[from..from + needle_folded.len()] == needle_folded.as_bytes() {
+                        let end_folded = from + needle_folded.len();
+                        let orig_start = map.get(from).copied().unwrap_or(text.len());
+                        let orig_end = map.get(end_folded).copied().unwrap_or(text.len());
                         out.push(FindMatch {
                             node: id,
-                            start: from,
-                            end,
+                            start: orig_start,
+                            end: orig_end.max(orig_start),
                         });
-                        from = end;
+                        from = end_folded.max(from + 1);
                     } else {
                         from += 1;
                     }
@@ -1541,18 +1562,18 @@ pub fn find_in_page(
                     }
                 }
                 for &child in doc.children_of(id) {
-                    walk(doc, styles, child, needle, out);
+                    walk(doc, styles, child, needle_folded, out);
                 }
             }
             feather_dom::NodeData::Document => {
                 for &child in doc.children_of(id) {
-                    walk(doc, styles, child, needle, out);
+                    walk(doc, styles, child, needle_folded, out);
                 }
             }
             _ => {}
         }
     }
-    walk(doc, styles, doc.document_node(), needle, &mut out);
+    walk(doc, styles, doc.document_node(), &needle_folded, &mut out);
     out
 }
 

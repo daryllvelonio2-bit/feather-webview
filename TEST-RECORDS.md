@@ -1036,6 +1036,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation on any target, reload/paused behavior on device/simulator, X3 protocol. Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
 
+### E-081 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (Unicode find folding + SOCKS proxy; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `5ac797d` (E-080) plus this tick. **NOT verified: zero CI/cargo/gradle/xcodebuild runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean; stale-ref grep (only the three legitimate `needle` locals remain).
+- Result (code landed, unverified): (1) Find-in-page now folds Unicode-simple (`to_lowercase` both sides, folded-byte \u2192 original-byte offset map per text node; ASCII stays byte-exact) \u2014 closes the G4 ASCII-only follow-up. (2) Proxy leg accepts `socks5://`/`socks5h://` (ureq `socks-proxy` feature enabled in `feather-net`; protocol allowlist Http/Socks5/Socks4, host-required, credentials never echoed). All rows **IN_PROGRESS** \u2014 **no PASS claimed**.
+- NOT verified (honest): compilation/tests on any target, Unicode fold edge cases (expanding codepoints), SOCKS handshake against a live proxy, X3 protocol. Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |

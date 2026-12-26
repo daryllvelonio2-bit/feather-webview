@@ -177,17 +177,21 @@ impl Default for ClientOptions {
 
 /// Parse a host-supplied proxy URI (C6) into a `ureq` proxy.
 ///
-/// Only `http://` (CONNECT) proxies are accepted in this leg — SOCKS
-/// needs the `socks-proxy` feature and stays a follow-up. The URI is
-/// trimmed, must carry a host, and is rejected otherwise; credentials
-/// are never echoed in errors ([`Error::InvalidProxy`]).
+/// `http://` (CONNECT) and `socks5://`/`socks5h://` proxies are
+/// accepted. The URI is trimmed, must carry a host, and is rejected
+/// otherwise; credentials are never echoed in errors
+/// ([`Error::InvalidProxy`]).
 pub fn parse_proxy(input: &str) -> Result<ureq::Proxy, Error> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(Error::InvalidProxy);
     }
     let proxy = ureq::Proxy::new(trimmed).map_err(|_| Error::InvalidProxy)?;
-    if proxy.protocol() != ureq::ProxyProtocol::Http || proxy.host().is_empty() {
+    let proto_ok = matches!(
+        proxy.protocol(),
+        ureq::ProxyProtocol::Http | ureq::ProxyProtocol::Socks5 | ureq::ProxyProtocol::Socks4
+    );
+    if !proto_ok || proxy.host().is_empty() {
         return Err(Error::InvalidProxy);
     }
     Ok(proxy)
