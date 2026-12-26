@@ -1037,19 +1037,21 @@ fn layout_block_children(
                     if inline_node.is_none() {
                         inline_node = Some(child_id);
                     }
-                    // Lane 56 (A4/FR-A3, A5, X3/FR-X2 lossless):
-                    // stream the inline subtree's text straight
-                    // into the flush buffer. The previous
-                    // `doc.text_content(child_id)` built a
-                    // throwaway exact-size String for every inline
-                    // element on every layout just to copy it into
-                    // `inline_text`. `append_text_content` appends
-                    // the same bytes in document order without
-                    // that intermediate, and returns the appended
-                    // byte count so the separator rule is unchanged:
-                    // one space iff the buffer was non-empty and
-                    // the appended text is non-empty.
-                    let needs_sep = !inline_text.is_empty();
+                    // Lane 56 (main, A4/FR-A3, A5, X3/FR-X2 lossless)
+                    // + lane 58 (this branch, same goal, probe form):
+                    // stream the inline subtree's text straight into
+                    // the flush buffer via `append_text_content`
+                    // instead of allocating a throwaway
+                    // `text_content(child_id)` String per inline
+                    // element, and probe the separator condition
+                    // with the allocation-free `text_content_len`
+                    // (now public) so pushed bytes, join spaces, and
+                    // node tracking are byte-identical. Composed:
+                    // main's appended-byte return also guards the
+                    // speculative separator (pop iff zero landed),
+                    // so both separator rules hold even if the probe
+                    // and the append ever disagree.
+                    let needs_sep = !inline_text.is_empty() && doc.text_content_len(child_id) > 0;
                     if needs_sep {
                         inline_text.push(' ');
                     }
@@ -1825,6 +1827,70 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert_eq!(joined4, "wrap around the float here");
+    }
+
+    #[test]
+    fn lane58_inline_text_streams_lossless() {
+        // Lane 58 perf pin (A4/FR-A3, X3/FR-X2): layout's inline
+        // runs stream each inline element's subtree text straight
+        // into the line buffer (`append_text_content`) instead of
+        // allocating a per-node `text_content` String. Line texts
+        // and geometry must match the legacy build exactly:
+        // inline-element joins (one separator space, nested
+        // elements flattened in document order), empty inline
+        // elements (no separator space, no line), and wrapping
+        // across inline boundaries.
+        fn joined_texts(b: &LayoutBox) -> Vec<String> {
+            let mut out: Vec<String> = Vec::new();
+            if b.kind == BoxKind::Text {
+                out.push(b.text.clone());
+            } else {
+                for c in &b.children {
+                    out.extend(joined_texts(c));
+                }
+            }
+            out
+        }
+
+        // Inline joins: text, <b>, nested <i><span>, trailing text —
+        // each non-empty contribution preceded by exactly one space.
+        let (doc, lay) = build(
+            "<p>alpha <b>bravo</b> <i><span>charlie</span></i> delta</p>",
+            "p { width: 400px; margin: 0; }",
+        );
+        let p = find(&lay.root, "p", &doc).expect("p");
+        let joined = joined_texts(p).join(" ");
+        assert_eq!(joined, "alpha bravo charlie delta");
+        // Oracle: the same paragraph flattened via text_content.
+        let p_node = doc.find_first_by_tag("p").expect("p node");
+        let oracle_text = doc.text_content(p_node);
+        let oracle: Vec<&str> = oracle_text.split_whitespace().collect();
+        assert_eq!(oracle.join(" "), joined);
+
+        // Empty inline elements contribute no text and no separator:
+        // a paragraph of only an empty <span> lays out no text lines.
+        let (_doc2, lay2) = build(
+            "<p><span></span><b></b></p><p>kept</p>",
+            "p { width: 200px; margin: 0; }",
+        );
+        let all = joined_texts(&lay2.root);
+        assert_eq!(all, vec!["kept".to_string()]);
+
+        // Wrapping across inline boundaries keeps every word once,
+        // in order (same multi-line shape as the lane-46 pin).
+        let (doc3, lay3) = build(
+            "<p>one <b>two three</b> four <i>five six</i> seven eight nine</p>",
+            "p { width: 110px; margin: 0; }",
+        );
+        let p3 = find(&lay3.root, "p", &doc3).expect("p3");
+        assert!(p3.children.len() >= 2, "lines: {}", p3.children.len());
+        let joined3 = joined_texts(p3).join(" ");
+        assert_eq!(joined3, "one two three four five six seven eight nine");
+        for line_box in &p3.children {
+            assert_eq!(line_box.kind, BoxKind::Text);
+            assert!(!line_box.text.is_empty());
+            assert!(line_box.rect.width > 0.0);
+        }
     }
 
     #[test]

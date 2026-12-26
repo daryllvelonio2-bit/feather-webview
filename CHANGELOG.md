@@ -38,6 +38,19 @@ RELEASE.md.
   CI-only verification (no local builds per AGENTS.md §2.2;
   `cargo fmt` only). Off `origin/main` ce2eaf8 (#101 lane-52 merged).
   CI pending at writing — **NOT verified**.
+- **X3/A4 inline-text streaming leg (lane 58, lane58-perf-usability, IN_PROGRESS — pending CI, E-055):**
+  `feather-layout` inline runs stream each inline element's subtree
+  text straight into the line buffer via `append_text_content`
+  (lane 38) instead of allocating a throwaway
+  `text_content(child_id)` `String` per inline element and copying
+  it in — the separator-space condition probes the
+  allocation-free `text_content_len` (newly `pub`, additive only).
+  Pushed bytes, join spaces, and node tracking are byte-identical
+  (FR-A3, FR-X2 lossless; pin test
+  `lane58_inline_text_streams_lossless`: nested inline joins,
+  empty inline elements, wrap across inline boundaries). Rows A4
+  stays PASS (follow-up note), X3 stays IN_PROGRESS — no PASS
+  merged). Prior head: none (fresh leg).
 - **X3/C3-F3 borrowed loader-key + top-host leg (lane 59, lane59-perf-usability, IN_PROGRESS — pending CI, E-061; renumbered E-056→E-057→E-061 after main E-056 lane-56/E-057 lane-57/E-058 lane-58/E-059 lane-60/E-060 lane-60):**
   `feather-net` cache/redirect keys now compare a parsed `Url` to
   stored keys in place (`url_str_equals_without_fragment`: the

@@ -320,7 +320,11 @@ impl Document {
     /// Exact byte length of [`text_content`](Self::text_content)
     /// for `id` (text-node payloads only, document order; stale
     /// ids count 0). Counting walk only — allocates nothing.
-    fn text_content_len(&self, id: NodeId) -> usize {
+    /// Public since lane 58 (A4/FR-A3, X3/FR-X2): layout's inline
+    /// runs probe emptiness (`> 0`) before streaming a subtree's
+    /// text into the line buffer, so the separator-space decision
+    /// needs no intermediate `String`.
+    pub fn text_content_len(&self, id: NodeId) -> usize {
         let Ok(node) = self.node(id) else {
             return 0;
         };
