@@ -36,6 +36,23 @@ RELEASE.md.
   IN_PROGRESS — no PASS claimed. CI-only verification (no local
   builds per AGENTS.md §2.2; `cargo fmt` only).
   Re-rebased 2026-12-26 onto `origin/main` 51390d2 (#92 lane-43 feather-html byte-indexed tokenizer merged; prior rebase onto 0bc3923 (#99 lane-50); TEST-RECORDS dashboard/X3 conflicts unioned keeping lane-43 E-045 + lane-46 renumbered E-045→E-048; CHANGELOG/FUNCTIONAL-SPEC/`feather-layout`/`feather-text` auto-merged, no code conflict — layout/text wrap code unchanged in substance, HTML tokenizer kept). Row X3 stays IN_PROGRESS — no PASS claimed. CI **NOT verified**.
+- **X3/C3-F3 cookie ingress probe leg (lane 48, lane48-perf-usability, IN_PROGRESS — pending CI, E-049):**
+  `parse_set_cookie` no longer builds a throwaway probe
+  `StoredCookie` cloning the `Domain` value (nor lowercases the
+  request host into a copy the Domain path never used): a new
+  bounded `domain_matches_str(host, domain, host_only)` over
+  borrowed strings carries the exact §5.3 decision (lane-28
+  ASCII-case-insensitive compares, dot-boundary byte suffix,
+  IP-literal exact-only) and `domain_matches` delegates to it, so
+  the proven send path is unchanged; the accepted domain's one
+  lowercased copy moves straight into the store and the
+  host-only path lowercases the borrowed host once at store
+  time (FR-C3, FR-X2 lossless; pin test
+  `cookie_lane48_borrowed_domain_probe_lossless`). No public API
+  change. Rows C3/F3/X3 stay IN_PROGRESS — no PASS claimed.
+  CI-only verification (no local builds per AGENTS.md §2.2;
+  `cargo fmt` only).
+  Rebased 2026-12-26 onto `origin/main` 51390d2 (#92 lane-43 feather-html merged; TEST-RECORDS dashboard/X3 conflicts unioned keeping lane-43 E-045 + lane48 E-049 (renumbered E-045→E-049); feather-net/feather-html code auto-merged, no code conflict). Rows C3/F3/X3 stay IN_PROGRESS — no PASS claimed; follow-up CI NOT verified. Re-rebased 2026-12-26 onto `origin/main` c7fc50e (#95 lane-46 feather-layout/text inline-flush wrap merged; CHANGELOG/TEST-RECORDS conflicts unioned keeping lane-46 E-048 + lane48 E-049 (renumbered E-048→E-049); feather-net code auto-merged, no code conflict). Rows C3/F3/X3 stay IN_PROGRESS — no PASS claimed; follow-up CI NOT verified.
 - **X3 bidi/graphene slice leg (lane 45, lane45-perf-usability, IN_PROGRESS — pending CI, E-044):**
   `feather-text` `directional_runs` / `visual_runs` and
   `grapheme_clusters` no longer reserve `text.len()` capacity for

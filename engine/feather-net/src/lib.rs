@@ -1639,24 +1639,30 @@ fn is_header_safe(value: &str) -> bool {
 /// RFC 6265 §5.1.3 domain-match (string form). IP-literal hosts only
 /// ever match exactly.
 fn domain_matches(host: &str, cookie: &StoredCookie) -> bool {
-    // Lane 28: ASCII-case-insensitive compares in place. Stored
-    // domains are lowercased at store time (see StoredCookie), and
-    // `to_ascii_lowercase` preserves length and non-ASCII bytes, so
-    // eq_ignore_ascii_case on the borrowed host matches exactly
-    // where the old lowercased-host exact/suffix compares matched.
-    // The suffix compare is byte-wise to avoid slicing `host` at a
-    // possibly non-char-boundary offset.
-    if cookie.host_only {
-        return host.eq_ignore_ascii_case(cookie.domain.as_str());
+    domain_matches_str(host, &cookie.domain, cookie.host_only)
+}
+
+/// Lane 48 (C3/F3, FR-C3/FR-X2): bounded form of `domain_matches`
+/// over borrowed strings — the `Set-Cookie` ingress probe must
+/// never build (or clone a domain into) a throwaway `StoredCookie`.
+/// Lane 28 case behavior is inherited unchanged: stored domains are
+/// lowercased at store time (see `StoredCookie`), and
+/// `to_ascii_lowercase` preserves length and non-ASCII bytes, so
+/// `eq_ignore_ascii_case` on the borrowed host matches exactly
+/// where the old lowercased-host exact/suffix compares matched.
+/// The suffix compare is byte-wise to avoid slicing `host` at a
+/// possibly non-char-boundary offset.
+fn domain_matches_str(host: &str, domain: &str, host_only: bool) -> bool {
+    if host_only {
+        return host.eq_ignore_ascii_case(domain);
     }
     if host.parse::<std::net::IpAddr>().is_ok() {
-        return host.eq_ignore_ascii_case(cookie.domain.as_str());
+        return host.eq_ignore_ascii_case(domain);
     }
-    host.eq_ignore_ascii_case(cookie.domain.as_str())
-        || (host.len() > cookie.domain.len()
-            && host.as_bytes()[host.len() - cookie.domain.len()..]
-                .eq_ignore_ascii_case(cookie.domain.as_bytes())
-            && host.as_bytes()[host.len() - cookie.domain.len() - 1] == b'.')
+    host.eq_ignore_ascii_case(domain)
+        || (host.len() > domain.len()
+            && host.as_bytes()[host.len() - domain.len()..].eq_ignore_ascii_case(domain.as_bytes())
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
 }
 
 /// RFC 6265 §5.1.4 path-match.
@@ -1689,7 +1695,13 @@ fn default_path(request_path: &str) -> String {
 /// cookies that must be ignored (no `=`, empty name, or a `Domain`
 /// that does not domain-match the request host).
 fn parse_set_cookie(header_value: &str, request_url: &Url) -> Option<StoredCookie> {
-    let request_host = request_url.host_str()?.to_ascii_lowercase();
+    // Lane 48 (C3/F3, FR-C3/FR-X2): borrow the request host. It is
+    // lowercased only on the host-only store path below, where the
+    // owned stored domain needs it; the Domain-probe path compares
+    // ASCII-case-insensitively in place (lane 28) and moves its one
+    // lowercased copy straight into the store — no probe-cookie
+    // clone, no second domain clone, no dead lowercase host copy.
+    let request_host = request_url.host_str()?;
     let mut parts = header_value.split(';');
     let first = parts.next()?.trim();
     let (raw_name, raw_value) = first.split_once('=')?;
@@ -1748,25 +1760,15 @@ fn parse_set_cookie(header_value: &str, request_url: &Url) -> Option<StoredCooki
         }
     }
 
-    let (domain, host_only) = match &domain_attr {
+    let (domain, host_only) = match domain_attr {
         Some(domain) => {
             // §5.3: request host must domain-match the Domain attribute.
-            let probe = StoredCookie {
-                name: String::new(),
-                value: String::new(),
-                domain: domain.clone(),
-                host_only: false,
-                path: String::new(),
-                secure: false,
-                http_only: false,
-                expires: None,
-            };
-            if !domain_matches(&request_host, &probe) {
+            if !domain_matches_str(request_host, &domain, false) {
                 return None;
             }
-            (domain.clone(), false)
+            (domain, false)
         }
-        None => (request_host, true),
+        None => (request_host.to_ascii_lowercase(), true),
     };
 
     let expires = if let Some(seconds) = max_age {
@@ -2119,6 +2121,74 @@ mod tests {
             jar2.cookie_header_for(&url("http://sub.hostonly.test/")),
             None
         );
+    }
+
+    #[test]
+    fn cookie_lane48_borrowed_domain_probe_lossless() {
+        // Lane 48 (C3/F3, FR-C3/FR-X2): the borrowed
+        // `domain_matches_str` §5.3 probe must accept/reject exactly
+        // like the legacy probe-cookie + lowercased-host path, and
+        // stored domain/name/value/path/flags must be byte-identical.
+        // Pins: exact + subdomain acceptance (case-insensitive on
+        // both sides, leading-dot Domain), foreign/suffix-trick/
+        // IP-literal rejection, host-only lowercasing without the
+        // Domain attribute, send-side domain/path/Secure behavior.
+        let probe = |host: &str, domain: &str| domain_matches_str(host, domain, false);
+        assert!(probe("api.example.test", "example.test"));
+        assert!(probe("API.Example.TEST", "EXAMPLE.Test"));
+        assert!(probe("example.test", "example.test"));
+        // Suffix trick: not a dot-boundary match.
+        assert!(!probe("badexample.test", "example.test"));
+        // Foreign domain rejected.
+        assert!(!probe("api.example.test", "other.test"));
+        // Parent host does not domain-match a child Domain attribute.
+        assert!(!probe("example.test", "api.example.test"));
+        // IP-literal hosts match exactly only (RFC 6265 §5.1.3).
+        assert!(probe("192.0.2.1", "192.0.2.1"));
+        assert!(!probe("192.0.2.1", "0.2.1"));
+        assert!(!probe("192.0.2.1", "2.1"));
+
+        // End-to-end store: dotted + mixed-case Domain from a
+        // subdomain request is stored lowercased, dot stripped,
+        // and sends on exact + subdomain hosts only.
+        let mut jar = CookieJar::new();
+        set(
+            &mut jar,
+            "shared=1; Domain=.EXAMPLE.Test; Path=/app",
+            "http://Api.Example.Test/app/page",
+        );
+        assert_eq!(jar.len(), 1);
+        let stored = &jar.cookies[0];
+        assert_eq!(stored.name, "shared");
+        assert_eq!(stored.value, "1");
+        assert_eq!(stored.domain, "example.test");
+        assert!(!stored.host_only);
+        assert_eq!(stored.path, "/app");
+        assert_eq!(
+            jar.cookie_header_for(&url("http://www.example.test/app/x"))
+                .as_deref(),
+            Some("shared=1")
+        );
+        assert_eq!(
+            jar.cookie_header_for(&url("http://badexample.test/app/x")),
+            None
+        );
+
+        // Foreign Domain attribute stores nothing.
+        let mut foreign = CookieJar::new();
+        set(
+            &mut foreign,
+            "stolen=1; Domain=other.test; Path=/",
+            "http://api.example.test/",
+        );
+        assert!(foreign.is_empty());
+
+        // Host-only (no Domain attribute): the request host is
+        // lowercased exactly once, at store time.
+        let mut ho = CookieJar::new();
+        set(&mut ho, "ho=1; Path=/", "http://HostOnly.Test/");
+        assert_eq!(ho.cookies[0].domain, "hostonly.test");
+        assert!(ho.cookies[0].host_only);
     }
 
     #[test]
