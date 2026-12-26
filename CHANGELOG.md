@@ -42,6 +42,24 @@ RELEASE.md.
   stay IN_PROGRESS — no PASS claimed. CI-only verification (no
   local builds per AGENTS.md §2.2; `cargo fmt` only).
   Rebased 2026-12-26 onto `origin/main` 80fd4ee (#97 lane-48 feather-net borrowed Domain-probe merged; TEST-RECORDS dashboard/X3 conflicts unioned keeping lane-48 E-049 + lane-51 renumbered E-048→E-050; feather-paint code auto-merged, no code conflict — paint code unchanged in substance, feather-net = main #97 untouched). Prior head 259c73a CI run 51889788746 SUCCESS — NOT cited for this rebased head. Rows A8 stays PASS, A9/X3 stay IN_PROGRESS — no PASS claimed. CI **NOT verified**.
+- **X3/A3 UA-once + element-position leg (lane 53, lane53-perf-usability, IN_PROGRESS — pending CI, E-052; renumbered E-050→E-052 after main E-050 lane-51/E-051 lane-55):**
+  `feather-css` `compute_styles` no longer re-parses the constant
+  `UA_STYLESHEET` on every cascade (load, zoom/text-scale
+  recomputes, find-highlight re-style): `ua_stylesheet()` parses it
+  once per process behind `OnceLock` and the cascade only reads
+  the shared sheet (no `@media` in the constant, so the parse is
+  identical at every viewport width; no `unsafe`, no public API
+  change). Same leg: `:first-child`/`:last-child`/`:nth-child`
+  now count element siblings in place via `element_position`
+  instead of collecting a fresh `Vec<NodeId>` per pseudo check
+  (cascade matches every element × rule). Computed styles and
+  match decisions byte-identical incl. text-node siblings skipped,
+  all `nth` forms, and non-element subjects (FR-A2, FR-X2
+  lossless; pin test `lane53_ua_once_and_pseudo_position_lossless`).
+  Rows A3/X3 stay IN_PROGRESS — no PASS claimed. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt`
+  only).
+  Rebased 2026-12-26 onto `origin/main` d87caa6 (#100 lane-51 + #103 lane-55 merged; TEST-RECORDS dashboard/X3 conflicts unioned keeping lane-51 E-050 + lane-55 E-051, lane-53 renumbered E-050→E-052; feather-css code auto-merged, no code conflict — css code unchanged in substance, feather-paint/feather-net = main #100/#103 untouched). Prior head 22c5172 CI run 51891115510 SUCCESS — NOT cited for this rebased head. Rows A3/X3 stay IN_PROGRESS — no PASS claimed. CI **NOT verified**.
 - **X3/A3 cascade borrowed-apply leg (lane 50, lane50-perf-usability, IN_PROGRESS — pending CI, E-047):**
   `feather-css` `apply_declaration` now takes borrowed
   `property`/`value` `&str` slices (the logical→physical remapped
