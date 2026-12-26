@@ -21,7 +21,11 @@ RELEASE.md.
   folding are byte-identical (FR-A2/FR-A5/FR-G4, FR-X2 lossless).
   Rows A2/A6/G4/X3 stay IN_PROGRESS — no PASS claimed. CI-only
   verification (no local builds per AGENTS.md §2.2; `cargo fmt`
-  only).
+  only). CI fix (run 51873386123): the glyph-cache insert path now
+  returns the existing entry instead of overwriting it when a
+  concurrent call wins the race, so all callers for a key share one
+  mask allocation (`Arc::ptr_eq` pin) with identical metrics/mask
+  bytes; follow-up CI NOT verified.
 - **D5 find-in-page speedup leg (feat/lane12-speedup, IN_PROGRESS — pending CI, E-034; rebased onto origin/main 2b292e0 — #58 C3-perf + #61 paint-perf kept):**
   `find_in_page` now compares candidate windows in place with ASCII
   case folding instead of allocating a lowercased copy of every

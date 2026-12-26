@@ -181,6 +181,18 @@ pub fn glyph(ch: char, font_size_px: f32, bold: bool) -> Glyph {
         alpha: Arc::from(alpha.into_boxed_slice()),
     };
     if let Ok(mut guard) = cache().lock() {
+        // Lane 29 CI fix (run 51873386123): a concurrent thread may
+        // have inserted the same key while this call rasterized.
+        // Never overwrite that entry — return its clone so every
+        // caller for a key shares ONE mask allocation (the
+        // `Arc::ptr_eq` pin). Overwriting also double-counted the
+        // byte cap (`bytes +=` for a replaced entry), which could
+        // evict the whole cache early. Metrics/mask bytes are
+        // identical either way (same font + key), so this stays
+        // lossless (FR-X2).
+        if let Some(existing) = guard.entries.get(&key) {
+            return existing.clone();
+        }
         let add = glyph.bytes();
         if guard.bytes + add > GLYPH_CACHE_CAP_BYTES {
             guard.entries.clear();
