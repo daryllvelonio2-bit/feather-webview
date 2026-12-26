@@ -231,7 +231,10 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
+            ).apply {
+                topMargin = dp(48)
+                bottomMargin = dp(126)
+            },
         )
 
         // Top pills row: Personal ▾ | shield 32 Trackers Blocked | history
@@ -323,6 +326,8 @@ class MainActivity : Activity() {
         // always sits above the system bar.
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#FBFBFC"))
+            elevation = dp(4).toFloat()
             setPadding(dp(16), dp(6), dp(16), dp(6) + dp(28))
         }
         root.addView(
@@ -580,6 +585,20 @@ class MainActivity : Activity() {
                     if (!handleSystemBack()) finish()
                 },
             )
+        }
+        val launchUrl = intent?.getStringExtra("url")?.trim()
+        if (!launchUrl.isNullOrBlank()) {
+            root.post {
+                normalizeUrl(launchUrl)?.let { loadUrlDirect(it) }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        val launchUrl = intent?.getStringExtra("url")?.trim()
+        if (!launchUrl.isNullOrBlank()) {
+            normalizeUrl(launchUrl)?.let { loadUrlDirect(it) }
         }
     }
 
@@ -887,7 +906,7 @@ class MainActivity : Activity() {
         if (url.isBlank() || url == HOME_URL) return
         val gen = ++tab.loadGen
         tab.loading = true
-        showNotice("Reloading ${hostOf(url)}…")
+        showLoading("Reloading ${hostOf(url)}…")
         updateChrome()
         engineExec.execute {
             if (tab.destroyed || tab.loadGen != gen) return@execute
@@ -1272,9 +1291,18 @@ class MainActivity : Activity() {
     }
 
     private fun showNotice(message: String) {
+        noticeView?.setTextColor(Color.parseColor("#B00020"))
+        noticeView?.setBackgroundColor(Color.parseColor("#FFEBEE"))
         noticeView?.text = message
         noticeView?.visibility = View.VISIBLE
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showLoading(message: String) {
+        noticeView?.setTextColor(Color.parseColor("#1D4E89"))
+        noticeView?.setBackgroundColor(Color.parseColor("#EEF3FA"))
+        noticeView?.text = message
+        noticeView?.visibility = View.VISIBLE
     }
 
     private fun hideNotice() {
@@ -1312,8 +1340,9 @@ class MainActivity : Activity() {
         val gen = ++tab.loadGen
         tab.loading = true
         if (tab === activeTab) {
+            imageView?.setImageBitmap(null)
             syncAddressBar()
-            showNotice("Loading ${hostOf(url)}…")
+            showLoading("Loading ${hostOf(url)}…")
             updateChrome()
         }
         engineExec.execute {

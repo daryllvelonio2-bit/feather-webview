@@ -2886,14 +2886,25 @@ impl WebView {
                         }
                     }
                     if let Some(loader) = self.loader.as_mut() {
-                        loader.get_many_for_top_site(&batch, &url, 16 * 1024 * 1024)
+                        loader.get_many_for_top_site(&batch, &url, 512 * 1024)
                     } else {
                         HashMap::new()
                     }
                 };
+                const MAX_SINGLE_SCRIPT_BYTES: usize = 512 * 1024;
+                const MAX_TOTAL_SCRIPT_BYTES: usize = 1024 * 1024;
+                let mut total_script_bytes = 0usize;
                 for entry in script_refs {
+                    if total_script_bytes >= MAX_TOTAL_SCRIPT_BYTES {
+                        break;
+                    }
                     match entry {
-                        ScriptRef::Inline(body) => scripts.push(body),
+                        ScriptRef::Inline(body) => {
+                            if body.len() <= MAX_SINGLE_SCRIPT_BYTES {
+                                total_script_bytes += body.len();
+                                scripts.push(body);
+                            }
+                        }
                         ScriptRef::External(src) => {
                             if page_is_https && starts_with_ignore_case(&src, "http://") {
                                 continue; // mixed content blocked (SECURITY §6)
@@ -2922,9 +2933,14 @@ impl WebView {
                             let fetched = dispatch_protocol(&self.protocol_handlers, &src)
                                 .or_else(|| resolve_file_resource(&src, &url));
                             if let Some(bytes) = fetched {
-                                let text = String::from_utf8_lossy(&bytes).into_owned();
-                                if !text.trim().is_empty() {
-                                    scripts.push(text);
+                                if bytes.len() <= MAX_SINGLE_SCRIPT_BYTES
+                                    && total_script_bytes + bytes.len() <= MAX_TOTAL_SCRIPT_BYTES
+                                {
+                                    total_script_bytes += bytes.len();
+                                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                                    if !text.trim().is_empty() {
+                                        scripts.push(text);
+                                    }
                                 }
                             }
                         }

@@ -1224,14 +1224,50 @@ fn layout_block_children(
                     // speculative separator (pop iff zero landed),
                     // so both separator rules hold even if the probe
                     // and the append ever disagree.
-                    let needs_sep = !inline_text.is_empty() && doc.text_content_len(child_id) > 0;
-                    if needs_sep {
-                        inline_text.push(' ');
+                    fn append_visible_text(
+                        doc: &Document,
+                        styles: &HashMap<NodeId, ComputedStyle>,
+                        id: NodeId,
+                        out: &mut String,
+                    ) -> usize {
+                        let Ok(node) = doc.node(id) else {
+                            return 0;
+                        };
+                        if let NodeData::Text(t) = &node.data {
+                            let trimmed = t.trim();
+                            if trimmed.is_empty() {
+                                return 0;
+                            }
+                            if !out.is_empty() && !out.ends_with(' ') {
+                                out.push(' ');
+                            }
+                            let before = out.len();
+                            out.push_str(trimmed);
+                            return out.len() - before;
+                        }
+                        if let NodeData::Element(el) = &node.data {
+                            if el.tag.eq_ignore_ascii_case("script")
+                                || el.tag.eq_ignore_ascii_case("style")
+                                || el.tag.eq_ignore_ascii_case("template")
+                                || el.tag.eq_ignore_ascii_case("head")
+                                || el.tag.eq_ignore_ascii_case("title")
+                                || el.tag.eq_ignore_ascii_case("svg")
+                                || el.tag.eq_ignore_ascii_case("defs")
+                                || el.tag.eq_ignore_ascii_case("symbol")
+                            {
+                                return 0;
+                            }
+                            if styles.get(&id).is_some_and(|s| s.display == Display::None) {
+                                return 0;
+                            }
+                        }
+                        let mut added = 0usize;
+                        for &c in doc.children_of(id) {
+                            added += append_visible_text(doc, styles, c, out);
+                        }
+                        added
                     }
-                    let appended = doc.append_text_content(child_id, &mut inline_text);
-                    if appended == 0 && needs_sep {
-                        inline_text.pop();
-                    }
+                    let _ = append_visible_text(doc, styles, child_id, &mut inline_text);
                 }
             }
             _ => {}
