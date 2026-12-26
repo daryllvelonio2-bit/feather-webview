@@ -152,6 +152,11 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   `min_font_size` floor (default 12px, 0 = off). Independent of
   page zoom (FR-D5): text scale never moves the CSS viewport width
   or the paint-list scale. Shell `--text-scale=`/`--min-font-size=`.
+  (Lane-60 perf leg: the runtime recompute borrows the retained
+  document/stylesheet in place — no per-change deep clone of the
+  arena or snapshot for the read-only cascade/image walks;
+  computed styles + intrinsic image hints byte-identical,
+  FR-X2 lossless — E-059; G3/X3 stay IN_PROGRESS.)
   High-contrast (`prefers-contrast`) follow-up leg: host
   `ContrastPreference` (builder `contrast_preference` /
   `set_contrast_preference`, default `no-preference`) drives
@@ -308,8 +313,7 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
 - FR-X1 **Pixels:** every corpus page (ordinary + heavy) renders within
   screenshot tolerance (<0.5% pixels differ) at all tested viewports/zooms.
 - FR-X2 **Behavior:** DOM/layout/scripting/animation match spec behavior;
-  optimization never alters layout, paint, or script results (F2). (Lane-42 perf leg: `feather-paint` image/box-shadow/transformed blits slice visible row-segments once instead of per-pixel `get_mut(idx)`; sampling/rounding/skips/blend order byte-identical, FR-X2 lossless (E-044); A9/X3 stay IN_PROGRESS, no PASS.) (Lane-46 perf leg: layout inline flush consumes `feather-text::wrap_first_line` borrowed slices per line instead of re-wrapping all remaining text + `find` + clone per line; greedy packing/widths/char-breaks/align/float bounds byte-identical, FR-X2 lossless (E-048); X3 stays IN_PROGRESS, no PASS.) (Lane-49 perf leg: `feather-css` cascade apply borrows `(property, value)` directly — no per-winner owned temp `Declaration`/`value.to_string()` in `compute_styles`; cascaded/inherited/logical-mapped results byte-identical, FR-X2 lossless (E-054; renumbered E-053→E-054 after main E-053 lane-54); A3 stays PASS, X3 stays IN_PROGRESS, no PASS.) (Lane-56 perf leg: layout inline flush streams inline-element subtree text via `Document::append_text_content` into the flush buffer (no throwaway `text_content` String per inline element per layout); separator/geometry byte-identical, FR-X2 lossless (E-055); A4/A5 stay PASS, X3 stays IN_PROGRESS, no PASS.)
- aae6b47 (perf(layout): stream inline-element text into flush buffer (lane 56))
+  optimization never alters layout, paint, or script results (F2). (Lane-42 perf leg: `feather-paint` image/box-shadow/transformed blits slice visible row-segments once instead of per-pixel `get_mut(idx)`; sampling/rounding/skips/blend order byte-identical, FR-X2 lossless (E-044); A9/X3 stay IN_PROGRESS, no PASS.) (Lane-46 perf leg: layout inline flush consumes `feather-text::wrap_first_line` borrowed slices per line instead of re-wrapping all remaining text + `find` + clone per line; greedy packing/widths/char-breaks/align/float bounds byte-identical, FR-X2 lossless (E-048); X3 stays IN_PROGRESS, no PASS.) (Lane-49 perf leg: `feather-css` cascade apply borrows `(property, value)` directly — no per-winner owned temp `Declaration`/`value.to_string()` in `compute_styles`; cascaded/inherited/logical-mapped results byte-identical, FR-X2 lossless (E-054; renumbered E-053→E-054 after main E-053 lane-54); A3 stays PASS, X3 stays IN_PROGRESS, no PASS.) (Lane-56 perf leg: layout inline flush streams inline-element subtree text via `Document::append_text_content` into the flush buffer (no throwaway `text_content` String per inline element per layout); separator/geometry byte-identical, FR-X2 lossless (E-055); A4/A5 stay PASS, X3 stays IN_PROGRESS, no PASS.) (Lane-60 perf leg: `feather-webview` runtime style recompute + JS-adopt image recollect borrow the retained document/snapshot in place — no deep arena/stylesheet clone per text-scale/min-font change or script adoption; computed styles, intrinsic `<img>` hints, and decoded bytes byte-identical, FR-X2 lossless (E-059); A7 stays PASS, G3/X3 stay IN_PROGRESS, no PASS.)
 - FR-X3 **No identity/content hacks:** no UA spoofing, content stripping, or
   default resource blocking used as a memory shortcut (F4).
 - FR-X4 **Exact restore:** inactive-tab shedding restores DOM/scroll/JS state
