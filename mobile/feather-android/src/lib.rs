@@ -65,7 +65,12 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeCreate(
         builder.size = size;
         match builder.build() {
             Ok(mut webview) => {
-                webview.set_viewport(393, 1.0);
+                // No CSS-width cap: the host allocates/full-surface renders
+                // at the real display pixel width. CSS px == device px on
+                // these virtual displays (density handled by the host
+                // bitmap scale), so layout must use the full width —
+                // capping to 393 CSS px left the right half blank.
+                webview.set_viewport(0, 1.0);
                 let state = HostState {
                     webview: Some(webview),
                 };
