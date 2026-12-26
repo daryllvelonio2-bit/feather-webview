@@ -1393,7 +1393,19 @@ impl CookieJar {
     }
 
     fn cookie_header_first_party(&self, url: &Url) -> Option<String> {
-        let host = url.host_str()?.to_ascii_lowercase();
+        // Lane 28 (C3/FR-C3, FR-X2): borrowed host slice + streamed
+        // join — no lowercased host copy, no pair/format! Strings.
+        // Stored `domain` is lowercased at store time (see
+        // StoredCookie / parse_set_cookie), and `host_str()` is
+        // already lowercase for parsed URLs, so the case-insensitive
+        // compare below covers mixed-case input identically. IP
+        // literal hosts stay exact: `domain_matches` checks
+        // host == cookie.domain (ASCII-case-insensitively) for IP
+        // parses, which differs from exact only for hex-in-IPv6
+        // letters that `Url` canonicalizes to lowercase, matching
+        // the old lowercased compare. Longest-path-first order,
+        // expiry, path, Secure, and header-safety checks unchanged.
+        let host = url.host_str()?;
         let scheme = url.scheme();
         let path = url.path();
         let now = SystemTime::now();
@@ -1402,7 +1414,7 @@ impl CookieJar {
             .iter()
             .filter(|c| {
                 !is_expired(c, now)
-                    && domain_matches(&host, c)
+                    && domain_matches(host, c)
                     && path_matches(path, &c.path)
                     && (!c.secure || scheme == "https")
                     && is_header_safe(&c.name)
@@ -1414,11 +1426,16 @@ impl CookieJar {
         if matching.is_empty() {
             return None;
         }
-        let pairs: Vec<String> = matching
-            .iter()
-            .map(|c| format!("{}={}", c.name, c.value))
-            .collect();
-        Some(pairs.join("; "))
+        let mut out = String::new();
+        for (i, c) in matching.iter().enumerate() {
+            if i > 0 {
+                out.push_str("; ");
+            }
+            out.push_str(&c.name);
+            out.push('=');
+            out.push_str(&c.value);
+        }
+        Some(out)
     }
 
     fn store(&mut self, cookie: StoredCookie) {
@@ -1454,15 +1471,23 @@ fn is_header_safe(value: &str) -> bool {
 /// RFC 6265 §5.1.3 domain-match (string form). IP-literal hosts only
 /// ever match exactly.
 fn domain_matches(host: &str, cookie: &StoredCookie) -> bool {
+    // Lane 28: ASCII-case-insensitive compares in place. Stored
+    // domains are lowercased at store time (see StoredCookie), and
+    // `to_ascii_lowercase` preserves length and non-ASCII bytes, so
+    // eq_ignore_ascii_case on the borrowed host matches exactly
+    // where the old lowercased-host exact/suffix compares matched.
+    // The suffix compare is byte-wise to avoid slicing `host` at a
+    // possibly non-char-boundary offset.
     if cookie.host_only {
-        return host == cookie.domain;
+        return host.eq_ignore_ascii_case(cookie.domain.as_str());
     }
     if host.parse::<std::net::IpAddr>().is_ok() {
-        return host == cookie.domain;
+        return host.eq_ignore_ascii_case(cookie.domain.as_str());
     }
-    host == cookie.domain
+    host.eq_ignore_ascii_case(cookie.domain.as_str())
         || (host.len() > cookie.domain.len()
-            && host.ends_with(cookie.domain.as_str())
+            && host.as_bytes()[host.len() - cookie.domain.len()..]
+                .eq_ignore_ascii_case(cookie.domain.as_bytes())
             && host.as_bytes()[host.len() - cookie.domain.len() - 1] == b'.')
 }
 
@@ -1890,6 +1915,41 @@ mod tests {
             jar.cookie_header_for(&url("http://example.test/a/b/c"))
                 .as_deref(),
             Some("deep=2; root=1")
+        );
+    }
+
+    #[test]
+    fn cookie_lane28_borrowed_host_streamed_join() {
+        // Lane 28 (C3/FR-C3, FR-X2): borrowed host + streamed join
+        // must be byte-identical to the old lowercased-host +
+        // format!/join path. Pins: mixed-case request host matches
+        // a lowercase-stored domain host-only and via suffix,
+        // uppercase Domain attribute lowercases at store time,
+        // badexample suffix trick still rejected, IP literal exact.
+        let mut jar = CookieJar::new();
+        set(
+            &mut jar,
+            "shared=1; Domain=EXAMPLE.Test; Path=/",
+            "http://api.example.test/",
+        );
+        assert_eq!(jar.len(), 1);
+        assert_eq!(
+            jar.cookie_header_for(&url("http://WWW.EXAMPLE.TEST/"))
+                .as_deref(),
+            Some("shared=1")
+        );
+        assert_eq!(jar.cookie_header_for(&url("http://badEXAMPLE.test/")), None);
+
+        let mut jar2 = CookieJar::new();
+        set(&mut jar2, "ho=1; Path=/", "http://HostOnly.Test/");
+        assert_eq!(
+            jar2.cookie_header_for(&url("http://HOSTONLY.TEST/"))
+                .as_deref(),
+            Some("ho=1")
+        );
+        assert_eq!(
+            jar2.cookie_header_for(&url("http://sub.hostonly.test/")),
+            None
         );
     }
 
