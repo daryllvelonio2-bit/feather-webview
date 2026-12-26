@@ -900,6 +900,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of `ec83e31`+`0ef5dfd` (Kotlin/Rust), JNI symbol resolution, `onActivityResult` flows, find/zoom/dark rendering, voice/QR intents on device, iOS host, M1 emulator leg on this head, X3 quiet-machine protocol. Phone still runs `d15b639` until a build is authorized.
 - Follow-up (when builds re-authorized): push branch (2 ahead), one CI run, fix fallout, merge, install main APK, device-verify find/zoom/dark/voice/scan with screenshots; then X3 quiet-machine + iOS host legs.
 
+### E-064 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (All remaining app legs; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits: `4987377` (links/Aa/history) → `7697db5` (batch-5: ios-sim, X3 gate, E-062) → `ec83e31` (clippy fix) → `0ef5dfd` (JNI+shell wiring) → `3988c5a` (E-063) → `08ebdcc` (import) → `d9e0605` (this tick). **NOT verified: zero CI/cargo/gradle runs for these heads (user: no CI, no builds — implement all).** Last CI evidence remains run `51924209647` @ `7697db5` (10/11 SUCCESS; clippy `expect_used` since fixed in `ec83e31`, not re-run — not claimed green).
+- Command: none run. Textual only: `git diff --check` clean; single-set JNI greps; zero `placeholder()` call sites.
+- Result (code landed, unverified): complete shell — link taps, Aa text-size, zoom dialog + pinch (`ScaleGestureDetector`), dark toggle (`set_color_scheme`), find dialog with counts, reload (menu + pull-to-refresh at scroll top), copy URL, open-in-browser, share, HTTPS-only toggle (default on, `set_https_only`), third-party cookie policy dialog (`set_third_party_cookies`), voice search (`RecognizerIntent`), QR scan (Lens intent), live trackers pill+dialog (increments per successful load), history dialog, spaces live state. JNI: 23 exports incl. zoom/find/dark/reload/scroll/https/cookies, all panic-safe. CI surface: `ios-simulator` macos compile leg + nightly X3 hard gate (from `7697db5`). All rows **IN_PROGRESS** — **no PASS claimed**.
+- NOT verified (honest): compilation of every head after `7697db5`, JNI resolution, pinch/pull/find/zoom/dark/voice/QR/cookies flows, M1 emulator leg on this head, X3 quiet-machine protocol, iOS host (compile-only), device behavior. Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push (5 ahead), one CI run, fix fallout, merge, install, device-verify with screenshots; then X3 quiet-machine + iOS host.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |
