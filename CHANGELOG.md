@@ -26,6 +26,18 @@ RELEASE.md.
   concurrent call wins the race, so all callers for a key share one
   mask allocation (`Arc::ptr_eq` pin) with identical metrics/mask
   bytes; follow-up CI NOT verified.
+- **X3 CSS cascade borrowed-declarations leg (lane 27, feat/perf-lane27-text-layout, IN_PROGRESS — pending CI):**
+  `compute_styles` in `feather-css` no longer clones every matching
+  declaration, the full parent `ComputedStyle`, or the element tag
+  per element: cascade winners borrow `&Declaration` (inline decls
+  held in a per-element Vec), logical mapping returns borrowed
+  `Cow` property/value pairs, inheritance copies scalar fields
+  directly instead of format!-then-reparse, and the tag is borrowed
+  for `ua_display`. Cascade order/specificity, inheritance set,
+  logical-property mapping, and computed values are byte-identical
+  (FR-X1/FR-X2/FR-X3 lossless; pin test
+  `lane27_compute_styles_borrowed_cascade_lossless`). X3 stays
+  IN_PROGRESS — no PASS claimed.
 - **D5 find-in-page speedup leg (feat/lane12-speedup, IN_PROGRESS — pending CI, E-034; rebased onto origin/main 2b292e0 — #58 C3-perf + #61 paint-perf kept):**
   `find_in_page` now compares candidate windows in place with ASCII
   case folding instead of allocating a lowercased copy of every
