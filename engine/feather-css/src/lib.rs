@@ -1587,6 +1587,27 @@ fn strip_comments(css: &str) -> String {
     out
 }
 
+/// Advance byte index `i` in `s` past Unicode whitespace (the same
+/// `char::is_whitespace` predicate the old `Vec<char>` stylesheet /
+/// keyframes scans used), staying on char boundaries. Allocation-free;
+/// production callers only land `i` on boundaries (scans stop at ASCII
+/// delimiters or EOF), and the first char is decoded only while it is
+/// whitespace, so multibyte content is never stepped into.
+fn skip_css_ws(s: &str, mut i: usize) -> usize {
+    while i < s.len() {
+        let c = match s[i..].chars().next() {
+            Some(c) => c,
+            None => break,
+        };
+        if c.is_whitespace() {
+            i += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    i
+}
+
 /// Byte offset of a trailing `!important` in `value` (the last
 /// occurrence, ASCII-case-insensitive — the same match the old
 /// lowercased-copy `rfind` found), or `None`. Allocation-free.
@@ -2302,46 +2323,55 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
     scheme: ColorScheme,
     contrast: ContrastPreference,
 ) -> Stylesheet {
-    let css = strip_comments(css);
-    let chars: Vec<char> = css.chars().collect();
+    // Speedup (lane 40): scan the comment-free sheet in place on byte
+    // offsets instead of collecting the whole sheet into a `Vec<char>`
+    // and re-collecting every prelude/block slice into an owned
+    // `String`. Every delimiter tested here (`@`, `{`, `}`, `;`) is
+    // ASCII, and ASCII bytes never occur inside a multi-byte scalar,
+    // so byte positions are always char boundaries and the borrowed
+    // slices are byte-identical to the old per-char collects. The
+    // only owned copies left are the ones that were always needed:
+    // selector/declaration/intermediate results built by the
+    // downstream parsers (which take `&str` and own their tokens),
+    // and the `@media` recursion input (borrowed from this sheet).
+    let css_owned = strip_comments(css);
+    let css = css_owned.as_str();
+    let bytes = css.as_bytes();
     let mut rules = Vec::new();
     let mut keyframes: Vec<Keyframes> = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        // Skip whitespace.
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        if i >= chars.len() {
+    let mut i = 0usize;
+    while i < bytes.len() {
+        i = skip_css_ws(css, i);
+        if i >= bytes.len() {
             break;
         }
-        if chars[i] == '@' {
+        if bytes[i] == b'@' {
             // At-rule: read prelude to `{` or `;`.
             let start = i;
-            while i < chars.len() && chars[i] != '{' && chars[i] != ';' {
+            while i < bytes.len() && bytes[i] != b'{' && bytes[i] != b';' {
                 i += 1;
             }
-            let prelude: String = chars[start..i].iter().collect();
-            if i < chars.len() && chars[i] == ';' {
+            let prelude = &css[start..i];
+            if i < bytes.len() && bytes[i] == b';' {
                 i += 1;
                 continue;
             }
-            if i >= chars.len() {
+            if i >= bytes.len() {
                 break;
             }
             // Block: find matching close (nesting-aware).
             let block_start = i + 1;
             let mut depth = 1i32;
             i += 1;
-            while i < chars.len() && depth > 0 {
-                if chars[i] == '{' {
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'{' {
                     depth += 1;
-                } else if chars[i] == '}' {
+                } else if bytes[i] == b'}' {
                     depth -= 1;
                 }
                 i += 1;
             }
-            let block: String = chars[block_start..i.saturating_sub(1)].iter().collect();
+            let block = &css[block_start..i.saturating_sub(1)];
             // Lane 25: `@media`/`@keyframes` prefix tests in place
             // on the prelude slice (ASCII case-insensitive) instead
             // of lowercasing the whole prelude into a second String
@@ -2351,9 +2381,9 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
             // lowercased copy folded only ASCII letters — syntax
             // characters (`@`, `(`, `)`, `:`) are unchanged by it.
             if prelude.len() >= 6 && prelude[..6].eq_ignore_ascii_case("@media") {
-                if media_matches(&prelude, viewport_width, scheme, contrast) {
+                if media_matches(prelude, viewport_width, scheme, contrast) {
                     let inner = parse_stylesheet_with_scheme_and_contrast(
-                        &block,
+                        block,
                         viewport_width,
                         scheme,
                         contrast,
@@ -2368,31 +2398,31 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
                     .trim_matches(|c| c == '"' || c == '\'')
                     .to_string();
                 if !name.is_empty() {
-                    keyframes.push(parse_keyframes_block(&name, &block));
+                    keyframes.push(parse_keyframes_block(&name, block));
                 }
             }
             continue;
         }
         // Style rule: selector prelude to `{`.
         let sel_start = i;
-        while i < chars.len() && chars[i] != '{' && chars[i] != '}' {
+        while i < bytes.len() && bytes[i] != b'{' && bytes[i] != b'}' {
             i += 1;
         }
-        if i >= chars.len() {
+        if i >= bytes.len() {
             break;
         }
-        if chars[i] == '}' {
+        if bytes[i] == b'}' {
             i += 1;
             continue;
         }
-        let selector_text: String = chars[sel_start..i].iter().collect();
+        let selector_text = &css[sel_start..i];
         i += 1; // consume `{`
         let decl_start = i;
         let mut depth = 1i32;
-        while i < chars.len() && depth > 0 {
-            if chars[i] == '{' {
+        while i < bytes.len() && depth > 0 {
+            if bytes[i] == b'{' {
                 depth += 1;
-            } else if chars[i] == '}' {
+            } else if bytes[i] == b'}' {
                 depth -= 1;
                 if depth == 0 {
                     break;
@@ -2400,15 +2430,15 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
             }
             i += 1;
         }
-        let block: String = chars[decl_start..i.min(chars.len())].iter().collect();
-        if i < chars.len() && chars[i] == '}' {
+        let block = &css[decl_start..i.min(bytes.len())];
+        if i < bytes.len() && bytes[i] == b'}' {
             i += 1;
         }
-        let selectors = parse_selector_list(&selector_text);
+        let selectors = parse_selector_list(selector_text);
         if selectors.is_empty() {
             continue;
         }
-        let declarations = parse_declarations(&block);
+        let declarations = parse_declarations(block);
         rules.push(CssRule {
             selectors,
             declarations,
@@ -3305,30 +3335,32 @@ fn keyframe_offset(sel: &str) -> Option<f32> {
 
 fn parse_keyframes_block(name: &str, block: &str) -> Keyframes {
     let mut stops: Vec<KeyframeStop> = Vec::new();
-    let chars: Vec<char> = block.chars().collect();
+    // Speedup (lane 40): same byte-slice scan as the stylesheet parser
+    // above (delimiters are ASCII, slices land on char boundaries) —
+    // no whole-block `Vec<char>` collect, no per-stop owned String
+    // copies for the selector/declaration slices.
+    let bytes = block.as_bytes();
     let mut i = 0usize;
-    while i < chars.len() {
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1
-        }
-        if i >= chars.len() {
+    while i < bytes.len() {
+        i = skip_css_ws(block, i);
+        if i >= bytes.len() {
             break;
         }
         let sel_start = i;
-        while i < chars.len() && chars[i] != '{' && chars[i] != '}' {
+        while i < bytes.len() && bytes[i] != b'{' && bytes[i] != b'}' {
             i += 1
         }
-        if i >= chars.len() || chars[i] == '}' {
+        if i >= bytes.len() || bytes[i] == b'}' {
             break;
         }
-        let sel_text: String = chars[sel_start..i].iter().collect();
+        let sel_text = &block[sel_start..i];
         i += 1;
         let decl_start = i;
         let mut depth = 1i32;
-        while i < chars.len() && depth > 0 {
-            if chars[i] == '{' {
+        while i < bytes.len() && depth > 0 {
+            if bytes[i] == b'{' {
                 depth += 1
-            } else if chars[i] == '}' {
+            } else if bytes[i] == b'}' {
                 depth -= 1;
                 if depth == 0 {
                     break;
@@ -3336,13 +3368,13 @@ fn parse_keyframes_block(name: &str, block: &str) -> Keyframes {
             }
             i += 1;
         }
-        let decl_block: String = chars[decl_start..i.min(chars.len())].iter().collect();
-        if i < chars.len() && chars[i] == '}' {
+        let decl_block = &block[decl_start..i.min(bytes.len())];
+        if i < bytes.len() && bytes[i] == b'}' {
             i += 1
         }
         let mut opacity = None;
         let mut transform = None;
-        for d in parse_declarations(&decl_block) {
+        for d in parse_declarations(decl_block) {
             match d.property.as_str() {
                 "opacity" => {
                     opacity = d
@@ -4235,6 +4267,119 @@ mod tests {
         let anim = st.animation.clone().expect("animation");
         assert_eq!(anim.name, "pulse");
         assert_eq!(anim.duration_ms, 1000.0);
+    }
+
+    #[test]
+    fn lane40_stylesheet_scanner_borrowed_slices_lossless() {
+        // Lane 40 (feather-css): `parse_stylesheet_with_scheme_and_contrast`
+        // and `parse_keyframes_block` now scan the sheet/block in place
+        // on byte offsets and borrow prelude/selector/declaration
+        // slices, instead of collecting the whole input into a
+        // `Vec<char>` and re-collecting every slice into an owned
+        // `String`. Outputs must stay identical to the old per-char
+        // scans, including: whitespace skipping (ASCII and multibyte
+        // whitespace), stray-`}` recovery, nested `@media`/`@keyframes`
+        // matching-close handling, unknown at-rule skipping, keyframe
+        // stop sorting, and multibyte content inside preludes/values.
+        // Plain rules + comments.
+        let css = parse_stylesheet("/* banner */ div { color: red; } p { margin: 1px; }", 1280);
+        assert_eq!(css.rules.len(), 2);
+        assert_eq!(css.rules[0].declarations.len(), 1);
+        assert_eq!(css.rules[0].declarations[0].property, "color");
+        assert_eq!(css.rules[0].declarations[0].value, "red");
+        assert!(css.rules[1]
+            .declarations
+            .iter()
+            .any(|d| d.property.starts_with("margin")));
+        // Empty / whitespace-only / stray-close sheets.
+        assert_eq!(parse_stylesheet("", 1280).rules.len(), 0);
+        assert_eq!(parse_stylesheet("  \n\t  ", 1280).rules.len(), 0);
+        assert_eq!(parse_stylesheet("}", 1280).rules.len(), 0);
+        assert_eq!(
+            parse_stylesheet("} div { color: blue; }", 1280).rules.len(),
+            1
+        );
+        // Unterminated rule/block: no panic, rule dropped or tolerant.
+        let _ = parse_stylesheet("div { color: red;", 1280);
+        let _ = parse_stylesheet("@media (min-width: 1px) { div { color: red; }", 1280);
+        let _ = parse_stylesheet("@keyframes k { from { opacity: 0; }", 1280);
+        // @media gating by width, scheme and contrast (nested blocks).
+        let sheet = "@media (max-width: 600px) { div { color: red; } } \
+                     @media (min-width: 601px) { div { color: blue; } }";
+        let narrow = parse_stylesheet(sheet, 500);
+        assert_eq!(narrow.rules.len(), 1);
+        assert_eq!(narrow.rules[0].declarations[0].value, "red");
+        let wide = parse_stylesheet(sheet, 1280);
+        assert_eq!(wide.rules.len(), 1);
+        assert_eq!(wide.rules[0].declarations[0].value, "blue");
+        let dark = parse_stylesheet_with_scheme(
+            "@media (prefers-color-scheme: dark) { div { color: white; } } \
+             @media (prefers-color-scheme: light) { div { color: black; } }",
+            1280,
+            ColorScheme::Dark,
+        );
+        assert_eq!(dark.rules.len(), 1);
+        assert_eq!(dark.rules[0].declarations[0].value, "white");
+        let more = parse_stylesheet_with_scheme_and_contrast(
+            "@media (prefers-contrast: more) { div { color: black; } }",
+            1280,
+            ColorScheme::Light,
+            ContrastPreference::More,
+        );
+        assert_eq!(more.rules.len(), 1);
+        // Semicolon at-rules and unknown at-rules are skipped; a rule
+        // after them still parses.
+        let css = parse_stylesheet(
+            "@charset \"utf-8\"; @import url(x.css); @font-face { font-family: x; } div { color: green; }",
+            1280,
+        );
+        assert_eq!(css.rules.len(), 1);
+        assert_eq!(css.rules[0].declarations[0].value, "green");
+        // @keyframes: name, sorted stops, opacity + transform, comma
+        // selector expansion, and multibyte whitespace/content.
+        let css = parse_stylesheet(
+            "@keyframes pulse { to { opacity: 1; } from { opacity: 0; } } \
+             @keyframes \"quoted name\" { 0%, 100% { opacity: 0.5; } } \
+             div\u{00a0}{ color: red; }",
+            1280,
+        );
+        assert_eq!(css.keyframes.len(), 2);
+        assert_eq!(css.keyframes[0].name, "pulse");
+        assert_eq!(css.keyframes[0].stops.len(), 2);
+        assert_eq!(css.keyframes[0].stops[0].offset, 0.0);
+        assert_eq!(css.keyframes[0].stops[0].opacity, Some(0.0));
+        assert_eq!(css.keyframes[0].stops[1].offset, 1.0);
+        assert_eq!(css.keyframes[1].stops.len(), 2);
+        // Multibyte characters in selector text and values ride through
+        // the byte slices unchanged (never split mid-scalar).
+        let css = parse_stylesheet("div { content: \"café ☕\"; }", 1280);
+        assert_eq!(css.rules.len(), 1);
+        let content = css.rules[0]
+            .declarations
+            .iter()
+            .find(|d| d.property == "content")
+            .expect("content decl");
+        assert_eq!(content.value, "\"café ☕\"");
+        // End-to-end: computed style + sampled animation unchanged.
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let css = parse_stylesheet(
+            "div { color: red; animation: pulse 1s linear infinite; } \
+             @keyframes pulse { from { opacity: 0; transform: translateX(0px); } \
+                                to { opacity: 1; transform: translateX(100px); } }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.color.r, 255);
+        let anim = st.animation.clone().expect("animation");
+        assert_eq!(anim.name, "pulse");
+        let kf = css
+            .keyframes
+            .iter()
+            .find(|k| k.name == "pulse")
+            .expect("pulse");
+        let (opacity, _affine) = sample_animation(&anim, kf, 1.0, 500.0).expect("sample");
+        assert!((opacity - 0.5).abs() < 1e-6);
     }
 
     #[test]
