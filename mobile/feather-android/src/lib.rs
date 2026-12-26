@@ -444,7 +444,7 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetColorScheme(
         let Some(webview) = state.webview.as_mut() else {
             return -1;
         };
-        let scheme = feather_webview::ColorScheme::from_host_value(&value);
+        let scheme = ColorScheme::from_host_value(&value);
         webview.set_color_scheme(scheme);
         0
     })
