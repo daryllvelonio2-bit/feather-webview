@@ -16,6 +16,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -125,6 +126,39 @@ class MainActivity : Activity() {
     // Placeholder affordance: not yet backed by an engine function.
     private fun placeholder(what: String) {
         Toast.makeText(this, "$what — coming soon", Toast.LENGTH_SHORT).show()
+    }
+
+    private var rootBaseBottomPadding: Int? = null
+
+    private fun applyWindowInsets(root: View) {
+        // The virtual-display system navigation bar overlays the bottom
+        // 53 px on this device. Lift our bottom-pinned chrome above it
+        // (and above the IME) by padding the root; the base bottom
+        // padding is captured once so repeated inset events are
+        // idempotent instead of accumulating.
+        val baseBottom = rootBaseBottomPadding ?: root.paddingBottom.also {
+            rootBaseBottomPadding = it
+        }
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val navBar = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+            } else {
+                @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+            }
+            val ime = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.getInsets(WindowInsets.Type.ime()).bottom
+            } else {
+                0
+            }
+            root.setPadding(
+                root.paddingLeft,
+                root.paddingTop,
+                root.paddingRight,
+                baseBottom + maxOf(navBar, ime),
+            )
+            insets
+        }
+        root.requestApplyInsets()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -454,6 +488,7 @@ class MainActivity : Activity() {
             ).apply { bottomMargin = dp(122) },
         )
         setContentView(root)
+        applyWindowInsets(root)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
