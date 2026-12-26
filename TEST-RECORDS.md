@@ -1004,6 +1004,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): Swift compilation/link on any Apple target, tab switching rendering, speech/scan capture (stubs documented in-code), Files presentation, X3 protocol. Phone runs `d15b639`; CI `ios-simulator` (feather-ios build + swift typecheck) remains the proof path when builds resume.
 - Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine + live mic/scan capture legs.
 
+### E-077 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (Real iOS voice capture + QR scan + tappable downloads; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `cc0e336` (E-076) plus this tick. **NOT verified: zero CI/cargo/gradle/xcodebuild runs (user: no CI, no builds — implement all; no Swift toolchain on this host).**
+- Command: none run. Textual only: `git diff --check` clean; Swift brace balance 210/210.
+- Result (code landed, unverified): (1) Voice is real: `VoiceCapture` (AVAudioEngine tap \u2192 `SFSpeechAudioBufferRecognitionRequest` \u2192 `SFSpeechRecognizer`, partial results, stop/cancel teardown, result fills address + submits via `submitAddress`). (2) Scan is real: `ScanCoordinator` (`DataScannerViewControllerDelegate`, barcode payload routing) + `ScanView` representable presented from the address row, result fills + submits (mirrors Android REQ_SCAN); button disabled when unsupported. (3) Downloads sheet is tappable: rows parsed from `feather_downloads` lines (`name|...|url`), tap fetches bytes on background queue and presents the share/export sheet. Both former stubs removed. All rows **IN_PROGRESS** \u2014 **no PASS claimed**.
+- NOT verified (honest): Swift compilation/link, mic permission + on-device dictation, scanner presentation/permissions, downloads tap flow, X3 protocol. Phone runs `d15b639`; CI `ios-simulator` (build + typecheck) remains the proof path when builds resume.
+- Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host (mic/scan need device); then X3 quiet-machine.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |

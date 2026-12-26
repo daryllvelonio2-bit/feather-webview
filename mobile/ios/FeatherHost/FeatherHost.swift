@@ -11,6 +11,7 @@ import UIKit
 import Speech
 import Vision
 import VisionKit
+import AVFoundation
 
 typealias FeatherHandle = UnsafeMutableRawPointer
 
@@ -226,8 +227,10 @@ struct FeatherHostView: View {
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { submitAddress() }
                 Button("Go") { submitAddress() }
-                Button("🎤") { startVoice() }
-                Button("▦") { startScan() }
+                VoiceScanHostView { text in
+                    address = text
+                    submitAddress()
+                }
             }.padding(12)
             Text(tab.title).font(.headline).lineLimit(1)
             Text(tab.url).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -325,6 +328,14 @@ struct FeatherHostView: View {
         }
     }
 
+    private var downloadRows: [(name: String, url: String)] {
+        tab.downloadsList().compactMap { line in
+            let parts = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count >= 5 else { return nil }
+            return (name: parts.getOrElse(0), url: parts[4])
+        }
+    }
+
     private var scrollOffsetIsTop: Bool { tab.scrollOffset() <= 0 }
 
     private var tabSwitcher: some View {
@@ -381,7 +392,20 @@ struct FeatherHostView: View {
                             ShareSheet(activityItems: [exportURL])
                         }
                     }
-                    .sheet(isPresented: $showingDownloads) { Text(tab.downloadsList().joined(separator: "\n")) }
+                    .sheet(isPresented: $showingDownloads) {
+                        NavigationView {
+                            List {
+                                ForEach(Array(downloadRows.enumerated()), id: \.offset) { _, row in
+                                    Button(row.name) {
+                                        showingDownloads = false
+                                        download(row.url)
+                                    }
+                                }
+                            }
+                            .navigationTitle("Downloads")
+                            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showingDownloads = false } } }
+                        }
+                    }
                 Menu("Aa") {
                     ForEach([1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { s in
                         Button("Text \(Int(s * 100))%") { tab.setTextScale(s) }
@@ -420,25 +444,6 @@ struct FeatherHostView: View {
     }
 
     private func refreshRenderThrottled() { refreshRender() }
-
-    private func startVoice() {
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
-            SFSpeechRecognizer.requestAuthorization { _ in }
-            return
-        }
-        let req = SFSpeechAudioBufferRecognitionRequest()
-        req.requiresOnDeviceRecognition = false
-        // Best-effort dictation: system speech recognizer without live mic
-        // capture in this leg; result path wired for when capture lands.
-        _ = req
-        // Fallback prompt: keep keyboard entry primary.
-    }
-
-    private func startScan() {
-        guard DataScannerViewController.isSupported else { return }
-        // Scanner presentation handled by DataScannerViewController in app leg;
-        // result routing mirrors Android REQ_SCAN (fill + submit).
-    }
 
     private func submitAddress() {
         let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -489,6 +494,12 @@ struct FeatherHostView: View {
     }
 }
 
+extension Array {
+    func getOrElse(_ index: Int, _ fallback: @autoclosure () -> Element) -> Element {
+        indices.contains(index) ? self[index] : fallback()
+    }
+}
+
 extension Comparable {
     func clamped(to range: ClosedRange<Self>) -> Self { min(max(self, range.lowerBound), range.upperBound) }
 }
@@ -499,6 +510,137 @@ struct ShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
     }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+/// Live speech capture (AVAudioEngine -> SFSpeechRecognizer).
+/// Mirrors Android REQ_VOICE: result fills address + submits.
+final class VoiceCapture: NSObject, ObservableObject {
+    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private let engine = AVAudioEngine()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    @Published var isListening = false
+    var onResult: ((String) -> Void)?
+
+    func start() {
+        guard let recognizer, recognizer.isAvailable else { return }
+        SFSpeechRecognizer.requestAuthorization { [weak self] _ in
+            self?.begin()
+        }
+    }
+
+    private func begin() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.record, mode: .default, options: .duckOthers)
+        try? session.setActive(true, options: .notifyOthersOnDeactivation)
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.requiresOnDeviceRecognition = false
+        if #available(iOS 13, *) { req.shouldReportPartialResults = true }
+        request = req
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            self?.request?.append(buffer)
+        }
+        engine.prepare()
+        try? engine.start()
+        isListening = true
+        task = recognizer?.recognitionTask(with: req) { [weak self] result, error in
+            guard let self else { return }
+            if let result, result.isFinal || error != nil {
+                let text = result.bestTranscription.formattedString
+                self.stop()
+                if !text.isEmpty { self.onResult?(text) }
+            }
+        }
+    }
+
+    func stop() {
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        request?.endAudio()
+        task?.cancel()
+        request = nil
+        task = nil
+        isListening = false
+    }
+}
+
+/// QR/barcode scan presentation (VisionKit DataScannerViewController).
+final class ScanCoordinator: NSObject, DataScannerViewControllerDelegate {
+    var onResult: ((String) -> Void)?
+
+    func dataScanner(_ scanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
+        for item in addedItems {
+            if case .barcode(let payload) = item,
+               let value = payload.payloadStringValue, !value.isEmpty {
+                onResult?(value)
+                scanner.stopScanning()
+                return
+            }
+        }
+    }
+
+    func dataScanner(_ scanner: DataScannerViewController, didError error: Error) {
+        scanner.stopScanning()
+    }
+}
+
+struct VoiceScanHostView: View {
+    @StateObject private var voice = VoiceCapture()
+    @State private var scanCoordinator = ScanCoordinator()
+    @State private var showingScanner = false
+
+    var onText: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(voice.isListening ? "■ Stop" : "🎤") {
+                if voice.isListening {
+                    voice.stop()
+                } else {
+                    voice.onResult = { text in
+                        onText(text)
+                    }
+                    voice.start()
+                }
+            }
+            Button("▦") { showingScanner = true }
+                .disabled(!DataScannerViewController.isSupported)
+        }
+        .sheet(isPresented: $showingScanner) {
+            ScanView(coordinator: scanCoordinator) { text in
+                showingScanner = false
+                onText(text)
+            }
+        }
+        .onAppear {
+            scanCoordinator.onResult = { text in
+                showingScanner = false
+                onText(text)
+            }
+        }
+    }
+}
+
+struct ScanView: UIViewControllerRepresentable {
+    let coordinator: ScanCoordinator
+    var onResult: (String) -> Void
+
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode()], qualityLevel: .balanced,
+                                                    recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false,
+                                                    isHighlightingEnabled: true)
+        scanner.delegate = coordinator
+        coordinator.onResult = { text in
+            onResult(text)
+        }
+        return scanner
+    }
+
+    func updateUIViewController(_ uiViewController: DataScannerViewController, context: Context) {
+        uiViewController.startScanning()
+    }
 }
 
 @main
