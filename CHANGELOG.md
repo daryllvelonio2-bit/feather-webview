@@ -21,6 +21,25 @@ RELEASE.md.
   Rows G4/X3 stay IN_PROGRESS — no PASS claimed. CI-only
   verification (no local builds per AGENTS.md §2.2; `cargo fmt`
   only).
+- **X3/C3 cache Vary+revalidation-peek leg (lane 47, lane47-perf-usability, IN_PROGRESS — pending CI, E-046):**
+  `feather-net` store gate probes `Vary: *` allocation-free
+  (`vary_has_star`, trimmed-token equality — no owned name Vec);
+  both store paths capture secondary keys from a single
+  `vary_scan` (one owned String per vary name — the stored key
+  itself, same lowercased bytes); revalidation arms
+  `If-None-Match`/`If-Modified-Since` from borrowed validators
+  (`peek_stale_validator`, ETag wins, Last-Modified fallback,
+  blank validators excluded exactly as `has_validator`) instead
+  of cloning the whole stale response up front — the full clone
+  is taken lazily only on a `304` hit (body/headers consumed
+  there). Gate decisions, vary keys, arming headers verified
+  against the live server response, freshness/LRU/byte
+  accounting, and non-`304` stale-removal are byte-identical
+  (FR-C3, FR-X2 lossless; pin
+  `lane47_vary_scan_and_validator_peek_lossless`). No public API
+  change. Row C3 stays IN_PROGRESS — no PASS claimed. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt`
+  only).
 - **X3/C3 cache store-path leg (lane 44, lane44-perf-usability, IN_PROGRESS — pending CI, E-043):**
   `feather-net` store path clones the retained body exactly once
   (was twice: `cacheable_copy` clone + `store` clone), and the 304

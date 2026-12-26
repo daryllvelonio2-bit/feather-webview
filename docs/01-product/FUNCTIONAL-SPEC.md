@@ -77,7 +77,15 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   twice: gate-clone + store-clone) and 304 revalidation retains two
   copies (was four); the caller-visible response keeps `Set-Cookie`.
   Pinned by `lane44_cache_store_path_lossless`; C3 stays IN_PROGRESS,
-  no PASS (E-043).
+  no PASS (E-043). **Lane-47 store/peek follow-up:** the `Vary: *`
+  gate borrows (`vary_has_star`, no owned name Vec), both store paths
+  capture secondary keys from one `vary_scan`, and revalidation arms
+  conditionals from borrowed validators (`peek_stale_validator`) —
+  the full stale clone is taken only on a `304` hit (was: every
+  revalidation attempt). Same gate decisions, vary keys, arming
+  headers, and freshness/LRU accounting (FR-C3, FR-X2 lossless;
+  pin `lane47_vary_scan_and_validator_peek_lossless`); C3 stays
+  IN_PROGRESS, no PASS (E-046).
 
 ## Shell (P3) — `browser/` app only; implemented via engine public API (FR-E/§1.1)
 > Shell acceptance criteria apply to the `feather-browser` app, never to engine
