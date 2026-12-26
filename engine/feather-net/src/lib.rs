@@ -473,9 +473,26 @@ pub fn resolve_url(base: &str, reference: &str) -> Result<String, Error> {
 }
 
 fn strip_fragment(url: &Url) -> String {
-    let mut owned = url.clone();
-    owned.set_fragment(None);
-    owned.to_string()
+    url.as_str()[..strip_fragment_range(url)].to_owned()
+}
+
+/// Lane 59 (C3/F3, FR-C3/FR-X2): byte range of `url`'s serialized
+/// form with the fragment removed — `0..len` when there is no
+/// fragment, else up to the `#` delimiter. Serialized `url` URLs
+/// percent-encode raw `#` in path/query, so the first `#` is
+/// exactly the fragment delimiter `Url::set_fragment(None)` drops;
+/// the borrowed prefix is byte-identical to the former
+/// clone-the-`Url`-then-serialize key, with no `Url` clone.
+fn strip_fragment_range(url: &Url) -> usize {
+    url.as_str().find('#').unwrap_or_else(|| url.as_str().len())
+}
+
+/// `true` when `s` equals `url` serialized minus its fragment,
+/// without building that string. Fast path: `s` is a prefix of the
+/// serialized URL whose length is exactly the fragment boundary.
+fn url_str_equals_without_fragment(url: &Url, s: &str) -> bool {
+    let full = url.as_str();
+    s.len() == strip_fragment_range(url) && full.starts_with(s)
 }
 
 // Speedup (lane 23): allocation-free header lookups replacing the
@@ -653,7 +670,7 @@ impl Loader {
         // cookie/redirect work, no network at all. Request directives
         // (no-cache/no-store, or any Authorization) bypass entirely.
         if self.cache.enabled() && !cache_request_no_store(extra_headers) {
-            if let Some(cached) = self.cache.get(&strip_fragment(&current), extra_headers) {
+            if let Some(cached) = self.cache.get_url(&current, extra_headers) {
                 return Ok(cached);
             }
         }
@@ -673,25 +690,33 @@ impl Loader {
             && !cache_request_no_store(extra_headers)
             && !caller_sent_conditional(extra_headers)
         {
-            if let Some((etag, lm)) = self
-                .cache
-                .peek_stale_validator(&strip_fragment(&current), extra_headers)
-            {
+            if let Some((etag, lm)) = self.cache.peek_stale_validator_url(&current, extra_headers) {
                 arm_etag = etag;
                 arm_last_modified = lm;
             }
         }
         // The chain's first hop defines the effective top-site when
         // the caller supplied none (bare `get` stays first-party).
-        let chain_top = top_host
-            .map(str::to_owned)
-            .or_else(|| current.host_str().map(str::to_owned))
-            .unwrap_or_default();
+        // Lane 59 (C3/F3, FR-X2): the supplied host is borrowed in
+        // place (no owned copy); the self-host fallback materializes
+        // the first hop's host once — borrowing it from `current`
+        // instead would conflict with the loop's `current = next`
+        // reassignment (E0506, rebased-head CI 51897339817). One
+        // first-hop copy replaces the per-hop owned copy the former
+        // code built once here too; decisions are identical.
+        let chain_top_owned: String;
+        let chain_top: &str = match top_host {
+            Some(host) => host,
+            None => {
+                chain_top_owned = current.host_str().unwrap_or("").to_owned();
+                &chain_top_owned
+            }
+        };
         let mut visited: Vec<String> = vec![strip_fragment(&current)];
         let mut redirects: u32 = 0;
         loop {
             let cross_site = !self.options.third_party_cookies.allows_cross_site()
-                && !same_site(current.host_str().unwrap_or(""), &chain_top);
+                && !same_site(current.host_str().unwrap_or(""), chain_top);
             let mut request = self.agent.get(current.as_str());
             if !cross_site {
                 if let Some(cookie) = self.jar.cookie_header_for(&current) {
@@ -752,7 +777,10 @@ impl Loader {
                         return Err(Error::InvalidUrl("redirect missing host".into()));
                     }
                     let key = strip_fragment(&next);
-                    if visited.iter().any(|seen| seen == &key) {
+                    if visited
+                        .iter()
+                        .any(|seen| url_str_equals_without_fragment(&next, seen))
+                    {
                         return Err(Error::RedirectLoop(key));
                     }
                     visited.push(key);
@@ -771,8 +799,7 @@ impl Loader {
                 // only here on the `304` serve path (was: cloned on
                 // every revalidation attempt, incl. non-304).
                 let stale_hit = if arm_etag.is_some() || arm_last_modified.is_some() {
-                    self.cache
-                        .peek_stale(&strip_fragment(&current), extra_headers)
+                    self.cache.peek_stale_url(&current, extra_headers)
                 } else {
                     None
                 };
@@ -835,7 +862,7 @@ impl Loader {
             // Lane 47: keyed on the armed conditional (was the cloned
             // `stale_hit`); the entry stays for `store` to replace it.
             if arm_etag.is_some() || arm_last_modified.is_some() {
-                self.cache.remove_url(&strip_fragment(&current));
+                self.cache.remove_url_parsed(&current);
             }
             return Ok(result);
         }
@@ -946,7 +973,31 @@ impl HttpCache {
     /// when it carries a validator) so the caller can revalidate
     /// it right after; all other stale entries for the URL are
     /// dropped. Returns `None` on miss / any bypass rule.
+    /// Lane 59: test-only string-key form — production goes through
+    /// `get_url` so no fragment key string is built; the pin test
+    /// keeps this form live as the equivalence oracle.
+    #[cfg(test)]
     fn get(&mut self, url: &str, request_headers: &[(String, String)]) -> Option<Response> {
+        self.get_matching(&|final_url| final_url == url, request_headers)
+    }
+
+    /// Lane 59 (C3, FR-X2): [`HttpCache::get`] over a parsed `Url` —
+    /// entry keys compare against the URL serialized minus its
+    /// fragment in place, so a fragment-carrying request URL no
+    /// longer pays a `Url` clone + reserialize just to build the
+    /// lookup key (the common no-fragment case is a plain compare).
+    fn get_url(&mut self, url: &Url, request_headers: &[(String, String)]) -> Option<Response> {
+        self.get_matching(
+            &|final_url| url_str_equals_without_fragment(url, final_url),
+            request_headers,
+        )
+    }
+
+    fn get_matching(
+        &mut self,
+        matches_url: &dyn Fn(&str) -> bool,
+        request_headers: &[(String, String)],
+    ) -> Option<Response> {
         if !self.enabled() || cache_request_no_store(request_headers) {
             return None;
         }
@@ -962,7 +1013,7 @@ impl HttpCache {
         let mut keep: Option<usize> = None;
         let mut seen_url = 0usize;
         for (i, e) in self.entries.iter().enumerate() {
-            if e.response.final_url != url {
+            if !matches_url(&e.response.final_url) {
                 continue;
             }
             let url_index = seen_url;
@@ -988,7 +1039,7 @@ impl HttpCache {
         for read in 0..total {
             let drop_entry = {
                 let e = &self.entries[read];
-                if e.response.final_url != url {
+                if !matches_url(&e.response.final_url) {
                     false
                 } else {
                     let this = seen;
@@ -1014,7 +1065,7 @@ impl HttpCache {
         let pos = self
             .entries
             .iter()
-            .position(|e| e.response.final_url == url && vary_matches(e, request_headers))?;
+            .position(|e| matches_url(&e.response.final_url) && vary_matches(e, request_headers))?;
         if self.entries[pos].fresh_until <= now {
             return None; // kept only for revalidation — never served fresh
         }
@@ -1034,6 +1085,9 @@ impl HttpCache {
     /// borrowed-validators the caller needs to arm the conditional;
     /// this full-clone peek remains only for the `304` serve path,
     /// which consumes the stored body/headers/status on a hit.
+    /// Lane 59: production goes through `peek_stale_url`; this
+    /// string-key form is `#[cfg(test)]` (pin-test oracle only).
+    #[cfg(test)]
     fn peek_stale(&self, url: &str, request_headers: &[(String, String)]) -> Option<Response> {
         if !self.enabled() || cache_request_no_store(request_headers) {
             return None;
@@ -1050,6 +1104,25 @@ impl HttpCache {
             .map(|e| e.response.clone())
     }
 
+    /// Lane 59 (C3, FR-X2): [`HttpCache::peek_stale`] over a parsed
+    /// `Url`, comparing stored keys to the fragment-stripped form
+    /// in place — no key string is built on the 304 serve path.
+    fn peek_stale_url(&self, url: &Url, request_headers: &[(String, String)]) -> Option<Response> {
+        if !self.enabled() || cache_request_no_store(request_headers) {
+            return None;
+        }
+        let now = SystemTime::now();
+        self.entries
+            .iter()
+            .find(|e| {
+                url_str_equals_without_fragment(url, &e.response.final_url)
+                    && e.fresh_until <= now
+                    && vary_matches(e, request_headers)
+                    && has_validator(&e.response)
+            })
+            .map(|e| e.response.clone())
+    }
+
     /// Lane 47 (C3): borrowed validator for the stale entry
     /// `peek_stale` would arm — no body/header clone. `Some((etag,
     /// None))` when an `ETag` wins, `Some((None, last_modified))`
@@ -1057,9 +1130,34 @@ impl HttpCache {
     /// validated entry matches (exactly the `peek_stale` predicate).
     /// A validator that is blank after trim is not returned, mirroring
     /// `has_validator` (peek requires a non-empty validator).
+    /// Lane 59: production goes through `peek_stale_validator_url`;
+    /// this string-key form is `#[cfg(test)]` (pin-test oracle only).
+    #[cfg(test)]
     fn peek_stale_validator(
         &self,
         url: &str,
+        request_headers: &[(String, String)],
+    ) -> Option<(Option<String>, Option<String>)> {
+        self.peek_stale_validator_matching(&|final_url| final_url == url, request_headers)
+    }
+
+    /// Lane 59 (C3, FR-X2): [`HttpCache::peek_stale_validator`]
+    /// over a parsed `Url` with in-place fragment-stripped key
+    /// compares — arming a conditional no longer builds a key.
+    fn peek_stale_validator_url(
+        &self,
+        url: &Url,
+        request_headers: &[(String, String)],
+    ) -> Option<(Option<String>, Option<String>)> {
+        self.peek_stale_validator_matching(
+            &|final_url| url_str_equals_without_fragment(url, final_url),
+            request_headers,
+        )
+    }
+
+    fn peek_stale_validator_matching(
+        &self,
+        matches_url: &dyn Fn(&str) -> bool,
         request_headers: &[(String, String)],
     ) -> Option<(Option<String>, Option<String>)> {
         if !self.enabled() || cache_request_no_store(request_headers) {
@@ -1067,7 +1165,7 @@ impl HttpCache {
         }
         let now = SystemTime::now();
         let entry = self.entries.iter().find(|e| {
-            e.response.final_url == url
+            matches_url(&e.response.final_url)
                 && e.fresh_until <= now
                 && vary_matches(e, request_headers)
                 && has_validator(&e.response)
@@ -1095,6 +1193,22 @@ impl HttpCache {
         let mut removed_bytes: u64 = 0;
         self.entries.retain(|e| {
             if e.response.final_url == url {
+                removed_bytes += e.response.body.len() as u64;
+                false
+            } else {
+                true
+            }
+        });
+        self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+    }
+
+    /// Lane 59 (C3, FR-X2): [`HttpCache::remove_url`] over a parsed
+    /// `Url` — same retain + byte accounting, keys compared to the
+    /// fragment-stripped form in place (no key string built).
+    fn remove_url_parsed(&mut self, url: &Url) {
+        let mut removed_bytes: u64 = 0;
+        self.entries.retain(|e| {
+            if url_str_equals_without_fragment(url, &e.response.final_url) {
                 removed_bytes += e.response.body.len() as u64;
                 false
             } else {
@@ -1553,14 +1667,14 @@ impl CookieJar {
     /// first-party (its own top-site); use
     /// [`CookieJar::set_from_headers_for_top_site`] for subresources.
     pub fn set_from_headers(&mut self, headers: &[(String, String)], request_url: &Url) {
-        // Lane 57 (C3/F3, FR-C3/FR-X2): pass the borrowed host slice
+        // Lane 57/59 (C3/F3, FR-C3/FR-X2): pass the borrowed host slice
         // straight through as the first-party top-site instead of
         // allocating an owned copy (`map(str::to_owned)` +
         // `unwrap_or_default`) only to lend it back as `&top` for
         // the `allow_third_party == true` call, which never even
         // reads `top_host` (the same-site check is skipped). The
         // borrowed `""` for a hostless URL is exactly the former
-        // default-empty owned string.
+        // default-empty owned string. Lane 59 keeps the same borrow.
         let top = request_url.host_str().unwrap_or("");
         self.set_from_headers_for_top_site(headers, request_url, top, true);
     }
@@ -1596,9 +1710,11 @@ impl CookieJar {
     /// The request is treated as first-party; use
     /// [`CookieJar::cookie_header_for_top_site`] for subresources.
     pub fn cookie_header_for(&self, url: &Url) -> Option<String> {
-        // Lane 57 (C3/F3, FR-C3/FR-X2): borrowed top-host slice, as
+        // Lane 57/59 (C3/F3, FR-C3/FR-X2): borrowed top-host slice, as
         // in `set_from_headers` — no owned copy per send; the
         // `allow_third_party == true` callee never reads it.
+        // Lane 59 keeps the same borrow; hostless URLs pass "" exactly
+        // as before.
         let top = url.host_str().unwrap_or("");
         self.cookie_header_for_top_site(url, top, true)
     }
@@ -2734,6 +2850,112 @@ mod tests {
         resp.headers = vec![("cache-control".into(), "s-maxage=5".into())];
         assert!(cacheable_copy(&resp, &[]).is_some());
         assert!(cacheable_response(&resp, &[]));
+    }
+
+    #[test]
+    fn lane59_borrowed_fragment_key_and_top_host_lossless() {
+        // Lane 59 (C3/F3, FR-X2): the borrowed fragment-stripped key
+        // compare must be byte-identical to the former
+        // clone-the-`Url`-then-`set_fragment(None)` oracle on no-fragment,
+        // fragment, empty-fragment, encoded-`#`, and query shapes; the
+        // borrowed cache lookups below must hit/miss exactly like the
+        // string keys; and the jar's first-party wrappers must read the
+        // same stored/sent cookies as the top-host forms with the URL's
+        // own host (the former owned top copies, never read on the
+        // allow path).
+        fn legacy_strip_fragment(u: &Url) -> String {
+            let mut owned = u.clone();
+            owned.set_fragment(None);
+            owned.to_string()
+        }
+        for raw in [
+            "http://example.test/p",
+            "http://example.test/p#frag",
+            "http://example.test/p#",
+            "http://example.test/p?x=1#frag",
+            "http://example.test/a%23b",
+            "http://example.test/a%23b#frag",
+            "https://user@example.test:8443/p?q=a%20b#x/y?z",
+        ] {
+            let u = url(raw);
+            assert_eq!(strip_fragment(&u), legacy_strip_fragment(&u), "raw {raw:?}");
+            assert!(url_str_equals_without_fragment(
+                &u,
+                &legacy_strip_fragment(&u)
+            ));
+            assert!(!url_str_equals_without_fragment(&u, &format!("{raw}X")));
+            assert!(!url_str_equals_without_fragment(&u, ""));
+        }
+        // Borrowed cache forms: fresh hit, stale validator peek and the
+        // 304 full peek, and parsed removal — all fragment-blind,
+        // exactly like the string-key forms.
+        let mut fresh = stored_response(Some("\"v1\""));
+        fresh.headers = vec![
+            ("cache-control".into(), "max-age=3600".into()),
+            ("etag".into(), "\"v1\"".into()),
+        ];
+        let mut cache = HttpCache::new(8, 1 << 20);
+        cache.store_for_response(&fresh, &[]);
+        let frag_url = url("http://example.test/p#section");
+        let hit = cache
+            .get_url(&frag_url, &[])
+            .expect("fragment url hits the same fresh entry");
+        assert!(hit.from_cache);
+        assert_eq!(hit.body, fresh.body);
+        // Stale entry (past Expires): validator + full peeks agree
+        // between the string and borrowed-Url forms.
+        let mut stale = stored_response(Some("\"v1\""));
+        stale.headers = vec![
+            ("expires".into(), "Wed, 21 Oct 2015 07:28:00 GMT".into()),
+            ("etag".into(), "\"v1\"".into()),
+        ];
+        let mut stale_cache = HttpCache::new(8, 1 << 20);
+        stale_cache.store_for_response(&stale, &[]);
+        let via_str = stale_cache.peek_stale_validator(&stale.final_url, &[]);
+        let via_url = stale_cache.peek_stale_validator_url(&frag_url, &[]);
+        assert_eq!(via_str, via_url);
+        assert_eq!(via_url, Some((Some("\"v1\"".to_owned()), None)));
+        let peek_str = stale_cache.peek_stale(&stale.final_url, &[]);
+        let peek_url = stale_cache.peek_stale_url(&frag_url, &[]);
+        assert_eq!(
+            peek_str.as_ref().map(|r| &r.final_url),
+            peek_url.as_ref().map(|r| &r.final_url)
+        );
+        assert_eq!(
+            peek_str.as_ref().map(|r| &r.body),
+            peek_url.as_ref().map(|r| &r.body)
+        );
+        stale_cache.remove_url_parsed(&frag_url);
+        assert!(stale_cache.is_empty());
+        cache.remove_url_parsed(&frag_url);
+        assert!(cache.is_empty());
+        // Jar first-party wrappers: store+send with the borrowed own
+        // host == the explicit top-host forms with that host.
+        let mut jar = CookieJar::new();
+        set(&mut jar, "sid=abc; Path=/", "http://example.test/app");
+        let req = url("http://example.test/app/home");
+        assert_eq!(
+            jar.cookie_header_for(&req),
+            jar.cookie_header_for_top_site(&req, "example.test", true)
+        );
+        assert_eq!(jar.cookie_header_for(&req).as_deref(), Some("sid=abc"));
+        let mut jar2 = CookieJar::new();
+        jar2.set_from_headers(
+            &[("set-cookie".into(), "a=1; Path=/".into())],
+            &url("http://example.test/"),
+        );
+        let mut jar3 = CookieJar::new();
+        jar3.set_from_headers_for_top_site(
+            &[("set-cookie".into(), "a=1; Path=/".into())],
+            &url("http://example.test/"),
+            "example.test",
+            true,
+        );
+        assert_eq!(jar2.len(), jar3.len());
+        assert_eq!(
+            jar2.cookie_header_for(&url("http://example.test/")),
+            jar3.cookie_header_for(&url("http://example.test/"))
+        );
     }
 
     #[test]
