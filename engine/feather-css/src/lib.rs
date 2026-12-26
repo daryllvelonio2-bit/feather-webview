@@ -2714,34 +2714,45 @@ const INHERITED: &[&str] = &[
 
 /// Apply one cascaded declaration to a computed style (typed subset;
 /// unknown properties are ignored by design — layout reads only these).
-fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_size: f32) {
+fn apply_declaration(
+    style: &mut ComputedStyle,
+    property: &str,
+    value: &str,
+    parent_font_size: f32,
+) {
+    // Lane 50 (A3/FR-A2, X3/FR-X2 lossless): borrowed-slice apply —
+    // `property`/`value` are read-only `&str`s (the remapped
+    // property rides in a local `Cow`), so the cascade loop allocates
+    // nothing per winner beyond the remap itself. Retained only
+    // where the computed style must own the text (font-family /
+    // text-align / visibility / unicode-bidi), exactly as before.
     let _ = parent_font_size;
-    match decl.property.as_str() {
+    match property {
         "display" => {
-            if let Some(d) = Display::parse(&decl.value) {
+            if let Some(d) = Display::parse(value) {
                 style.display = d;
             }
         }
         "color" => {
-            if let Some(c) = parse_color(&decl.value) {
+            if let Some(c) = parse_color(value) {
                 style.color = c;
             }
         }
         "background-color" | "background" => {
-            if decl.property == "background" {
+            if property == "background" {
                 // Simplified: first color token wins.
-                for token in decl.value.split_whitespace() {
+                for token in value.split_whitespace() {
                     if let Some(c) = parse_color(token) {
                         style.background_color = c;
                         break;
                     }
                 }
-            } else if let Some(c) = parse_color(&decl.value) {
+            } else if let Some(c) = parse_color(value) {
                 style.background_color = c;
             }
         }
         "font-size" => {
-            if let Some(len) = parse_length(&decl.value) {
+            if let Some(len) = parse_length(value) {
                 style.font_size = match len {
                     Length::Px(v) => v,
                     Length::Em(v) => v * parent_font_size,
@@ -2751,7 +2762,7 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_
             }
         }
         "font-weight" => {
-            let v = decl.value.trim();
+            let v = value.trim();
             style.font_weight = if kw_eq(v, "bold") || kw_eq(v, "bolder") {
                 700
             } else if kw_eq(v, "normal") || kw_eq(v, "lighter") {
@@ -2760,215 +2771,215 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_
                 v.parse().unwrap_or(style.font_weight)
             };
         }
-        "font-family" => style.font_family = decl.value.trim().to_string(),
+        "font-family" => style.font_family = value.trim().to_string(),
         "line-height" => {
-            if let Ok(v) = decl.value.trim().parse::<f32>() {
+            if let Ok(v) = value.trim().parse::<f32>() {
                 style.line_height = v;
             }
         }
         "text-align" => {
-            if kw_eq(&decl.value, "left") {
+            if kw_eq(value, "left") {
                 style.text_align = "left".to_string();
-            } else if kw_eq(&decl.value, "right") {
+            } else if kw_eq(value, "right") {
                 style.text_align = "right".to_string();
-            } else if kw_eq(&decl.value, "center") {
+            } else if kw_eq(value, "center") {
                 style.text_align = "center".to_string();
-            } else if kw_eq(&decl.value, "justify") {
+            } else if kw_eq(value, "justify") {
                 style.text_align = "justify".to_string();
-            } else if kw_eq(&decl.value, "start") {
+            } else if kw_eq(value, "start") {
                 style.text_align = "start".to_string();
-            } else if kw_eq(&decl.value, "end") {
+            } else if kw_eq(value, "end") {
                 style.text_align = "end".to_string();
             }
         }
         "visibility" => {
-            if kw_eq(&decl.value, "visible") {
+            if kw_eq(value, "visible") {
                 style.visibility = "visible".to_string();
-            } else if kw_eq(&decl.value, "hidden") {
+            } else if kw_eq(value, "hidden") {
                 style.visibility = "hidden".to_string();
             }
         }
         "width" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.width = l;
             }
         }
         "height" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.height = l;
             }
         }
         "margin-top" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.margin_top = l;
             }
         }
         "margin-right" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.margin_right = l;
             }
         }
         "margin-bottom" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.margin_bottom = l;
             }
         }
         "margin-left" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.margin_left = l;
             }
         }
         "padding-top" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.padding_top = l;
             }
         }
         "padding-right" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.padding_right = l;
             }
         }
         "padding-bottom" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.padding_bottom = l;
             }
         }
         "padding-left" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.padding_left = l;
             }
         }
         "box-sizing" => {
-            if kw_eq(&decl.value, "content-box") {
+            if kw_eq(value, "content-box") {
                 style.box_sizing = BoxSizing::ContentBox;
-            } else if kw_eq(&decl.value, "border-box") {
+            } else if kw_eq(value, "border-box") {
                 style.box_sizing = BoxSizing::BorderBox;
             }
         }
         "float" => {
-            if let Some(f) = Float::parse(&decl.value) {
+            if let Some(f) = Float::parse(value) {
                 style.float = f;
             }
         }
         "clear" => {
-            if let Some(c) = Clear::parse(&decl.value) {
+            if let Some(c) = Clear::parse(value) {
                 style.clear = c;
             }
         }
         "position" => {
-            if let Some(p) = Position::parse(&decl.value) {
+            if let Some(p) = Position::parse(value) {
                 style.position = p;
             }
         }
         "top" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.top = l;
             }
         }
         "right" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.right = l;
             }
         }
         "bottom" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.bottom = l;
             }
         }
         "left" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.left = l;
             }
         }
         "flex-direction" => {
-            if let Some(d) = FlexDirection::parse(&decl.value) {
+            if let Some(d) = FlexDirection::parse(value) {
                 style.flex_direction = d;
             }
         }
         "flex-wrap" => {
-            if let Some(w) = FlexWrap::parse(&decl.value) {
+            if let Some(w) = FlexWrap::parse(value) {
                 style.flex_wrap = w;
             }
         }
         "justify-content" => {
-            if let Some(j) = JustifyContent::parse(&decl.value) {
+            if let Some(j) = JustifyContent::parse(value) {
                 style.justify_content = j;
             }
         }
         "align-items" => {
-            if let Some(a) = AlignItems::parse(&decl.value) {
+            if let Some(a) = AlignItems::parse(value) {
                 style.align_items = a;
             }
         }
         "align-self" => {
-            if let Some(a) = AlignSelf::parse(&decl.value) {
+            if let Some(a) = AlignSelf::parse(value) {
                 style.align_self = a;
             }
         }
         "flex-grow" => {
-            if let Ok(v) = decl.value.trim().parse::<f32>() {
+            if let Ok(v) = value.trim().parse::<f32>() {
                 if v.is_finite() {
                     style.flex_grow = v.max(0.0);
                 }
             }
         }
         "flex-shrink" => {
-            if let Ok(v) = decl.value.trim().parse::<f32>() {
+            if let Ok(v) = value.trim().parse::<f32>() {
                 if v.is_finite() {
                     style.flex_shrink = v.max(0.0);
                 }
             }
         }
         "flex-basis" => {
-            if let Some(l) = parse_length(&decl.value) {
+            if let Some(l) = parse_length(value) {
                 style.flex_basis = l;
             }
         }
         "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" => {
-            let idx = border_side_index(&decl.property);
-            if let Some(l) = parse_border_width(&decl.value) {
+            let idx = border_side_index(property);
+            if let Some(l) = parse_border_width(value) {
                 style.border_width[idx] = l;
             }
         }
         "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" => {
-            let idx = border_side_index(&decl.property);
-            if let Some(s) = parse_border_style(&decl.value) {
+            let idx = border_side_index(property);
+            if let Some(s) = parse_border_style(value) {
                 style.border_style[idx] = s;
             }
         }
         "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => {
-            let idx = border_side_index(&decl.property);
-            if decl.value.trim().eq_ignore_ascii_case("currentcolor") {
+            let idx = border_side_index(property);
+            if value.trim().eq_ignore_ascii_case("currentcolor") {
                 style.border_color[idx] = None;
-            } else if let Some(c) = parse_color(&decl.value) {
+            } else if let Some(c) = parse_color(value) {
                 style.border_color[idx] = Some(c);
             }
         }
         "opacity" => {
-            if let Ok(v) = decl.value.trim().parse::<f32>() {
+            if let Ok(v) = value.trim().parse::<f32>() {
                 if v.is_finite() {
                     style.opacity = v.clamp(0.0, 1.0);
                 }
             }
         }
         "transform" => {
-            if let Some(list) = parse_transform(&decl.value) {
+            if let Some(list) = parse_transform(value) {
                 style.transform = list;
             }
         }
         "transform-origin" => {
-            if let Some(o) = parse_transform_origin(&decl.value) {
+            if let Some(o) = parse_transform_origin(value) {
                 style.transform_origin = o;
             }
         }
         "transition" => {
-            style.transitions = parse_transitions(&decl.value);
+            style.transitions = parse_transitions(value);
         }
         "animation" => {
-            style.animation = parse_animation(&decl.value);
+            style.animation = parse_animation(value);
         }
         "direction" => {
-            if let Some(d) = Direction::parse(&decl.value) {
+            if let Some(d) = Direction::parse(value) {
                 style.direction = d;
             }
         }
@@ -2981,14 +2992,14 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, parent_font_
                 "isolate-override",
                 "plaintext",
             ] {
-                if kw_eq(&decl.value, kw) {
+                if kw_eq(value, kw) {
                     style.unicode_bidi = kw.to_string();
                     break;
                 }
             }
         }
         "box-shadow" => {
-            let v = decl.value.trim();
+            let v = value.trim();
             if kw_eq(v, "none") {
                 style.box_shadow = None;
             } else {
@@ -3807,12 +3818,11 @@ pub fn compute_styles(
             .unwrap_or(style.direction);
         for winner in &winners {
             let (property, value) = mapped_property_value(eff_direction, winner.decl);
-            let decl = Declaration {
-                property: property.into_owned(),
-                value: value.to_string(),
-                important: winner.decl.important,
-            };
-            apply_declaration(&mut style, &decl, parent_font_size);
+            // Lane 50: pass the borrowed slices straight through —
+            // no per-winner `Declaration` + property/value String
+            // copies (the old code allocated both on every winner,
+            // defeating lane 27's borrowed `Cow` remap).
+            apply_declaration(&mut style, property.as_ref(), value, parent_font_size);
         }
         computed.insert(id, style);
     }
@@ -5138,5 +5148,48 @@ mod tests {
         );
         assert_eq!(kf.keyframes.len(), 1);
         assert_eq!(kf.keyframes[0].name, "Spin");
+    }
+    #[test]
+    fn lane50_cascade_borrowed_apply_lossless() {
+        // Lane 50 (A3/FR-A2, X3/FR-X2 lossless): winners now apply
+        // from borrowed `&str` slices (`apply_declaration` takes
+        // property/value directly, the remapped property rides in a
+        // local `Cow`) instead of an owned `Declaration` copy per
+        // winner. Computed results must be byte-identical: physical
+        // longhands, logical remaps (incl. the `format!` border
+        // path), value-remapped float/clear, long values, and the
+        // owned-String style fields.
+        let (doc, _body, div) = doc_with_div(vec![("id".into(), "m".into())], "x");
+        let css = parse_stylesheet(
+            "div { margin-inline-start: 7px; padding-block-end: 3px; \n\
+             border-inline-start-width: 2px; border-inline-start-color: red; \n\
+             float: inline-start; font-family: Helvetica Neue; \n\
+             text-align: CENTER; visibility: HIDDEN; unicode-bidi: embed; \n\
+             width: 123px; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div style");
+        assert_eq!(st.margin_left, Length::Px(7.0));
+        assert_eq!(st.padding_bottom, Length::Px(3.0));
+        assert_eq!(st.border_width[3], Length::Px(2.0));
+        assert_eq!(st.border_color[3], Some(parse_color("red").expect("red")));
+        assert_eq!(st.font_family, "Helvetica Neue");
+        assert_eq!(st.text_align, "center");
+        assert_eq!(st.visibility, "hidden");
+        assert_eq!(st.unicode_bidi, "embed");
+        assert_eq!(st.width, Length::Px(123.0));
+
+        // RTL: inline-start flips to the right side, logical float
+        // flips with it.
+        let css_rtl = parse_stylesheet(
+            "div { direction: rtl; margin-inline-start: 9px; float: inline-start; }",
+            1280,
+        );
+        let cs_rtl = compute_styles(&doc, &css_rtl, 1280);
+        let st_rtl = cs_rtl.get(&div).expect("div rtl style");
+        assert_eq!(st_rtl.margin_right, Length::Px(9.0));
+        assert_eq!(st_rtl.margin_left, Length::Px(0.0));
+        assert_eq!(st_rtl.float, Float::Right);
     }
 }
