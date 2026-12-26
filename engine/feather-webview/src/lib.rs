@@ -6001,7 +6001,7 @@ fn collect_images(
         // `loader` — but it was moved. Instead, fetch singles here
         // and merge into the map.
         let mut merged = map;
-        if let Some(l) = loader_slot.as_deref_mut() {
+        if let Some(l) = loader_slot.as_mut() {
             for (_, src) in &gathered {
                 let s = src.trim();
                 if s.is_empty() || s.starts_with("data:") {
@@ -6018,11 +6018,13 @@ fn collect_images(
                     resolve_resource(base_url, s)
                 };
                 if let Some(a) = abs {
-                    if !merged.contains_key(&a) {
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        merged.entry(a.clone())
+                    {
                         if let Some(bytes) =
                             fetch_subresource(Some(l), &a, base_url, https_only, protocol_handlers)
                         {
-                            merged.insert(a, bytes);
+                            entry.insert(bytes);
                         }
                     }
                 }

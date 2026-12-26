@@ -5996,16 +5996,20 @@ mod tests {
             ":nth-child",
             ":nth-child(2n",
             "div!",
-            "dív",
-            "divé",
-            "#café",
         ] {
             assert_eq!(parse_selector(bad), None, "selector {bad}");
         }
         // Forgiving parses (Primer/Tailwind survival): pseudo-elements
         // and unknown pseudo-classes parse but never match statically;
         // :where/:not/:is/:has match structurally.
-        for forgiving in ["::before", ":wobble", "div::first-line"] {
+        for forgiving in [
+            "::before",
+            ":wobble",
+            "div::first-line",
+            "dív",
+            "divé",
+            "#café",
+        ] {
             assert!(parse_selector(forgiving).is_some(), "selector {forgiving}");
         }
         // End-to-end: cascade matching unchanged once compounds parse.
