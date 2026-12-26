@@ -6,6 +6,19 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3 CSS selector/value tokenizer borrowed-range leg (lane 35, perf/lane35-fresh, IN_PROGRESS — pending CI, E-039):**
+  `parse_selector`, `parse_selector_list`, `split_top_level_commas`,
+  and `tokenize_ws_paren` in `feather-css` now iterate
+  `char_indices` and borrow each compound/part/token as a trimmed
+  `&str` range of the input, instead of collecting a `Vec<char>`
+  (selector) and pushing every char into a scratch `String` per call.
+  Depth tracking, trim/empty rules (including the leading-comma `""`
+  emission), combinator normalization, and downstream transform/
+  origin/transition/animation consumers are byte-identical (FR-A2/
+  FR-A9, FR-X2 lossless; pin test
+  `lane35_selector_and_value_tokenizers_lossless`). Rows A3/A9/X3
+  stay IN_PROGRESS — no PASS claimed. CI-only verification (no local
+  builds per AGENTS.md §2.2; `cargo fmt` only).
 - **Lane-30 feather-js bridge perf leg (feat/perf-lane30-js-bridge, IN_PROGRESS — pending CI, E-038):**
   capped bridge queues (`ipc_queue`/`ipc_push_queue`/`console_messages`)
   move from `Vec` + `remove(0)` to `VecDeque` + `pop_front` (FIFO,
