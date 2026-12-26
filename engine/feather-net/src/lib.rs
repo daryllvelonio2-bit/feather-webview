@@ -812,10 +812,19 @@ impl Loader {
         if misses.is_empty() {
             return out;
         }
+        if misses.len() == 1 {
+            let (raw, _) = &misses[0];
+            if let Ok(resp) = self.get_for_top_site(raw, top_url, &[]) {
+                if resp.body.len() as u64 <= max_bytes {
+                    out.insert(raw.clone(), resp.body);
+                }
+            }
+            return out;
+        }
         let cap = max_bytes.min(self.options.max_body_bytes);
         let agent = self.agent.clone();
         let chunk_size = misses.len().div_ceil(6).max(1);
-        let results: Vec<(String, Vec<u8>)> = std::thread::scope(|s| {
+        let results: Vec<(String, Vec<(String, String)>, Vec<u8>)> = std::thread::scope(|s| {
             let handles: Vec<_> = misses
                 .chunks(chunk_size)
                 .map(|chunk| {
@@ -831,10 +840,20 @@ impl Loader {
                                 req = req.header("Cookie", c.as_str());
                             }
                             if let Ok(mut resp) = req.call() {
+                                let headers: Vec<(String, String)> = resp
+                                    .headers()
+                                    .iter()
+                                    .map(|(n, v)| {
+                                        (
+                                            n.as_str().to_ascii_lowercase(),
+                                            v.to_str().unwrap_or("").to_owned(),
+                                        )
+                                    })
+                                    .collect();
                                 if let Ok(bytes) =
                                     resp.body_mut().with_config().limit(cap).read_to_vec()
                                 {
-                                    local.push((url.clone(), bytes));
+                                    local.push((url.clone(), headers, bytes));
                                 }
                             }
                         }
@@ -850,7 +869,16 @@ impl Loader {
             }
             merged
         });
-        for (url, bytes) in results {
+        for (url, headers, bytes) in results {
+            if let Ok(parsed) = parse_http_url(&url) {
+                let cross_site = !allow_3p
+                    && top_host
+                        .as_deref()
+                        .is_some_and(|th| !same_site(parsed.host_str().unwrap_or(""), th));
+                if !cross_site {
+                    self.jar.set_from_headers(&headers, &parsed);
+                }
+            }
             out.insert(url, bytes);
         }
         out
