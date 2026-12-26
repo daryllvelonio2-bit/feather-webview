@@ -1998,7 +1998,11 @@ fn parse_compound(text: &str) -> Option<Compound> {
     let mut classes = Vec::new();
     let mut attrs = Vec::new();
     let mut pseudos = Vec::new();
-    let read_ident = |bytes: &[u8], text: &str, i: &mut usize| -> &str {
+    // Explicit `fn` item (not a closure): the returned slice borrows
+    // from `text`, so its lifetime must be tied to `text` alone --
+    // a closure with two input refs gets the wrong elided lifetime
+    // (CI run 51878724125: "lifetime may not live long enough").
+    fn read_ident<'t>(bytes: &[u8], text: &'t str, i: &mut usize) -> &'t str {
         let start = *i;
         while *i < bytes.len()
             && (bytes[*i].is_ascii_alphanumeric() || bytes[*i] == b'-' || bytes[*i] == b'_')
@@ -2006,7 +2010,7 @@ fn parse_compound(text: &str) -> Option<Compound> {
             *i += 1;
         }
         &text[start..*i]
-    };
+    }
     // Optional leading type or universal.
     if i < bytes.len() && bytes[i] == b'*' {
         tag = Some("*".to_string());
@@ -2211,7 +2215,7 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
     if let Some(s) = start {
         let part = text[s..].trim();
         if !part.is_empty() {
-            pieces.push(Piece::Compound(part.to_string()));
+            pieces.push(Piece::Compound(part));
         }
     }
     // Normalize: collapse `Comb(Descendant)` next to explicit combinators.
