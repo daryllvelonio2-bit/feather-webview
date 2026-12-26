@@ -294,19 +294,66 @@ pub fn registrable_domain(host: &str) -> String {
     // the common path instead of a lowercased copy + label vec +
     // formatted copy per call. The empty-label shape keeps the
     // original allocating logic below (byte-identical output).
+    // Lane 55 speedup: the fallback now builds that single result
+    // directly from borrowed label slices (pre-sized, ASCII-case
+    // folded byte-wise) instead of lowercasing the whole host into
+    // a throwaway copy and collecting a label `Vec` — output is
+    // byte-identical (same trim/brackets/IP/single-label and
+    // last-two-labels rules), FR-C3/F3 lossless.
     let trimmed = host.trim().trim_matches(['[', ']']);
     if let Some(range) = registrable_range(host) {
         return trimmed[range].to_ascii_lowercase();
     }
-    let host = trimmed.to_ascii_lowercase();
-    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() {
-        return host;
+    if trimmed.is_empty() || trimmed.parse::<std::net::IpAddr>().is_ok() {
+        return trimmed.to_ascii_lowercase();
     }
-    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
-    match labels.len() {
-        0 => host,
-        1 => labels[0].to_owned(),
-        _ => format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]),
+    // One borrowed scan collects only the last two non-empty label
+    // ranges (byte offsets into `trimmed`); '.' is ASCII so every
+    // boundary is a char boundary.
+    let mut last: Option<std::ops::Range<usize>> = None;
+    let mut second_last: Option<std::ops::Range<usize>> = None;
+    let mut count = 0usize;
+    let mut start = 0usize;
+    for (i, b) in trimmed.bytes().enumerate() {
+        if b == b'.' {
+            if i > start {
+                second_last = last.take();
+                last = Some(start..i);
+                count += 1;
+            }
+            start = i + 1;
+        }
+    }
+    if start < trimmed.len() {
+        second_last = last.take();
+        last = Some(start..trimmed.len());
+        count += 1;
+    }
+    match count {
+        0 => trimmed.to_ascii_lowercase(),
+        1 => match last {
+            Some(l) => trimmed[l].to_ascii_lowercase(),
+            None => trimmed.to_ascii_lowercase(),
+        },
+        _ => match (second_last, last) {
+            (Some(a), Some(b)) => {
+                let mut out = String::with_capacity((a.end - a.start) + 1 + (b.end - b.start));
+                // ASCII-lowercase push: `to_ascii_lowercase` preserves
+                // length/non-ASCII bytes, so this equals lowercasing the
+                // joined slice — without the whole-host copy or Vec.
+                for c in trimmed[a].chars() {
+                    out.push(c.to_ascii_lowercase());
+                }
+                out.push('.');
+                for c in trimmed[b].chars() {
+                    out.push(c.to_ascii_lowercase());
+                }
+                out
+            }
+            // Unreachable: `count >= 2` implies both ranges were set
+            // by the scan above.
+            _ => trimmed.to_ascii_lowercase(),
+        },
     }
 }
 
@@ -2277,6 +2324,34 @@ mod tests {
         assert!(same_site("CDN.EXAMPLE.TEST", "www.example.test"));
         assert!(same_site("[example.test]", "example.test"));
         assert!(!same_site("a..b.test", "example.test"));
+
+        // Lane 55: the single-allocation fallback (whole-host copy +
+        // label Vec dropped) must stay byte-identical to the
+        // allocating oracle, incl. uppercase in the empty-label
+        // shapes that take the fallback and non-ASCII labels.
+        for host in [
+            "A..B.Test",
+            ".ExAmPle.Test",
+            "EXAMPLE.TEST.",
+            ".LOCALHOST",
+            "LOCALHOST.",
+            "..Example.Test..",
+            "WWW..ExAmPle.Test",
+            "MÜNCHEN.example.TEST",
+            "a..b",
+            ".a.",
+        ] {
+            assert_eq!(
+                registrable_domain(host),
+                registrable_reference(host),
+                "host {host:?}"
+            );
+            assert_eq!(
+                same_site(host, "Example.Test"),
+                same_site_reference(host, "Example.Test"),
+                "same_site {host:?}"
+            );
+        }
 
         // Blocked jar: cross-site store + send denied, first-party ok.
         let mut jar = CookieJar::new();

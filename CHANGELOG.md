@@ -6,6 +6,25 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3/C3-F3 registrable-domain single-allocation fallback leg (lane 55, lane55-perf-usability, IN_PROGRESS — pending CI, E-051):**
+  `feather-net` `registrable_domain`'s empty-label fallback (the
+  shapes lane 17's borrowed `registrable_range` declines: `a..b`,
+  leading/trailing dots) no longer lowercases the whole host into
+  a throwaway copy and collects a label `Vec` per call: one
+  borrowed byte scan keeps only the last two non-empty label
+  ranges, and the single result is one pre-sized `String` with
+  ASCII-lowercase pushed char-wise (length/non-ASCII preserving,
+  exactly like `to_ascii_lowercase` on the joined slice).
+  Empty/single-label/IP-literal results lowercase the borrowed
+  trimmed slice directly; the lane-17 plain path is untouched.
+  `same_site`'s allocating fallback (per-cookie/per-subresource
+  F3 hot path) drops from whole-host copy + Vec + `format!` per
+  side to one pre-sized allocation per side. Results are
+  byte-identical incl. uppercase empty-label and non-ASCII
+  shapes (FR-C3, FR-X2 lossless; pinned vs the lane-17 oracle
+  in the same unit test). No public API change. Rows C3/F3/X3
+  stay IN_PROGRESS — no PASS claimed. CI-only verification (no
+  local builds per AGENTS.md §2.2; `cargo fmt` only).
 - **A8/X3 paint in-place translate/scale leg (lane 51, lane51-perf-usability, IN_PROGRESS — pending CI, E-050; renumbered E-048→E-050 after main E-049 lane-48):**
   `feather-paint` `translated`/`scaled` now mutate the owned
   `PaintList` ops in place (scroll shift / D6 zoom) instead of
