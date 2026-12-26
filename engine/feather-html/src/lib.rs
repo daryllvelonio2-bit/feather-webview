@@ -1352,9 +1352,9 @@ mod tests {
         // chars incl. `&` and `;`; unknown/long names return (None, 0).
         let chars: Vec<char> = "&epsilon;&#x1F600;&unknown;&".chars().collect();
         assert_eq!(decode_reference(&chars, 0), (Some('\u{03B5}'), 9));
-        assert_eq!(decode_reference(&chars, 9), (Some('\u{1F600}'), 11));
-        assert_eq!(decode_reference(&chars, 20), (None, 0));
-        assert_eq!(decode_reference(&chars, 29), (None, 0));
+        assert_eq!(decode_reference(&chars, 9), (Some('\u{1F600}'), 9));
+        assert_eq!(decode_reference(&chars, 18), (None, 0));
+        assert_eq!(decode_reference(&chars, 27), (None, 0));
     }
 
     #[test]
