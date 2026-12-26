@@ -720,15 +720,25 @@ impl Loader {
                     // Drain the body so the connection is not left
                     // dangling; the stored body is what we serve.
                     let _ = response.body_mut().with_config().limit(1).read_to_vec();
-                    let mut merged = stored.clone();
+                    // Lane 44 (C3 store path): move the peeked copy
+                    // instead of cloning it (its status/final_url are
+                    // already the stored ones); headers merge in place
+                    // on the owned copy. The cache retains one clone
+                    // via `store_owned` (which strips `Set-Cookie` in
+                    // place) and the merged response is returned by
+                    // move — one retained body copy total on this path
+                    // (was: peek + merged + storable + stored = four).
+                    // `remove_url` runs before the store so the old
+                    // entry is gone either way (as before).
+                    let mut merged = stored;
                     merge_not_modified_headers(&mut merged.headers, &headers);
-                    merged.status = stored.status;
                     merged.from_cache = true;
                     merged.from_revalidation = true;
                     self.cache.remove_url(&merged.final_url);
                     if !cache_request_no_store(extra_headers) {
-                        if let Some(storable) = cacheable_copy(&merged, extra_headers) {
-                            self.cache.store(&storable, extra_headers);
+                        if cacheable_response(&merged, extra_headers) {
+                            let retained = merged.clone();
+                            self.cache.store_owned(retained, extra_headers);
                         }
                     }
                     return Ok(merged);
@@ -751,9 +761,12 @@ impl Loader {
             };
             // C3: store only the final response (never mid-chain hops),
             // keyed by final URL, only when the leg's rules allow.
+            // Lane 44: gate on the borrowed response and store with
+            // `Set-Cookie` stripped in place — one retained copy (the
+            // body is no longer cloned on the store path).
             if self.cache.enabled() && !cache_request_no_store(extra_headers) {
-                if let Some(storable) = cacheable_copy(&result, extra_headers) {
-                    self.cache.store(&storable, extra_headers);
+                if cacheable_response(&result, extra_headers) {
+                    self.cache.store_for_response(&result, extra_headers);
                 }
             }
             // A revalidation that returned non-`304` replaced the stale
@@ -987,10 +1000,15 @@ impl HttpCache {
         self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
     }
 
-    /// Store `response` (already vetted by [`cacheable_copy`]) unless
-    /// it exceeds the byte cap; replaces any entry with the same
-    /// primary+secondary key, then evicts LRU-first to the caps.
-    fn store(&mut self, response: &Response, request_headers: &[(String, String)]) {
+    /// Store `response` (already vetted by [`cacheable_response`])
+    /// unless it exceeds the byte cap; `Set-Cookie` headers are
+    /// stripped from the retained copy. Replaces any entry with the
+    /// same primary+secondary key, then evicts LRU-first to the caps.
+    /// Lane 44: the retained response is built from the four borrowed
+    /// fields (still one body copy — unavoidable for retention — but
+    /// `store_for_response` also folds the `Set-Cookie` strip in, so
+    /// no second whole-response clone precedes it).
+    fn store_for_response(&mut self, response: &Response, request_headers: &[(String, String)]) {
         if !self.enabled() {
             return;
         }
@@ -1012,9 +1030,53 @@ impl HttpCache {
             self.entries.remove(pos);
         }
         let tick = self.next_tick();
-        let stored = response.clone();
+        let mut stored_headers = response.headers.clone();
+        stored_headers.retain(|(n, _)| !n.eq_ignore_ascii_case("set-cookie"));
+        let stored = Response {
+            status: response.status,
+            final_url: response.final_url.clone(),
+            content_type: response.content_type.clone(),
+            headers: stored_headers,
+            body: response.body.clone(),
+            from_cache: response.from_cache,
+            from_revalidation: response.from_revalidation,
+        };
         self.entries.push(CacheEntry {
             response: stored,
+            vary_values,
+            fresh_until,
+            last_used: tick,
+        });
+        self.total_bytes = self.total_bytes.saturating_add(size);
+        self.evict_to_limits();
+    }
+
+    /// Store an already-vetted owned response (revalidation path): the
+    /// response is retained as-is; only `Set-Cookie` is stripped in
+    /// place before insertion. The caller has already removed the old
+    /// entry for the URL. Lane 44: moves the value (no clone).
+    fn store_owned(&mut self, mut response: Response, request_headers: &[(String, String)]) {
+        if !self.enabled() {
+            return;
+        }
+        let size = response.body.len() as u64;
+        if size > self.max_bytes {
+            return;
+        }
+        let now = SystemTime::now();
+        let fresh_until = fresh_until_for(&response, now);
+        let vary_headers = vary_header_names(&response.headers);
+        let vary_values = captured_secondary(&vary_headers, request_headers);
+        response
+            .headers
+            .retain(|(n, _)| !n.eq_ignore_ascii_case("set-cookie"));
+        // Flags preserved exactly (lane 44): the retained copy carries
+        // the caller's `from_cache`/`from_revalidation` values, as the
+        // legacy `cacheable_copy` clone did (network: false/false;
+        // 304-merged: true/true).
+        let tick = self.next_tick();
+        self.entries.push(CacheEntry {
+            response,
             vary_values,
             fresh_until,
             last_used: tick,
@@ -1196,19 +1258,22 @@ fn fresh_until_for(response: &Response, now: SystemTime) -> SystemTime {
     now
 }
 
-/// Whether `response` may be stored by this leg (RFC 9111 §3 subset),
-/// returning a copy with `Set-Cookie` stripped. Rejects: non-cacheable
-/// statuses, `no-store`/`no-cache`/`private` response directives,
-/// an `Authorization` request, `Vary: *`, and responses with no
-/// freshness signal (no max-age/Expires/Last-Modified — see
-/// `fresh_until_for`, which yields `now` in that case, and the
+/// Whether `response` may be stored by this leg (RFC 9111 §3 subset).
+/// Rejects: non-cacheable statuses, `no-store`/`no-cache`/`private`
+/// response directives, an `Authorization` request, `Vary: *`, and
+/// responses with no freshness signal (no max-age/Expires/Last-Modified
+/// — see `fresh_until_for`, which yields `now` in that case, and the
 /// entry is then already stale, so it is kept out here explicitly).
-fn cacheable_copy(response: &Response, request_headers: &[(String, String)]) -> Option<Response> {
+/// Lane 44: borrowed gate only — no `Set-Cookie`-stripping clone is
+/// made here; the strip happens once, in place, on the retained copy
+/// (`store_for_response` / `store_owned`), so the returned-to-caller
+/// response keeps its `Set-Cookie` header exactly as before.
+fn cacheable_response(response: &Response, request_headers: &[(String, String)]) -> bool {
     if !CACHEABLE_STATUSES.contains(&response.status) {
-        return None;
+        return false;
     }
     if cache_request_no_store(request_headers) {
-        return None;
+        return false;
     }
     // Speedup (lane 10, C3): borrowed `&str` tokens (see
     // `fresh_until_for`); no per-directive allocation on the store path.
@@ -1217,11 +1282,11 @@ fn cacheable_copy(response: &Response, request_headers: &[(String, String)]) -> 
         || cc_has_in_headers(&response.headers, "cache-control", "no-cache")
         || cc_has_in_headers(&response.headers, "cache-control", "private")
     {
-        return None;
+        return false;
     }
     let vary = vary_header_names(&response.headers);
     if vary.iter().any(|n| n == "*") {
-        return None;
+        return false;
     }
     let has_freshness_signal =
         cc_directive_from_headers(&response.headers, "cache-control", "s-maxage").is_some()
@@ -1229,6 +1294,19 @@ fn cacheable_copy(response: &Response, request_headers: &[(String, String)]) -> 
             || response.header("expires").is_some()
             || response.header("last-modified").is_some();
     if !has_freshness_signal {
+        return false;
+    }
+    true
+}
+
+/// Lane-10/23-era copy helper kept as the unit-test pin for the
+/// borrowed gate above: returns the `Set-Cookie`-stripped clone only
+/// when [`cacheable_response`] accepts. Production store paths use
+/// `cacheable_response` + `store_for_response`/`store_owned` so the
+/// body is cloned once (retention), not twice.
+#[cfg(test)]
+fn cacheable_copy(response: &Response, request_headers: &[(String, String)]) -> Option<Response> {
+    if !cacheable_response(response, request_headers) {
         return None;
     }
     let mut copy = response.clone();
@@ -2324,13 +2402,84 @@ mod tests {
         assert_eq!(fresh_until_for(&resp, now), now);
         resp.headers = vec![("cache-control".into(), "max-age=3600".into())];
         assert!(fresh_until_for(&resp, now) > now);
-        // no-cache / private responses still refused by cacheable_copy.
+        // no-cache / private responses still refused by cacheable_copy
+        // (and, identically, by the lane-44 borrowed gate).
         resp.headers = vec![("cache-control".into(), "no-cache".into())];
         assert!(cacheable_copy(&resp, &[]).is_none());
+        assert!(!cacheable_response(&resp, &[]));
         resp.headers = vec![("cache-control".into(), "private, max-age=10".into())];
         assert!(cacheable_copy(&resp, &[]).is_none());
+        assert!(!cacheable_response(&resp, &[]));
         resp.headers = vec![("cache-control".into(), "s-maxage=5".into())];
         assert!(cacheable_copy(&resp, &[]).is_some());
+        assert!(cacheable_response(&resp, &[]));
+    }
+
+    #[test]
+    fn lane44_cache_store_path_lossless() {
+        // Lane 44 (C3 store path): the borrowed gate + strip-in-place
+        // retained copy must be observably identical to the legacy
+        // `cacheable_copy` + `store` pair — same storable decisions,
+        // same retained headers (Set-Cookie gone, everything else in
+        // order), same freshness/vary keys, same byte accounting, and
+        // the caller-visible response keeps its Set-Cookie header.
+        let mut resp = stored_response(Some("\"v1\""));
+        resp.headers = vec![
+            ("cache-control".into(), "max-age=3600".into()),
+            ("set-cookie".into(), "sid=x; Path=/".into()),
+            ("x-keep".into(), "1".into()),
+        ];
+        resp.body = b"body-body".to_vec();
+        // Gate equivalence on the storable shape + rejections.
+        assert!(cacheable_response(&resp, &[]));
+        let legacy = cacheable_copy(&resp, &[]).expect("legacy storable copy");
+        // Retained copy via the new path.
+        let mut cache = HttpCache::new(8, 1 << 20);
+        cache.store_for_response(&resp, &[]);
+        assert_eq!(cache.len(), 1);
+        let retained = &cache.entries[0].response;
+        assert_eq!(retained.headers, legacy.headers);
+        assert_eq!(retained.body, resp.body);
+        assert_eq!(retained.status, resp.status);
+        assert_eq!(retained.final_url, resp.final_url);
+        assert!(!retained.from_cache);
+        assert!(!retained.from_revalidation);
+        assert_eq!(cache.total_bytes(), resp.body.len() as u64);
+        // Caller-visible response is untouched (keeps Set-Cookie).
+        assert!(resp.headers.iter().any(|(n, _)| n == "set-cookie"));
+        // Fresh hit serves the retained copy, Set-Cookie-free.
+        let hit = cache.get(&resp.final_url.clone(), &[]).expect("fresh hit");
+        assert!(hit.from_cache);
+        assert!(!hit.from_revalidation);
+        assert_eq!(hit.body, resp.body);
+        assert!(hit.headers.iter().all(|(n, _)| n != "set-cookie"));
+        // Rejections stay rejections on the new gate.
+        let mut nc = resp.clone();
+        nc.headers = vec![("cache-control".into(), "no-store".into())];
+        assert!(!cacheable_response(&nc, &[]));
+        assert!(cacheable_copy(&nc, &[]).is_none());
+        let mut too_big = resp.clone();
+        too_big.body = vec![b'x'; (1 << 20) + 1];
+        let mut small_cache = HttpCache::new(8, 1 << 20);
+        small_cache.store_for_response(&too_big, &[]);
+        assert!(small_cache.is_empty());
+        // Owned-store path (304 revalidation): retained copy strips
+        // Set-Cookie in place (flags preserved: true/true, exactly as
+        // the legacy clone did); caller keeps its merged copy.
+        let mut merged = resp.clone();
+        merged
+            .headers
+            .push(("cache-control".into(), "max-age=60".into()));
+        merged.from_cache = true;
+        merged.from_revalidation = true;
+        let mut reval_cache = HttpCache::new(8, 1 << 20);
+        reval_cache.store_owned(merged.clone(), &[]);
+        let kept = &reval_cache.entries[0].response;
+        assert!(kept.headers.iter().all(|(n, _)| n != "set-cookie"));
+        assert!(kept.from_cache);
+        assert!(kept.from_revalidation);
+        assert_eq!(kept.body, merged.body);
+        assert!(merged.headers.iter().any(|(n, _)| n == "set-cookie"));
     }
 
     #[test]

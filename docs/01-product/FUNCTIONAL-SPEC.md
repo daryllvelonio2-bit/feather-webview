@@ -70,6 +70,14 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   (`benches/benches/cache_hit.rs`, worst-case full 256-entry scan)
   measures the hit path. Lossless optimization only (PERF §1.1a /
   FR-X2): no pixel/behavior change; C3 stays IN_PROGRESS, no PASS.
+  **Lane-44 store-path follow-up:** `cacheable_response` borrows (same
+  RFC 9111 §3 subset gate) and `Set-Cookie` is stripped in place on
+  the single retained copy (`store_for_response` / `store_owned`) —
+  the network store path clones the body once for retention (was
+  twice: gate-clone + store-clone) and 304 revalidation retains two
+  copies (was four); the caller-visible response keeps `Set-Cookie`.
+  Pinned by `lane44_cache_store_path_lossless`; C3 stays IN_PROGRESS,
+  no PASS (E-043).
 
 ## Shell (P3) — `browser/` app only; implemented via engine public API (FR-E/§1.1)
 > Shell acceptance criteria apply to the `feather-browser` app, never to engine
