@@ -25,7 +25,16 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   `String()`). **Speedup follow-up (lane 30, FR-X2 lossless):** storage
   ops borrow the page origin instead of cloning it per op, bridge
   capped queues use `VecDeque` drop-oldest, and console text streams
-  into one buffer — observable behavior unchanged. Local areas persist per origin under
+  into one buffer — observable behavior unchanged. **Lane-52 perf
+  follow-up (FR-X2 lossless):** `WebStorage` maintains a private
+  per-origin + local-total usage cache adjusted by every bridge
+  mutation (host seeding via `WebStorage::from_maps`), so quota
+  projections are O(1) instead of rescanning the area — and every
+  local origin — on every `setItem`; the overwritten entry's
+  key+value chars are subtracted symmetrically with the added
+  key+value. `<data_dir>/storage/local.json` persistence streams the
+  live map to text borrowed (no cloned map + second `Value` tree),
+  byte-identical output — E-055 (renumbered E-050→E-054 after main E-050 lane-51/E-051 lane-55/E-052 lane-53/E-053 lane-54, then E-054→E-055 after main E-054 lane-49 #98; re-rebased onto origin/main 07f0a61 #98); B7/X3 stay IN_PROGRESS. Local areas persist per origin under
   `<data_dir>/storage/local.json` (`schema: 1`, atomic tmp+rename;
   corrupt file → `.bak` + fresh start) when the host sets `data_dir`;
   session areas stay in memory for the webview's life. Quota:
