@@ -615,7 +615,9 @@ pub fn render_paint_list_pdf(
             *slot = b'0';
         }
         buf[10..].copy_from_slice(b" 00000 n \n");
-        pdf.extend_from_slice(&buf[..19]);
+        // Full 20-byte entry: 10 digits + " 00000 n \n" (10 bytes).
+        // Truncating to 19 dropped the newline, merging entries.
+        pdf.extend_from_slice(&buf);
     }
     pdf.extend_from_slice(
         format!(
@@ -819,7 +821,7 @@ mod tests {
             text.contains("0000000000 65535 f \n"),
             "xref free entry: {text}"
         );
-        // Every xref 'n' entry is exactly 19 bytes: 10 digits,
+        // Every xref 'n' entry is exactly 20 bytes: 10 digits,
         // space, 5 digits, space, 'n', space, newline.
         let xref_start = text.rfind("\nxref\n").expect("xref") + 1;
         let lines: Vec<&str> = text[xref_start..].lines().collect();
@@ -836,7 +838,7 @@ mod tests {
             lines.len()
         );
         for entry in &lines[3..3 + count - 1] {
-            assert_eq!(entry.len(), 18, "xref entry w/o newline: {entry:?}");
+            assert_eq!(entry.len(), 19, "xref entry w/o newline: {entry:?}");
             assert!(entry.ends_with(" 00000 n "), "xref entry: {entry:?}");
         }
 
