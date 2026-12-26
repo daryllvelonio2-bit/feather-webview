@@ -1,6 +1,7 @@
 package org.feather.host
 
 import android.app.Activity
+import android.app.DownloadManager
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -14,6 +15,7 @@ import android.net.Uri
 import android.speech.RecognizerIntent
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -924,8 +926,22 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Downloads (${lines.size})")
             .setItems(labels.toTypedArray()) { _, which ->
-                val url = lines[which].split("|").getOrNull(4).orEmpty()
-                if (url.isNotBlank()) openExternal(url)
+                val parts = lines[which].split("|")
+                val url = parts.getOrNull(4).orEmpty()
+                val name = parts.getOrElse(0) { "download" }
+                val warn = parts.getOrNull(3) == "1"
+                if (url.isNotBlank()) {
+                    if (warn) {
+                        AlertDialog.Builder(this)
+                            .setTitle("Executable download")
+                            .setMessage("Download $name? Executable files can harm this device.")
+                            .setPositiveButton("Download") { _, _ -> startRealDownload(url, name) }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    } else {
+                        startRealDownload(url, name)
+                    }
+                }
             }
             .setNegativeButton("Close", null)
             .show()
@@ -1347,6 +1363,7 @@ class MainActivity : Activity() {
     private var downX: Float = 0f
     private var downY: Float = 0f
     private var dragged: Boolean = false
+    private var downTimeMs: Long = 0L
 
     private fun onPageTouch(event: MotionEvent): Boolean {
         val tab = activeTab ?: return false
@@ -1358,6 +1375,7 @@ class MainActivity : Activity() {
                 downY = event.y
                 dragged = false
                 pullAccum = 0f
+                downTimeMs = System.currentTimeMillis()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -1384,6 +1402,13 @@ class MainActivity : Activity() {
             }
             MotionEvent.ACTION_UP -> {
                 lastTouchRawY = null
+                if (!dragged && System.currentTimeMillis() - downTimeMs > 500L) {
+                    val url = nativeLinkAt(tab.handle, downX, downY)
+                    if (!url.isNullOrBlank()) {
+                        showLinkContextMenu(url)
+                        return true
+                    }
+                }
                 if (!dragged) {
                     val loc = IntArray(2)
                     imageView?.getLocationOnScreen(loc)
@@ -1391,7 +1416,7 @@ class MainActivity : Activity() {
                     val sy = downY
                     val url = nativeLinkAt(tab.handle, sx, sy)
                     if (!url.isNullOrBlank()) {
-                        loadUrlDirect(url)
+                        navigateLink(url)
                     }
                 }
             }
@@ -1432,6 +1457,99 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun paintFindHighlights(bitmap: Bitmap) {
+        val tab = activeTab ?: return
+        val raw = nativeFindRects(tab.handle).orEmpty()
+        if (raw.isBlank()) return
+        val zoom = nativeGetZoom(tab.handle)
+        val scroll = nativeScrollOffset(tab.handle)
+        val canvas = android.graphics.Canvas(bitmap)
+        val fill = android.graphics.Paint().apply { style = android.graphics.Paint.Style.FILL }
+        val stroke = android.graphics.Paint().apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+        for (line in raw.lineSequence()) {
+            if (line.isBlank()) continue
+            val parts = line.split(",").mapNotNull { it.toFloatOrNull() }
+            if (parts.size != 5) continue
+            val (x, y, rw, rh, cur) = parts
+            val left = x * zoom
+            val top = (y - scroll) * zoom
+            val right = left + rw * zoom
+            val bottom = top + rh * zoom
+            if (cur > 0.5f) {
+                fill.color = Color.parseColor("#FF8A00")
+                stroke.color = Color.parseColor("#B35A00")
+                canvas.drawRect(left, top, right, bottom, fill)
+                canvas.drawRect(left, top, right, bottom, stroke)
+            } else {
+                fill.color = Color.parseColor("#FFE08A")
+                canvas.drawRect(left, top, right, bottom, fill)
+            }
+        }
+    }
+
+    private fun isExternalScheme(url: String): Boolean {
+        val u = url.trim().lowercase()
+        return u.startsWith("mailto:") || u.startsWith("tel:") ||
+            u.startsWith("sms:") || u.startsWith("geo:") ||
+            u.startsWith("intent:")
+    }
+
+    private fun navigateLink(url: String) {
+        if (isExternalScheme(url)) {
+            openExternal(url)
+        } else {
+            loadUrlDirect(url)
+        }
+    }
+
+    private fun showLinkContextMenu(url: String) {
+        AlertDialog.Builder(this)
+            .setTitle(url)
+            .setItems(
+                arrayOf("Open", "Open in new tab", "Copy link", "Download"),
+            ) { _, which ->
+                when (which) {
+                    0 -> navigateLink(url)
+                    1 -> {
+                        val prevIndex = activeIndex
+                        openTab()
+                        selectTab(prevIndex)
+                        loadUrlDirect(url)
+                    }
+                    2 -> {
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("Link", url))
+                        Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show()
+                    }
+                    else -> startRealDownload(url, url.substringAfterLast('/').ifBlank { "download" })
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun startRealDownload(url: String, name: String) {
+        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
+        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "download" }
+        val request = DownloadManager.Request(Uri.parse(url)).apply {
+            setTitle(safeName)
+            setDescription(url)
+            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+            setAllowedOverMetered(true)
+            setAllowedOverRoaming(true)
+        }
+        try {
+            dm.enqueue(request)
+            Toast.makeText(this, "Downloading $safeName", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Download failed: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun render() {
         val tab = activeTab ?: return
         if (tab.handle == 0L) return
@@ -1444,6 +1562,7 @@ class MainActivity : Activity() {
         if (nativeRenderInto(tab.handle, buffer) != 0) return
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(buffer))
+        paintFindHighlights(bitmap)
         imageView?.setImageBitmap(bitmap)
     }
 
@@ -1511,6 +1630,8 @@ class MainActivity : Activity() {
     private external fun nativeFindScroll(handle: Long): Int
     private external fun nativeSetDownloadsEnabled(handle: Long, on: Int): Int
     private external fun nativeDownloads(handle: Long): String?
+    private external fun nativeFindRects(handle: Long): String?
+    private external fun nativeFetchBytes(handle: Long, url: String): ByteArray?
     private external fun nativeSetPaused(handle: Long, paused: Int): Int
     private external fun nativeTouchScroll(handle: Long, dy: Int): Int
     private external fun nativeDestroy(handle: Long): Int

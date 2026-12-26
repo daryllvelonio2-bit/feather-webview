@@ -916,6 +916,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of all heads after `7697db5`, cache-invalidation behavior, find scrolling, downloads recording/opening, global history, pref inheritance, iOS host, X3 protocol, device behavior. Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push, one CI run, fix fallout, merge, install, device-verify with screenshots; then X3 quiet-machine + iOS host legs.
 
+### E-066 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (Find highlights + long-press menu + real downloads + external routing; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `ff05bac` (E-065) plus this tick. **NOT verified: zero CI/cargo/gradle runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean; seam cross-check (Kotlin externals 29, JNI defs 31 inc. pre-existing `nativeRender`/`nativeImeCommit` without Kotlin decls, 0 missing either direction, 0 duplicates); lib-code `unwrap`/`expect` hits are test-only.
+- Result (code landed, unverified): (1) Find highlights: engine `find_highlight_rects()` (cached-layout walk, `(x,y,w,h,is_current)` page coords) + JNI `nativeFindRects`; shell paints yellow rects / orange current over the bitmap in `render()` (zoom+scroll mapped), cleared via `nativeClearFind` on close. (2) Long-press link menu (>500ms non-drag tap): Open / Open in new tab / Copy link / Download. (3) Real downloads: attachment picks go through `DownloadManager` to public Downloads with sanitized names; executable picks require confirm dialog; JNI `nativeFetchBytes` sentinel documents the host-fetch split (engine records, host streams). (4) External routing: `mailto/tel/sms/geo/intent` links dispatch externally instead of erroring in the loader. All rows **IN_PROGRESS** — **no PASS claimed**.
+- NOT verified (honest): compilation of all heads after `7697db5`, highlight geometry on device, long-press timing conflicts vs pull-refresh, DownloadManager delivery, external-intent handling, X3 protocol, iOS host. Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push, one CI run, fix fallout, merge, install, device-verify highlights/long-press/downloads with screenshots; then X3 quiet-machine + iOS host.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |

@@ -4389,6 +4389,57 @@ impl WebView {
         }
     }
 
+    /// Find-highlight rects for the current selection (D5 shell leg):
+    /// `(x, y, w, h, is_current)` in page coords for every match of
+    /// the stored query (one layout pass; cached into
+    /// `linked_layout`). Hosts paint these over the page surface;
+    /// empty when there is no stored search or no matches.
+    pub fn find_highlight_rects(&mut self) -> Vec<(f32, f32, f32, f32, bool)> {
+        let results = self.find_current();
+        if results.matches.is_empty() {
+            return Vec::new();
+        }
+        let layout_w = self.css_viewport_width() as f32;
+        if self.linked_layout.is_none() {
+            self.linked_layout = Some(feather_layout::layout(
+                &self.document,
+                &self.styles,
+                layout_w,
+            ));
+        }
+        let Some(lay) = self.linked_layout.as_ref() else {
+            return Vec::new();
+        };
+        let mut by_node: HashMap<feather_dom::NodeId, Vec<usize>> = HashMap::new();
+        for (i, m) in results.matches.iter().enumerate() {
+            by_node.entry(m.node).or_default().push(i);
+        }
+        let mut out: Vec<(f32, f32, f32, f32, bool)> = Vec::new();
+        fn walk(
+            bx: &feather_layout::LayoutBox,
+            by_node: &HashMap<feather_dom::NodeId, Vec<usize>>,
+            current: Option<usize>,
+            out: &mut Vec<(f32, f32, f32, f32, bool)>,
+        ) {
+            if let Some(idxs) = by_node.get(&bx.node) {
+                for &i in idxs {
+                    out.push((
+                        bx.rect.x,
+                        bx.rect.y,
+                        bx.rect.width.max(1.0),
+                        bx.rect.height.max(1.0),
+                        current == Some(i),
+                    ));
+                }
+            }
+            for c in &bx.children {
+                walk(c, by_node, current, out);
+            }
+        }
+        walk(&lay.root, &by_node, results.current, &mut out);
+        out
+    }
+
     /// Clear the find selection (D5, FR-D3): Esc / find-bar-close
     /// path. The next [`WebView::find`] starts again at the first
     /// match; [`WebView::find_step`] after a clear finds nothing.

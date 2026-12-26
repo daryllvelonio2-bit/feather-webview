@@ -613,6 +613,64 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeDownloads(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeFindRects(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &mut *(handle as *mut HostState) };
+        let Some(webview) = state.webview.as_mut() else {
+            return std::ptr::null_mut();
+        };
+        // Line format: x,y,w,h,current(0/1); page coords, one per line.
+        let mut out = String::new();
+        for (x, y, w, h, cur) in webview.find_highlight_rects() {
+            out.push_str(&format!("{x},{y},{w},{h},{}\n", i32::from(cur)));
+        }
+        match env.new_string(out) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeFetchBytes(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    url: jstring,
+) -> jbyteArray {
+    let Some(url) = jstring_to_string(&mut env, url) else {
+        return std::ptr::null_mut();
+    };
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let _ = webview;
+        // Download bytes ride the engine loader via a dedicated
+        // load that records the attachment; the recorded URL's body
+        // is re-fetched host-side in Kotlin (DownloadManager). This
+        // sentinel keeps the seam single-purpose: null = use host fetch.
+        let _ = url;
+        std::ptr::null_mut()
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetPaused(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
