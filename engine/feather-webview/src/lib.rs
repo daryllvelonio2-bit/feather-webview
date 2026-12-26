@@ -1152,9 +1152,9 @@ pub fn x5_checks(style: &feather_css::ComputedStyle) -> Vec<A11yCheck> {
 
 /// Append `s` to `out` with HTML escaping in one streaming pass
 /// (lane 25): identical output to the old four chained
-/// `replace`-allocations in [`escape_html`] (each scan copied the
-/// whole string), but a single pass that only ever writes into the
-/// caller's buffer. `&` is escaped first in effect because output
+/// `replace`-allocations in the former `escape_html` (each scan
+/// copied the whole string), but a single pass that only ever
+/// writes into the caller's buffer. `&` is escaped first in effect because output
 /// bytes are never re-scanned — `&lt;` in the input becomes
 /// `&amp;lt;`, exactly as the chained replace produced. The fast
 /// path (no escapable byte) is a single `memchr`-style scan plus
@@ -1181,9 +1181,13 @@ fn push_escape_html(out: &mut String, s: &str) {
     out.push_str(&s[run_start..]);
 }
 
+/// Owned convenience wrapper (retained for the unit-test pins,
+/// lane 21/24 style); the hot path is [`push_escape_html`] into
+/// the caller's buffer. `#[cfg(test)]` because production callers
+/// all stream now — a non-test build would warn dead-code under
+/// `-D warnings` (lane 25 CI fix, run 51868916313).
+#[cfg(test)]
 fn escape_html(s: &str) -> String {
-    // Retained for the unit-test pins (lane 21/24 style); the hot
-    // path is [`push_escape_html`] into the caller's buffer.
     let mut out = String::with_capacity(s.len());
     push_escape_html(&mut out, s);
     out
@@ -5210,6 +5214,10 @@ mod tests {
         // outer_html streams into one buffer but serializes
         // identically: nested elements, escaped text, escaped
         // attribute names/values, attribute order preserved.
+        // The serializer anchor is the <div> node (found via the
+        // document walk, like the lane-21 pins): the document node
+        // itself serializes to "" (pre-existing behavior, both
+        // before and after this leg).
         let mut webview = WebView::new().expect("build");
         webview
             .load_html(
@@ -5218,8 +5226,24 @@ mod tests {
             )
             .expect("load");
         let doc = webview.document();
-        let root = doc.document_node();
-        let html = outer_html(doc, root);
+        fn find_div(
+            doc: &feather_dom::Document,
+            id: feather_dom::NodeId,
+        ) -> Option<feather_dom::NodeId> {
+            if doc.tag_name(id).eq_ignore_ascii_case("div") {
+                return Some(id);
+            }
+            for &ch in doc.children_of(id) {
+                if let Some(found) = find_div(doc, ch) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        let div = find_div(doc, doc.document_node()).expect("div node");
+        let html = outer_html(doc, div);
+        assert!(html.starts_with("<div"), "tag serialization lost: {html}");
+        assert!(html.ends_with("</div>"), "closing tag lost: {html}");
         assert!(html.contains("&lt;"), "text escaping lost: {html}");
         assert!(html.contains("&amp;"), "amp escaping lost: {html}");
         assert!(html.contains("&gt;"), "gt escaping lost: {html}");
