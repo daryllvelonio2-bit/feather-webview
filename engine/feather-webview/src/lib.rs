@@ -4278,6 +4278,7 @@ fn dispatch_protocol(handlers: &HashMap<String, ProtocolHandler>, url: &str) -> 
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(scheme))
         .map(|(_, v)| v)?;
+    let bytes = handler(url)?;
     if bytes.len() > MAX_PROTOCOL_RESPONSE_BYTES {
         return None;
     }
