@@ -2208,7 +2208,7 @@ mod tests {
         let sheet = feather_css::parse_stylesheet("", 800);
         let styles = feather_css::compute_styles(&doc, &sheet, 800);
         let lay = layout(&doc, &styles, 800.0);
-        fn find<'a>(b: &'a LayoutBox, node: feather_dom::NodeId) -> Option<&'a LayoutBox> {
+        fn find(b: &LayoutBox, node: feather_dom::NodeId) -> Option<&LayoutBox> {
             if b.node == node {
                 return Some(b);
             }

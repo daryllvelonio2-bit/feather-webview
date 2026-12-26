@@ -1109,12 +1109,11 @@ impl BoaEngine {
             )
             .map_err(|e| Error::Script(e.to_string()))?;
             module
-                .link(None, context)
+                .link(context)
                 .map_err(|e| Error::Script(e.to_string()))?;
-            let promise = module
-                .evaluate(context)
-                .map_err(|e| Error::Script(e.to_string()))?;
-            let _ = promise;
+            // `evaluate` returns a JsPromise (not a Result): the
+            // module body's async completion lands via run_jobs.
+            let _promise = module.evaluate(context);
             // Pump microtasks/jobs (module evaluate is promise-based).
             let _ = context.run_jobs();
             Ok("null".to_string())
