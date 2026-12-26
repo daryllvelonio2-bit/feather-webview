@@ -1051,8 +1051,7 @@ fn layout_block_children(
                     // speculative separator (pop iff zero landed),
                     // so both separator rules hold even if the probe
                     // and the append ever disagree.
-                    let needs_sep =
-                        !inline_text.is_empty() && doc.text_content_len(child_id) > 0;
+                    let needs_sep = !inline_text.is_empty() && doc.text_content_len(child_id) > 0;
                     if needs_sep {
                         inline_text.push(' ');
                     }
