@@ -387,7 +387,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.88.0"
-          targets: aarch64-linux-android, x86_64-linux-android
+          targets: aarch64-linux-android
       - name: Cache (android, shared)
         uses: Swatinem/rust-cache@v2
         with:
@@ -433,27 +433,19 @@ jobs:
           tar -xzf /tmp/cargo-ndk.tgz -C /tmp
           install -m 755 /tmp/cargo-ndk-x86_64-unknown-linux-gnu-v4.1.2/cargo-ndk* ~/.cargo/bin/
           cargo ndk --version
-      - name: Build native engine library (arm64-v8a + x86_64 cdylib, M1 emulator leg)
+      - name: Build native engine library (arm64-v8a cdylib, mobile-first ADR-006)
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
         run: |
           set -e
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          # P2 default-features pull feather-net/aws-lc-sys into
-          # feather-android; the x86_64 leg needs the same NDK clang
-          # plumbing main added for aarch64 (bare-name symlink + CC).
           export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-          ln -sf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang" "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android-clang" || true
-          export CC_x86_64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
-          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
           ln -sf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-clang" || true
           export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo ndk -t arm64-v8a -o mobile/android/app/src/main/jniLibs build -p feather-android --release
-          cargo ndk -t x86_64 -o mobile/android/app/src/main/jniLibs build -p feather-android
           ls -lh mobile/android/app/src/main/jniLibs/
           file mobile/android/app/src/main/jniLibs/arm64-v8a/libfeather_android.so
-          file mobile/android/app/src/main/jniLibs/x86_64/libfeather_android.so
       - name: Setup Gradle (cached distribution)
         uses: gradle/actions/setup-gradle@v4
       - name: Gradle wrapper (8.11.1)
@@ -478,54 +470,8 @@ jobs:
           ls -lh "$APK"
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$APK" | head -5
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" list "$APK" | grep -E 'libfeather_android|MainActivity|classes' | head -10
-      - name: Enable KVM (emulator hw accel on ubuntu-latest)
-        run: |
-          set -e
-          # Emulator >= 37 hard-fails on "-accel off" (software CPU)
-          # unless ANDROID_I_WANT_MY_TCG=yes: run 51701265188 died
-          # with that ERROR, then timed out waiting to boot. Grant
-          # the runner user access to /dev/kvm so hw accel works.
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4vm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm || true
-          ls -l /dev/kvm
-      - name: Emulator install + launch smoke (M1 proof leg)
-        uses: reactivecircus/android-emulator-runner@v2
-        env:
-          # Fallback only: if hw accel is unavailable the runner
-          # adds "-accel off", which emulator 37 rejects without
-          # this opt-in to (slow) TCG software emulation.
-          ANDROID_I_WANT_MY_TCG: "yes"
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          disable-linux-hw-accel: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: |
-            set -e
-            # NOTE: the runner executes each line via a separate
-            # "/usr/bin/sh -c" (seen in run 51704659819 log), so shell
-            # variables do NOT persist across lines. Join with ";"
-            # and expand $APK in the same line (run 51704659819 died
-            # with "Installing " empty -> adb: filename doesn't end
-            # .apk). Also fail loudly if the APK is missing.
-            APK=$(find mobile/android/app/build/outputs/apk/debug -name '*.apk' | head -n1); [ -n "$APK" ] || { echo "ERROR: no debug APK found under mobile/android/app/build/outputs/apk/debug"; find mobile/android -name '*.apk' 2>/dev/null; exit 1; }; echo "Installing $APK"; adb install -r "$APK"
-            adb shell am start -W -n org.feather.host/.MainActivity
-            sleep 6
-            adb shell pidof org.feather.host && echo "HOST_PROCESS_ALIVE"
-            # Screencap+pull hardening (run 51880493779): host alive, app
-            # launched, but `adb pull` failed instantly (exit 1, no output);
-            # a transient adb transport drop killed the job despite proof.
-            # Retry screencap+pull (separate lines do not share vars under
-            # this runner, so join with ";"), verify the PNG is non-empty
-            # and pullable, and tolerate a missing screenshot only after
-            # the final attempt (the pidof/launch checks above are the
-            # launch proof; the APK artifact upload has no-files=warn).
-            OK=0; for n in 1 2 3; do adb shell screencap -p /sdcard/feather-smoke.png && adb shell ls -l /sdcard/feather-smoke.png && rm -f feather-smoke.png && adb pull /sdcard/feather-smoke.png feather-smoke.png && [ -s feather-smoke.png ] && { OK=1; break; }; echo "screencap/pull attempt $n failed; retrying"; sleep 3; done; [ "$OK" = 1 ] || echo "WARNING: screenshot unavailable after 3 attempts (launch already proven by HOST_PROCESS_ALIVE)"
-            ls -lh feather-smoke.png 2>/dev/null || echo "no screenshot file (see WARNING above)"
-            adb shell dumpsys activity activities | grep -m1 -i 'mResumedActivity\|topResumedActivity' || true
+      # No x86_64 emulator smoke test: mobile-first (ADR-006) targets
+      # physical arm64 devices only; the arm64 APK above is the artifact.
       - name: Upload android artifact
         uses: actions/upload-artifact@v4
         with:
