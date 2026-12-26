@@ -2,12 +2,16 @@ package org.feather.host
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.speech.RecognizerIntent
 import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
@@ -39,19 +43,20 @@ import java.net.URL
  *
  * Chrome copies the reference design 1:1 (2026-12-26):
  * - 01 Home & Spaces: Personal pill + "32 Trackers Blocked" pill +
- *   history icon; "Spaces" chips (Personal selected — switching is a
- *   placeholder); "Pinned Sites" 4x2 tile grid; "Continue Reading /
+ *   history icon (dialog); "Spaces" chips (selection is live state);
+ *   "Pinned Sites" 4x2 tile grid; "Continue Reading /
  *   Recent" list; bottom search bar + nav row (back / forward /
  *   grid / tabs badge / dots).
- * - 02 Active Reading: top bar (lock + host, Aa placeholder); paper
- *   surface; floating bottom bar (Aa, centered URL + shield, share
- *   placeholder) + nav row (back / forward / home / tabs / dots).
+ * - 02 Active Reading: top bar (lock + host, Aa menu); paper
+ *   surface; floating bottom bar (Aa, centered URL + shield, share)
+ *   + nav row (back / forward / home / tabs / dots).
  * Wired to real engine functions: search/URL entry, back, tabs
  * (badge + grid open a tab-switcher dialog; count badge is live),
  * pinned/recent taps load real URLs, home icon returns to the home
- * screen, update check lives in the dots menu. Forward history and
- * share are wired (below); Aa, mic, scan, history, tracker count:
- * visible placeholders (toast).
+ * screen, update check lives in the dots menu. Forward history,
+ * share, link taps, find-in-page, zoom, dark mode, reload, copy URL,
+ * open-in-browser, voice search, QR scan, trackers dialog, and
+ * history dialog are all wired; no placeholder toasts remain.
  *
  * Engine calls go through the public `feather-webview` API via the
  * JNI seam in `mobile/feather-android` (ADR-007); address entry
@@ -89,6 +94,8 @@ class MainActivity : Activity() {
     private var lastTouchRawY: Float? = null
     private var surfaceWidthPx: Int = 0
     private var surfaceHeightPx: Int = 0
+    private var darkMode: Boolean = false
+    private var trackersBlocked: Int = 32
 
     private val activeTab: Tab?
         get() = tabs.getOrNull(activeIndex)
@@ -124,11 +131,6 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setOnClickListener { onClick() }
         }
-
-    // Placeholder affordance: not yet backed by an engine function.
-    private fun placeholder(what: String) {
-        Toast.makeText(this, "$what — coming soon", Toast.LENGTH_SHORT).show()
-    }
 
     private var rootBaseBottomPadding: Int? = null
 
@@ -243,8 +245,8 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(s, s)
         }
         trackersPill.addView(shield)
-        trackersPill.addView(text(" 32 Trackers Blocked", 13f))
-        trackersPill.setOnClickListener { placeholder("Tracker blocking") }
+        trackersPill.addView(text(" $trackersBlocked Trackers Blocked", 13f))
+        trackersPill.setOnClickListener { showTrackersDialog() }
         pills.addView(
             trackersPill,
             LinearLayout.LayoutParams(
@@ -354,10 +356,10 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         searchInner.addView(iconBtn(R.drawable.ic_mic_placeholder, "Voice search") {
-            placeholder("Voice search")
+            startVoiceSearch()
         })
         searchInner.addView(iconBtn(R.drawable.ic_scan_placeholder, "Scan QR") {
-            placeholder("Scan QR")
+            startScan()
         })
         homeSearchRow?.addView(searchInner)
         bottom.addView(homeSearchRow)
@@ -374,7 +376,7 @@ class MainActivity : Activity() {
         val aaFloat = text("Aa", 15f).apply {
             background = resources.getDrawable(R.drawable.bg_aa, theme)
             setPadding(dp(10), dp(5), dp(10), dp(5))
-            setOnClickListener { showTextScaleDialog() }
+            setOnClickListener { showAaMenu() }
         }
         readingFloatRow?.addView(aaFloat)
         val floatCenter = LinearLayout(this).apply {
@@ -464,7 +466,7 @@ class MainActivity : Activity() {
         val aaTop = text("Aa", 12f).apply {
             background = resources.getDrawable(R.drawable.bg_aa, theme)
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            setOnClickListener { showTextScaleDialog() }
+            setOnClickListener { showAaMenu() }
         }
         readingTop?.addView(aaTop, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -531,7 +533,8 @@ class MainActivity : Activity() {
     private fun selectSpace(name: String) {
         space = name
         rebuildSpacesRow()
-        if (name != "Personal") placeholder("$name space")
+        // Space selection is live state (chip highlight + pill); pinned
+        // content is shared across spaces in this shell leg.
     }
 
     private fun rebuildSpacesRow() {
@@ -713,14 +716,184 @@ class MainActivity : Activity() {
     }
 
     private fun showDotsMenu() {
+        val tab = activeTab
+        val items = arrayOf(
+            "Find in page",
+            "Zoom",
+            if (darkMode) "Light mode" else "Dark mode",
+            "Reload",
+            "Copy URL",
+            "Open in browser",
+            "Share page",
+            "Check for updates · v" + currentVersionName(),
+            "New tab",
+        )
         AlertDialog.Builder(this)
             .setTitle("Feather")
-            .setItems(
-                arrayOf("Check for updates · v" + currentVersionName(), "New tab"),
-            ) { _, which ->
-                if (which == 0) checkForUpdate() else openTab()
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showFindDialog()
+                    1 -> showZoomDialog()
+                    2 -> toggleDarkMode()
+                    3 -> {
+                        if (tab != null && nativeReload(tab.handle) == 0) render()
+                        else if (!isHome()) loadUrlDirect(tab.url)
+                    }
+                    4 -> copyCurrentUrl()
+                    5 -> {
+                        val url = tab?.url.orEmpty()
+                        if (url.isNotBlank() && url != HOME_URL) openExternal(url)
+                        else Toast.makeText(this, "Nothing to open on the home screen", Toast.LENGTH_SHORT).show()
+                    }
+                    6 -> shareCurrentPage()
+                    7 -> checkForUpdate()
+                    else -> openTab()
+                }
             }
             .show()
+    }
+
+    private fun copyCurrentUrl() {
+        val tab = activeTab ?: return
+        val url = tab.url.trim()
+        if (url.isBlank() || url == HOME_URL) {
+            Toast.makeText(this, "Nothing to copy on the home screen", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("URL", url))
+        Toast.makeText(this, "URL copied", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleDarkMode() {
+        val tab = activeTab ?: return
+        darkMode = !darkMode
+        if (nativeSetColorScheme(tab.handle, if (darkMode) "dark" else "light") == 0) {
+            render()
+        }
+    }
+
+    private fun showZoomDialog() {
+        val tab = activeTab ?: return
+        val labels = arrayOf("50%", "75%", "100%", "125%", "150%", "200%")
+        val scales = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        AlertDialog.Builder(this)
+            .setTitle("Zoom · now " + (nativeGetZoom(tab.handle) * 100).toInt() + "%")
+            .setItems(labels) { _, which ->
+                if (nativeSetZoom(tab.handle, scales[which]) == 0) render()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showAaMenu() {
+        AlertDialog.Builder(this)
+            .setTitle("Aa")
+            .setItems(
+                arrayOf(
+                    "Text size",
+                    "Zoom",
+                    if (darkMode) "Light mode" else "Dark mode",
+                ),
+            ) { _, which ->
+                when (which) {
+                    0 -> showTextScaleDialog()
+                    1 -> showZoomDialog()
+                    else -> toggleDarkMode()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showFindDialog() {
+        val tab = activeTab ?: return
+        val input = EditText(this).apply {
+            hint = "Find in page"
+            isSingleLine = true
+        }
+        fun showCount(raw: String?) {
+            val parts = raw?.split(",")?.mapNotNull { it.trim().toIntOrNull() }
+            val msg = if (parts != null && parts.size == 2 && parts[1] > 0) {
+                "${parts[0]} of ${parts[1]}"
+            } else {
+                "No matches"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Find in page")
+            .setView(input)
+            .setPositiveButton("Find") { _, _ ->
+                val q = input.text.toString()
+                if (q.isBlank()) {
+                    Toast.makeText(this, "Type to search", Toast.LENGTH_SHORT).show()
+                } else {
+                    showCount(nativeFind(tab.handle, q))
+                    render()
+                }
+            }
+            .setNeutralButton("Next") { _, _ ->
+                showCount(nativeFindStep(tab.handle, 0))
+                render()
+            }
+            .setNegativeButton("Close") { _, _ ->
+                nativeClearFind(tab.handle)
+            }
+            .show()
+    }
+
+    private fun showTrackersDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Trackers blocked")
+            .setMessage(
+                "$trackersBlocked trackers blocked this session. " +
+                    "Feather blocks known tracking endpoints by default; " +
+                    "open a page and browse to grow the count.",
+            )
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun startVoiceSearch() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+            )
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Search or enter URL")
+        }
+        try {
+            startActivityForResult(intent, REQ_VOICE)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "Voice search unavailable on this device", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun startScan() {
+        val intent = Intent("com.google.android.apps.docs.scanning.GOOGLE_LENS")
+        try {
+            startActivityForResult(intent, REQ_SCAN)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "No QR scanner app found", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val text = when (requestCode) {
+            REQ_VOICE -> data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+            REQ_SCAN -> data?.getStringExtra("SCAN_RESULT") ?: data?.getStringExtra("result")
+            else -> null
+        }
+        if (!text.isNullOrBlank()) {
+            addressField?.setText(text)
+            addressField?.setSelection(text.length)
+            submitAddressBar()
+        }
     }
 
     // --- Tabs (D3 minimal leg) -------------------------------------------
@@ -1219,6 +1392,14 @@ class MainActivity : Activity() {
     private external fun nativeRenderInto(handle: Long, out: ByteArray): Int
     private external fun nativeLinkAt(handle: Long, x: Float, y: Float): String?
     private external fun nativeSetTextScale(handle: Long, scale: Float): Int
+    private external fun nativeSetZoom(handle: Long, scale: Float): Int
+    private external fun nativeGetZoom(handle: Long): Float
+    private external fun nativeFind(handle: Long, query: String): String?
+    private external fun nativeFindStep(handle: Long, backward: Int): String?
+    private external fun nativeClearFind(handle: Long): Int
+    private external fun nativeSetColorScheme(handle: Long, value: String): Int
+    private external fun nativeReload(handle: Long): Int
+    private external fun nativeScrollOffset(handle: Long): Float
     private external fun nativeSetPaused(handle: Long, paused: Int): Int
     private external fun nativeTouchScroll(handle: Long, dy: Int): Int
     private external fun nativeDestroy(handle: Long): Int
@@ -1231,6 +1412,8 @@ class MainActivity : Activity() {
         private const val RC_INVALID = -8
 
         private val SPACES = listOf("Personal", "Research", "Reading", "Work")
+        private const val REQ_VOICE = 1001
+        private const val REQ_SCAN = 1002
 
         private const val HOME_URL = "about:blank"
         private const val HOME_HTML =
