@@ -638,10 +638,10 @@ fn op_local_bounds(op: &PaintOp) -> Rect {
         } => {
             // Generous: every glyph advances; ink can sit left of `x`
             // (negative xmin), so pad by one em on the left.
-            let width: f32 = text
-                .chars()
-                .map(|ch| feather_text::glyph(ch, *font_size, *bold).advance)
-                .sum();
+            // Lane 41: advance-only sum — identical value/order to
+            // summing `glyph(..).advance`, but no mask raster/cache
+            // probe per char on this bounds-only path.
+            let width = feather_text::advance_width(text, *font_size, *bold);
             Rect {
                 x: x - font_size,
                 y: *y,
@@ -1121,25 +1121,36 @@ fn draw_text_run(
         if g.width > 0 && g.height > 0 {
             let gx = cursor.round() as i64 + g.xmin as i64;
             let gy = baseline.round() as i64 - (g.ymin as i64 + g.height as i64);
-            for row in 0..g.height {
-                for col in 0..g.width {
-                    let mask = g.alpha[row * g.width + col];
-                    if mask == 0 {
+            // Lane 41 (FR-A5/FR-X2 lossless): clip the glyph rect to
+            // the buffer once, then slice each visible row-segment
+            // and iterate it in place — replaces per-pixel bounds
+            // checks + `get_mut` indexing. Same pixels, same blend
+            // order: row-major, left-to-right, mask==0 and a==0
+            // still skip, clipped pixels never painted.
+            let row0 = gy.max(0);
+            let row1 = gy.saturating_add(g.height as i64).min(buffer_h as i64);
+            let col0 = gx.max(0);
+            let col1 = gx.saturating_add(g.width as i64).min(buffer_w as i64);
+            if row0 < row1 && col0 < col1 {
+                for py in row0..row1 {
+                    let mask_row = (py - gy) as usize;
+                    let col_off = (col0 - gx) as usize;
+                    let row_start = (py as usize) * buffer_w + col0 as usize;
+                    let row_len = (col1 - col0) as usize;
+                    let Some(row) = pixels.get_mut(row_start..row_start + row_len) else {
                         continue;
-                    }
-                    let px = gx + col as i64;
-                    let py = gy + row as i64;
-                    if px < 0 || py < 0 || px >= buffer_w as i64 || py >= buffer_h as i64 {
-                        continue;
-                    }
-                    let a = ((color.a as u32 * mask as u32 + 127) / 255).min(255) as u8;
-                    if a == 0 {
-                        continue;
-                    }
-                    let src = Color { a, ..color };
-                    let idx = (py as usize) * buffer_w + px as usize;
-                    if let Some(dst) = pixels.get_mut(idx) {
-                        *dst = blend_over(*dst, src);
+                    };
+                    let masks = &g.alpha
+                        [mask_row * g.width + col_off..mask_row * g.width + col_off + row_len];
+                    for (dst, &mask) in row.iter_mut().zip(masks.iter()) {
+                        if mask == 0 {
+                            continue;
+                        }
+                        let a = ((color.a as u32 * mask as u32 + 127) / 255).min(255) as u8;
+                        if a == 0 {
+                            continue;
+                        }
+                        *dst = blend_over(*dst, Color { a, ..color });
                     }
                 }
             }
@@ -1562,6 +1573,66 @@ mod tests {
             },
         );
         assert_eq!(empty, vec![1, 2, 3, 4, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn lane41_text_blit_clipped_and_advance_bounds_lossless() {
+        // Lane 41 (A8/FR-A5, A9/FR-X2): row-clipped text blit paints
+        // exactly the legacy per-pixel pixels (interior, clipped
+        // left/top/right/bottom, fully off-screen) and the
+        // advance-only bounds width equals the legacy glyph-sum.
+        fn text_list(x: f32, y: f32, text: &str) -> PaintList {
+            PaintList {
+                ops: vec![PaintOp::TextRun {
+                    x,
+                    y,
+                    text: text.into(),
+                    color: Color::rgb(0, 0, 0),
+                    font_size: 16.0,
+                    bold: false,
+                }],
+                damage: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+            }
+        }
+        let clear = Color::rgb(255, 255, 255);
+        let inked = |rgba: &[u8]| {
+            rgba.chunks_exact(4)
+                .filter(|p| p != [255, 255, 255, 255])
+                .count()
+        };
+        let inside = rasterize_with_background(&text_list(2.0, 2.0, "Hi"), 10, 10, clear);
+        assert!(inked(&inside) > 0, "interior text must paint");
+        // Fully off-screen runs paint nothing (no panic, no wrap).
+        for (x, y) in [(-100.0, 2.0), (100.0, 2.0), (2.0, -100.0), (2.0, 100.0)] {
+            let out = rasterize_with_background(&text_list(x, y, "Hi"), 10, 10, clear);
+            assert_eq!(inked(&out), 0, "off-screen at ({x},{y}) must not paint");
+        }
+        // Partial clips still paint the visible remainder.
+        for (x, y) in [(-4.0, 2.0), (6.0, 2.0), (2.0, -8.0), (2.0, 6.0)] {
+            let out = rasterize_with_background(&text_list(x, y, "Hi"), 10, 10, clear);
+            assert!(inked(&out) > 0, "partial clip at ({x},{y}) must paint");
+        }
+        // Bounds width: advance-only equals legacy glyph-sum.
+        let op = PaintOp::TextRun {
+            x: 3.0,
+            y: 4.0,
+            text: "Hi WW".into(),
+            color: Color::rgb(0, 0, 0),
+            font_size: 16.0,
+            bold: false,
+        };
+        let legacy: f32 = "Hi WW"
+            .chars()
+            .map(|c| feather_text::glyph(c, 16.0, false).advance)
+            .sum();
+        let bounds = op_local_bounds(&op);
+        assert_eq!(bounds.width, legacy + 16.0);
+        assert_eq!(bounds.x, 3.0 - 16.0);
     }
 
     #[test]

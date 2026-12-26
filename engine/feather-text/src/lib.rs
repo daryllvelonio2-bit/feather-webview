@@ -131,6 +131,28 @@ fn measure_char(ch: char, font_size_px: f32, bold: bool) -> f32 {
     }
 }
 
+/// Advance width only (lane 41, FR-A6/FR-X2 lossless): sum of
+/// per-char advances without rasterizing/caching any glyph mask.
+/// Identical value and summation order to summing
+/// `glyph(ch, ..).advance` (same font metrics / fallback gains);
+/// the raster cache is never touched, so advance-only callers
+/// (transform hulls) cost one metrics lookup per char instead of
+/// a locked cache probe + mask clone per char.
+pub fn advance_width(text: &str, font_size_px: f32, bold: bool) -> f32 {
+    if !font_size_px.is_finite() || font_size_px <= 0.0 || text.is_empty() {
+        return 0.0;
+    }
+    if let Some(font) = font_for(bold) {
+        return text
+            .chars()
+            .map(|c| font.metrics(c, font_size_px).advance_width)
+            .sum();
+    }
+    text.chars()
+        .map(|c| char_advance_em(c) * font_size_px)
+        .sum()
+}
+
 /// Measure a string's advance width in CSS pixels at `font_size_px`.
 pub fn measure_text(text: &str, font_size_px: f32, bold: bool) -> f32 {
     if !font_size_px.is_finite() || font_size_px <= 0.0 || text.is_empty() {
@@ -622,5 +644,22 @@ mod tests {
         let clusters = grapheme_clusters("a👨‍👩‍👧b");
         assert_eq!(clusters.len(), 3);
         assert_eq!(clusters.concat(), "a👨‍👩‍👧b");
+    }
+
+    #[test]
+    fn lane41_advance_width_matches_glyph_advance_sum() {
+        // Lane 41 (A6/FR-A5, X3/FR-X2): advance_width is the
+        // advance-only sum — bit-identical value and order to
+        // summing glyph(..).advance per char, incl. empty,
+        // spaces, non-ASCII, and degenerate sizes.
+        for text in ["", "Hi", "one two", "WW iii", "café 🦀", "  padded  "] {
+            let legacy: f32 = text.chars().map(|c| glyph(c, 16.0, false).advance).sum();
+            assert_eq!(advance_width(text, 16.0, false), legacy, "text {text:?}");
+            let legacy_b: f32 = text.chars().map(|c| glyph(c, 16.0, true).advance).sum();
+            assert_eq!(advance_width(text, 16.0, true), legacy_b, "bold {text:?}");
+        }
+        assert_eq!(advance_width("Hi", 0.0, false), 0.0);
+        assert_eq!(advance_width("Hi", f32::NAN, false), 0.0);
+        assert_eq!(advance_width("", 16.0, false), 0.0);
     }
 }
