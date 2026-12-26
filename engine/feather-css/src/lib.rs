@@ -3612,7 +3612,7 @@ fn consider<'a>(
 /// needs no `Declaration` clone; lane 49/50: the caller applies the
 /// borrowed pair directly (no per-winner owned temp `Declaration`
 /// + `value.to_string()` copy).
-/// (unless the property itself is remapped — then one small String).
+///   (unless the property itself is remapped — then one small String).
 fn mapped_property_value<'a>(
     direction: Direction,
     decl: &'a Declaration,
