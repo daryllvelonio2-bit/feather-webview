@@ -3597,6 +3597,18 @@ impl WebView {
         self.size
     }
 
+    /// Resize the surface (host rotation/resize leg): updates the
+    /// pixel size used by `render_offscreen` and clears the retained
+    /// link layout (viewport width changed). Zero dimensions are
+    /// ignored (host passes measured sizes only). No reload.
+    pub fn set_size(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 || (width, height) == self.size {
+            return;
+        }
+        self.size = (width, height);
+        self.linked_layout = None;
+    }
+
     /// Configure the host viewport for a form factor (M1, ADR-006):
     /// caps the CSS layout width and sets the device density scale.
     /// `max_css_w = 0` means uncapped; density is clamped to 1.0–4.0.

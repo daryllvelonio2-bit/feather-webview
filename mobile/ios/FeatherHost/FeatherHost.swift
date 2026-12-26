@@ -1,7 +1,8 @@
 // Feather iOS host (P5/M3, ADR-006) — SwiftUI shell over the
 // `feather-ios` C-ABI seam, mirroring the Android MainActivity surface:
 // address bar, back/forward, find, zoom, dark, reload, HTTPS/cookies,
-// downloads, link taps, long-press, pinch, drag scroll, pull-reload.
+// downloads, link taps, long-press, pinch, drag scroll, pull-reload,
+// resize on rotation, Files save for downloads.
 // Links `libfeather_ios.a` (built by the ios-simulator CI job).
 // NOT compiled on Linux — compile proof is the macos-latest CI job.
 
@@ -19,6 +20,7 @@ typealias FeatherHandle = UnsafeMutableRawPointer
 @_silgen_name("feather_current_url") func feather_current_url(_ handle: FeatherHandle?) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("feather_title") func feather_title(_ handle: FeatherHandle?) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("feather_touch_scroll") func feather_touch_scroll(_ handle: FeatherHandle?, _ dy: Float) -> Int32
+@_silgen_name("feather_set_size") func feather_set_size(_ handle: FeatherHandle?, _ w: UInt32, _ h: UInt32) -> Int32
 @_silgen_name("feather_set_zoom") func feather_set_zoom(_ handle: FeatherHandle?, _ scale: Float) -> Int32
 @_silgen_name("feather_get_zoom") func feather_get_zoom(_ handle: FeatherHandle?) -> Float
 @_silgen_name("feather_link_at") func feather_link_at(_ handle: FeatherHandle?, _ x: Float, _ y: Float) -> UnsafeMutablePointer<CChar>?
@@ -71,8 +73,7 @@ final class FeatherTab: ObservableObject {
 
     func resize(_ w: Int, _ h: Int) {
         surfaceWidth = max(w, 1); surfaceHeight = max(h, 1)
-        // Engine surface is fixed at create; host re-creates on rotation
-        // in the app delegate leg (surface resize is a P5 follow-up).
+        _ = feather_set_size(handle, UInt32(surfaceWidth), UInt32(surfaceHeight))
     }
 
     func load(_ target: String) {
@@ -196,6 +197,8 @@ struct FeatherHostView: View {
     @State private var pageImage: UIImage?
     @State private var showingDownloads = false
     @State private var linkMenuURL: String?
+    @State private var lastTapPoint: CGPoint = .zero
+    @State private var longPressWork: DispatchWorkItem?
     @State private var dragAccum: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
 
@@ -212,7 +215,10 @@ struct FeatherHostView: View {
             surface
             controls
         }
-        .onAppear { refreshRender() }
+        .onAppear {
+            tab.resize(Int(UIScreen.main.bounds.width), Int(UIScreen.main.bounds.height))
+            refreshRender()
+        }
         .onChange(of: scenePhase) { _, phase in
             tab.setPaused(phase != .active)
             if phase == .active { refreshRender() }
@@ -233,6 +239,7 @@ struct FeatherHostView: View {
             SimultaneousGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { v in
+                        lastTapPoint = v.startLocation
                         if scrollOffsetIsTop && v.translation.height > 0 {
                             dragAccum += v.translation.height
                             if dragAccum > 72 { dragAccum = 0; tab.reload(); refreshRender() }
@@ -254,10 +261,35 @@ struct FeatherHostView: View {
             guard let u = tab.linkAt(x: pos.x, y: pos.y) else { return }
             navigate(u)
         }
-        .onLongPressGesture(minimumDuration: 0.5) {
-            // Long-press point comes from the tap location tracked by
-            // the drag/tap state; link menu handled in onTap fallback
-            // when a link is hit (context menu below covers desktop).
+        .onLongPressGesture(minimumDuration: 0.5, pressing: { pressing in
+            if pressing {
+                longPressWork?.cancel()
+                let work = DispatchWorkItem {
+                    if let u = tab.linkAt(x: lastTapPoint.x, y: lastTapPoint.y) {
+                        linkMenuURL = u
+                    }
+                }
+                longPressWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+            } else {
+                longPressWork?.cancel()
+                longPressWork = nil
+            }
+        }) {
+            if let u = tab.linkAt(x: lastTapPoint.x, y: lastTapPoint.y) {
+                linkMenuURL = u
+            }
+        }
+        .sheet(isPresented: Binding(get: { linkMenuURL != nil }, set: { if !$0 { linkMenuURL = nil } })) {
+            VStack(alignment: .leading, spacing: 12) {
+                if let u = linkMenuURL {
+                    Text(u).lineLimit(2)
+                    Button("Open") { navigate(u); linkMenuURL = nil }
+                    Button("Copy link") { UIPasteboard.general.string = u; linkMenuURL = nil }
+                    Button("Download") { download(u); linkMenuURL = nil }
+                }
+                Button("Close") { linkMenuURL = nil }
+            }.padding()
         }
         .contextMenu {
             if let u = linkMenuURL {
@@ -337,11 +369,21 @@ struct FeatherHostView: View {
 
     private func download(_ u: String) {
         _ = feather_set_downloads_enabled(tab.handle, 1)
-        if let data = tab.fetchBytes(u) {
-            let name = (u.split(separator: "/").last.map(String.init) ?? "download")
-            _ = name
-            // Save via Files document picker in app leg; bytes proven reachable here.
-            _ = data.count
+        DispatchQueue.global(qos: .background).async {
+            guard let data = tab.fetchBytes(u) else { return }
+            let rawName = (u.split(separator: "/").last.map(String.init) ?? "download")
+            let name = rawName.isEmpty ? "download" : rawName
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try? data.write(to: url, options: .atomic)
+            DispatchQueue.main.async {
+                let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .flatMap { $0.windows }
+                    .first { $0.isKeyWindow }?
+                    .rootViewController?
+                    .present(vc, animated: true)
+            }
         }
     }
 }

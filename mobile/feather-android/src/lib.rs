@@ -680,6 +680,25 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeFetchBytes(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetSize(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    width: jint,
+    height: jint,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        let w = u32::try_from(width).unwrap_or(0);
+        let h = u32::try_from(height).unwrap_or(0);
+        webview.set_size(w, h);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetPaused(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,

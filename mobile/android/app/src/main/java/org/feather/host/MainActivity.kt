@@ -1500,6 +1500,24 @@ class MainActivity : Activity() {
                 imageView?.postDelayed(lp, 500L)
                 return true
             }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Second finger: pinch takes over; cancel tap/scroll intent.
+                longPressRunnable?.let { imageView?.removeCallbacks(it) }
+                longPressRunnable = null
+                dragged = true
+                scaling = true
+                lastTouchRawY = event.rawY
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                // One finger lifted mid-pinch: stay suppressed until
+                // the last finger leaves (ACTION_UP clears `scaling`).
+                longPressRunnable?.let { imageView?.removeCallbacks(it) }
+                longPressRunnable = null
+                dragged = true
+                lastTouchRawY = event.rawY
+                return true
+            }
             MotionEvent.ACTION_MOVE -> {
                 if (event.actionMasked == MotionEvent.ACTION_MOVE) {
                     longPressRunnable?.let { imageView?.removeCallbacks(it) }
@@ -1669,7 +1687,7 @@ class MainActivity : Activity() {
                 if (bytes != null && bytes.isNotEmpty()) {
                     runOnUiThread {
                         if (saveBytesToDownloads(bytes, name)) {
-                            Toast.makeText(this, "Saved $name", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, "Saved $name (${bytes.size} bytes)", Toast.LENGTH_SHORT).show()
                         } else {
                             enqueueDownloadManager(url, name)
                         }

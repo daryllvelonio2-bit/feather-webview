@@ -222,6 +222,18 @@ pub extern "C" fn feather_touch_scroll(handle: *mut c_void, dy: f32) -> c_int {
     })
 }
 
+/// Resize the surface (rotation/resize). Zero dims ignored.
+#[unsafe(no_mangle)]
+pub extern "C" fn feather_set_size(handle: *mut c_void, width: u32, height: u32) -> c_int {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.set_size(width, height);
+        0
+    })
+}
+
 /// Set zoom scale (hosts clamp display-side; engine clamps 0.25-5.0).
 #[unsafe(no_mangle)]
 pub extern "C" fn feather_set_zoom(handle: *mut c_void, scale: f32) -> c_int {

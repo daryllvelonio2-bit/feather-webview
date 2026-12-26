@@ -964,6 +964,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of `feather-ios`/Swift on any Apple target, gesture interplay, MediaStore saves, all Android heads after `7697db5`, X3 protocol. Phone runs `d15b639`; CI `ios-simulator` job remains the compile proof when builds resume.
 - Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator building `feather-ios`), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
 
+### E-072 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (Engine set_size + iOS resize/long-press/Files save + Android pointer guards/progress; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `8e46cdb` (E-071) plus this tick. **NOT verified: zero CI/cargo/gradle/xcodebuild runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean; seam counts (Kotlin externals 29 all resolve, JNI defs 32 inc. pre-existing `nativeRender`/`nativeImeCommit`, iOS C 30 = Swift silgen 30, 0 missing either direction).
+- Result (code landed, unverified): (1) Engine `set_size(w,h)` (zero/no-op guards, clears `linked_layout`) + JNI `nativeSetSize` + C `feather_set_size`; Android applies measured `ImageView` size to all tabs on layout change (`addOnGlobalLayoutListener`); Swift `resize()` calls it (rotation hook on appear). (2) Swift long-press is real (`onLongPressGesture` + tracked tap point + sheet menu Open/Copy/Download) and downloads save fetched bytes to temp then present the share/save sheet (background fetch, no UI-thread block). (3) Android multi-touch hardened (`ACTION_POINTER_DOWN/UP` cancel tap/scroll/long-press, stay suppressed through pinch end) and download completion toasts report saved byte counts. All rows **IN_PROGRESS** \u2014 **no PASS claimed**.
+- NOT verified (honest): compilation of `feather-ios`/Swift/engine/JNI/Kotlin on any target, resize rendering, gesture interplay, Files save sheet, X3 protocol. Phone runs `d15b639`; CI jobs remain the compile proof when builds resume.
+- Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |
