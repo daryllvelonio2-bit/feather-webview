@@ -229,6 +229,33 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeTitle(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeLastError(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw;
+        // the host pairs create/destroy 1:1 and nulls its handle after.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let Some(err) = webview.last_error() else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(err) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeRender(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,

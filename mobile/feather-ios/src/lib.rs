@@ -210,6 +210,26 @@ pub extern "C" fn feather_title(handle: *mut c_void) -> *mut c_char {
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// Last load/navigation error message (owned `char*`, free with `feather_free_string`).
+#[unsafe(no_mangle)]
+pub extern "C" fn feather_last_error(handle: *mut c_void) -> *mut c_char {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from feather_create.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let Some(err) = webview.last_error() else {
+            return std::ptr::null_mut();
+        };
+        string_to_cptr(err.to_owned())
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
 /// Touch-scroll by `dy` CSS px; returns the new offset (i32-cast), or
 /// -1/-2 on bad handle/panic (mirrors JNI nativeTouchScroll).
 #[unsafe(no_mangle)]

@@ -2296,6 +2296,9 @@ pub struct WebView {
     /// C5 downloads toggle (builder `downloads_enabled`, default
     /// `false` = legacy render-everything behavior).
     downloads_enabled: bool,
+    /// Last navigation/load error message (for host error UX);
+    /// cleared when a new load begins.
+    last_error: Option<String>,
 }
 
 impl WebView {
@@ -2373,6 +2376,7 @@ impl WebView {
             pending_ipc: std::collections::HashMap::new(),
             downloads: Vec::new(),
             downloads_enabled: builder.downloads_enabled,
+            last_error: None,
         }
     }
 
@@ -2449,6 +2453,7 @@ impl WebView {
         }
         let handle = LoadHandle(self.next_load_id);
         self.next_load_id += 1;
+        self.last_error = None;
         // Scheme/prefix dispatch below is case-insensitive on the
         // 5–11-byte scheme only (lane 21): no lowercased copy of the
         // whole URL. `contains("://")` was the one whole-string query
@@ -2548,10 +2553,16 @@ impl WebView {
                         fingerprint: detail.clone(),
                     });
                     let blocked_url = requested.clone();
+                    let msg = format!("certificate blocked: {detail}");
+                    self.last_error = Some(msg.clone());
                     let _ = self.load_html_blocked(&detail, &blocked_url);
-                    return Err(Error::Net(format!("certificate blocked: {detail}")));
+                    return Err(Error::Net(msg));
                 }
-                Err(err) => return Err(Error::Net(err.to_string())),
+                Err(err) => {
+                    let msg = err.to_string();
+                    self.last_error = Some(msg.clone());
+                    return Err(Error::Net(msg));
+                }
             }
         };
         self.emit(WebViewEvent::ResponseStarted {
@@ -2590,8 +2601,36 @@ impl WebView {
                 return Ok(());
             }
         }
-        let html = String::from_utf8_lossy(&response.body).into_owned();
         let final_url = response.final_url.clone();
+        let mime = response
+            .content_type
+            .as_deref()
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let html = if mime.starts_with("image/") {
+            let escaped_url = escape_html(&final_url);
+            format!(
+                "<!doctype html><html><head><title>{escaped_url}</title><style>body{{margin:0;background:#111;}}img{{max-width:100%;}}</style></head><body><img src=\"{escaped_url}\" alt=\"Image\"></body></html>"
+            )
+        } else if mime == "text/plain"
+            || mime == "application/json"
+            || mime == "text/javascript"
+            || mime == "application/javascript"
+            || mime == "text/css"
+        {
+            let text = String::from_utf8_lossy(&response.body);
+            let escaped = escape_html(&text);
+            let escaped_url = escape_html(&final_url);
+            format!(
+                "<!doctype html><html><head><title>{escaped_url}</title><style>body{{padding:12px;}}pre{{white-space:pre-wrap;font-size:13px;}}</style></head><body><pre>{escaped}</pre></body></html>"
+            )
+        } else {
+            String::from_utf8_lossy(&response.body).into_owned()
+        };
         // F4 HTTPS-only: an https page that redirects down to
         // plaintext must not render as http. Refuse visibly (block
         // page naming the downgrade) instead of following silently.
@@ -2602,7 +2641,14 @@ impl WebView {
             let detail = format!(
                 "HTTPS-only mode refused an https→http redirect downgrade: {requested} → {final_url}"
             );
+            self.last_error = Some(detail.clone());
             let _ = self.load_html_blocked(&detail, &requested);
+            return Err(Error::Net(detail));
+        }
+        if response.status >= 400 && response.body.is_empty() {
+            let detail = format!("HTTP {}", response.status);
+            self.last_error = Some(detail.clone());
+            let _ = self.load_html_blocked(&detail, &final_url);
             return Err(Error::Net(detail));
         }
         self.load_html(&html, Some(&final_url))
@@ -2744,10 +2790,14 @@ impl WebView {
         // Errors are page errors (FR-B1): logged, never fatal.
         #[cfg(feature = "js")]
         {
+            enum ScriptRef {
+                Inline(String),
+                External(String),
+            }
             fn collect_scripts(
                 doc: &feather_dom::Document,
                 id: feather_dom::NodeId,
-                out: &mut Vec<String>,
+                out: &mut Vec<ScriptRef>,
             ) {
                 // Skip non-executable types (module/json/etc.);
                 // empty/absent/text/javascript types run (B6 leg).
@@ -2757,9 +2807,15 @@ impl WebView {
                         || ty.eq_ignore_ascii_case("text/javascript")
                         || ty.eq_ignore_ascii_case("application/javascript")
                     {
-                        let body = doc.text_content(id);
-                        if !body.trim().is_empty() {
-                            out.push(body);
+                        if let Some(src) = doc.get_attr(id, "src").map(str::trim) {
+                            if !src.is_empty() {
+                                out.push(ScriptRef::External(src.to_owned()));
+                            }
+                        } else {
+                            let body = doc.text_content(id);
+                            if !body.trim().is_empty() {
+                                out.push(ScriptRef::Inline(body));
+                            }
                         }
                     }
                 }
@@ -2767,8 +2823,39 @@ impl WebView {
                     collect_scripts(doc, child, out);
                 }
             }
-            let mut scripts = Vec::new();
-            collect_scripts(&doc, doc.document_node(), &mut scripts);
+            let mut script_refs = Vec::new();
+            collect_scripts(&doc, doc.document_node(), &mut script_refs);
+            let mut scripts = Vec::with_capacity(script_refs.len());
+            if self.javascript_enabled {
+                let page_is_https = starts_with_ignore_case(&url, "https://");
+                for entry in script_refs {
+                    match entry {
+                        ScriptRef::Inline(body) => scripts.push(body),
+                        ScriptRef::External(src) => {
+                            if page_is_https && starts_with_ignore_case(&src, "http://") {
+                                continue; // mixed content blocked (SECURITY §6)
+                            }
+                            #[cfg(feature = "net")]
+                            let fetched = fetch_subresource(
+                                self.loader.as_mut(),
+                                &src,
+                                &url,
+                                self.https_only,
+                                &self.protocol_handlers,
+                            );
+                            #[cfg(not(feature = "net"))]
+                            let fetched = dispatch_protocol(&self.protocol_handlers, &src)
+                                .or_else(|| resolve_file_resource(&src, &url));
+                            if let Some(bytes) = fetched {
+                                let text = String::from_utf8_lossy(&bytes).into_owned();
+                                if !text.trim().is_empty() {
+                                    scripts.push(text);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             self.page_scripts = scripts;
             if self.javascript_enabled && !self.page_scripts.is_empty() {
                 use feather_js::JsEngine as _;
@@ -2793,6 +2880,20 @@ impl WebView {
                         storage_origin_key(&url),
                         self.web_storage.clone(),
                     );
+                // Seed real window.location + viewport dimensions before
+                // page scripts execute (JSON-encoded strings prevent
+                // injection from arbitrary URLs).
+                let origin_json = serde_json::to_string(&storage_origin_key(&url))
+                    .unwrap_or_else(|_| "\"null\"".into());
+                let href_json =
+                    serde_json::to_string(&url).unwrap_or_else(|_| "\"about:blank\"".into());
+                let seed_js = format!(
+                    "(function(h,o,w,ht,d){{var p=h.split('://'),pr=p.length>1?p[0]+':':'about:',rest=p.length>1?p.slice(1).join('://'):'',si=rest.indexOf('/'),au=si>=0?rest.slice(0,si):rest,pa=si>=0?rest.slice(si):'/',qi=pa.indexOf('?'),hi=pa.indexOf('#'),sr=qi>=0?(hi>qi?pa.slice(qi,hi):pa.slice(qi)):'',ha=hi>=0?pa.slice(hi):'',pt=qi>=0?pa.slice(0,qi):(hi>=0?pa.slice(0,hi):pa),hn=au.split(':')[0];globalThis.location={{href:h,origin:o,protocol:pr,host:au,hostname:hn,pathname:pt||'/',search:sr,hash:ha,toString:function(){{return this.href;}}}};globalThis.innerWidth=w;globalThis.innerHeight=ht;globalThis.devicePixelRatio=d;}})({href_json},{origin_json},{},{},{});",
+                    self.css_viewport_width(),
+                    self.size.1,
+                    self.density
+                );
+                let _ = engine.eval(&seed_js);
                 for script in &self.page_scripts {
                     if let Err(e) = engine.eval(script) {
                         tracing::warn!(target: "feather_webview", "page script failed: {e}");
@@ -2806,6 +2907,9 @@ impl WebView {
                             .push_console("error", &format!("page script failed: {e}"));
                     }
                 }
+                let _ = engine.eval(
+                    "if (typeof globalThis.__featherDispatchLifecycle === 'function') globalThis.__featherDispatchLifecycle();",
+                );
                 // B7: adopt script storage mutations, then persist
                 // local areas (never session) when a data_dir is set.
                 self.web_storage = engine
@@ -3363,11 +3467,37 @@ impl WebView {
         self.zoom
     }
 
-    /// Reload the current page.
+    /// Reload the current page. Re-fetches `http(s)://`, `file://`,
+    /// or `data:` documents; for `about:blank` or inline `load_html`
+    /// without a fetchable URL, emits `StartedLoading`.
     pub fn reload(&mut self) {
-        if let Some(url) = self.current_url.clone() {
+        let Some(url) = self.current_url.clone() else {
+            return;
+        };
+        if starts_with_ignore_case(&url, "http://")
+            || starts_with_ignore_case(&url, "https://")
+            || starts_with_ignore_case(&url, "file://")
+            || starts_with_ignore_case(&url, "data:")
+        {
+            #[cfg(feature = "net")]
+            if let Some(loader) = self.loader.as_mut() {
+                loader.clear_cache();
+            }
+            if let Err(err) = self.load_url(&url) {
+                self.last_error = Some(err.to_string());
+                self.emit(WebViewEvent::Error {
+                    kind: ErrorKind::Net,
+                    message: err.to_string(),
+                });
+            }
+        } else {
             self.emit(WebViewEvent::StartedLoading { url });
         }
+    }
+
+    /// Last navigation/load error message, if the most recent load failed.
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
     }
 
     /// Stop the in-flight load.
@@ -3484,9 +3614,7 @@ impl WebView {
                 walk(child, px, py, best);
             }
         }
-        let Some(lay) = self.linked_layout.as_ref() else {
-            return None;
-        };
+        let lay = self.linked_layout.as_ref()?;
         walk(&lay.root, page_x, page_y, &mut best);
         let mut node = best?.0;
         loop {
@@ -5078,6 +5206,13 @@ mod tests {
         assert!(webview.title().is_none());
         assert!(!webview.can_go_back());
         assert!(matches!(webview.load_url(""), Err(Error::InvalidUrl(_))));
+    }
+
+    #[test]
+    fn load_url_records_and_clears_last_error() {
+        let mut wv = WebView::new().expect("build");
+        let _ = wv.load_html("<p>ok</p>", Some("about:blank"));
+        assert!(wv.last_error().is_none());
     }
 
     #[test]

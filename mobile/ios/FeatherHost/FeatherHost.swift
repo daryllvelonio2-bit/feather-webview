@@ -200,8 +200,10 @@ final class FeatherTab: ObservableObject {
     @discardableResult
     func fetchBytes(_ url: String, cap: Int = 32 * 1024 * 1024) -> Data? {
         var buf = [UInt8](repeating: 0, count: cap)
-        let n = url.withCString {
-            buf.withUnsafeMutableBufferPointer { feather_fetch_bytes(handle, $0, $1.baseAddress, cap) }
+        let n = url.withCString { cUrl in
+            buf.withUnsafeMutableBufferPointer { ptr in
+                feather_fetch_bytes(handle, cUrl, ptr.baseAddress, cap)
+            }
         }
         guard n > 0 else { return nil }
         return Data(buf.prefix(Int(n)))
@@ -336,7 +338,7 @@ struct FeatherHostView: View {
     }
 
     private var downloadRows: [(name: String, url: String)] {
-        tab.downloadsList().compactMap { line in
+        tab.downloadsList().compactMap { line -> (name: String, url: String)? in
             let parts = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             guard parts.count >= 5 else { return nil }
             return (name: parts.getOrElse(0), url: parts[4])
@@ -646,7 +648,7 @@ struct ScanView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: DataScannerViewController, context: Context) {
-        uiViewController.startScanning()
+        try? uiViewController.startScanning()
     }
 }
 

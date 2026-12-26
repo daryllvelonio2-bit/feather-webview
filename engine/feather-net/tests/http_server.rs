@@ -466,9 +466,11 @@ fn c6_parse_proxy_rejects_invalid_and_non_http() {
         Err(Error::InvalidProxy)
     ));
     assert!(matches!(
-        feather_net::parse_proxy("socks5://127.0.0.1:1080"),
+        feather_net::parse_proxy("ftp://127.0.0.1:21"),
         Err(Error::InvalidProxy)
     ));
+    let socks = feather_net::parse_proxy("socks5://127.0.0.1:1080").expect("socks5 proxy");
+    assert_eq!(socks.port(), 1080);
     assert_eq!(feather_net::redacted_proxy_uri("not a uri"), None);
 }
 

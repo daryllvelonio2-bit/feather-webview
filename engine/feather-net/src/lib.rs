@@ -103,7 +103,8 @@ pub const DEFAULT_MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// User-Agent sent when the embedder does not supply one.
-pub const DEFAULT_USER_AGENT: &str = "Feather/0.1";
+/// Uses the standard `Mozilla/5.0` prefix while honestly identifying Feather.
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Mobile) Feather/0.2";
 
 /// Default HTTP-cache entry cap (C3; LRU eviction).
 pub const DEFAULT_CACHE_MAX_ENTRIES: usize = 256;
@@ -727,8 +728,27 @@ impl Loader {
                     request = request.header("Cookie", cookie.as_str());
                 }
             }
+            let mut has_accept = false;
+            let mut has_accept_lang = false;
             for (name, value) in extra_headers {
+                if name.eq_ignore_ascii_case("accept") {
+                    has_accept = true;
+                } else if name.eq_ignore_ascii_case("accept-language") {
+                    has_accept_lang = true;
+                }
                 request = request.header(name.as_str(), value.as_str());
+            }
+            // Send baseline browser-compatible headers when callers did
+            // not override them so CDNs/origins return real HTML rather
+            // than rejecting bare clients with 403/406.
+            if !has_accept {
+                request = request.header(
+                    "Accept",
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/*;q=0.8,*/*;q=0.7",
+                );
+            }
+            if !has_accept_lang {
+                request = request.header("Accept-Language", "en-US,en;q=0.9");
             }
             // C3 revalidation: arm the conditional for the first hop
             // only (no redirects yet). `304` handling below requires

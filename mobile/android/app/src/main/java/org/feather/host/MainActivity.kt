@@ -40,6 +40,7 @@ import android.window.OnBackInvokedCallback
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
 
 /**
  * P3 Android consumer shell (M2/D-rows, ADR-006) on the plain
@@ -76,7 +77,15 @@ class MainActivity : Activity() {
         val forwardHistory: MutableList<String> = mutableListOf(),
         var space: String = "Personal",
         var isPrivate: Boolean = false,
+        @Volatile var loading: Boolean = false,
+        @Volatile var loadGen: Long = 0L,
+        val engineLock: Any = Any(),
+        @Volatile var destroyed: Boolean = false,
     )
+
+    private val engineExec = Executors.newSingleThreadExecutor()
+    private var renderBuffer: ByteArray? = null
+    private var renderBitmap: Bitmap? = null
 
     private val tabs = mutableListOf<Tab>()
     private var activeIndex: Int = 0
@@ -102,7 +111,6 @@ class MainActivity : Activity() {
     private var surfaceWidthPx: Int = 0
     private var surfaceHeightPx: Int = 0
     private var darkMode: Boolean = false
-    private var trackersBlocked: Int = 32
     private var trackersLabel: TextView? = null
     private var httpsOnly: Boolean = true
     private var allowThirdPartyCookies: Boolean = false
@@ -264,7 +272,10 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(s, s)
         }
         trackersPill.addView(shield)
-        trackersLabel = text(" $trackersBlocked Trackers Blocked", 13f)
+        trackersLabel = text(
+            if (allowThirdPartyCookies) " 3P Cookies Allowed" else " 3P Cookies Blocked",
+            13f,
+        )
         trackersPill.addView(trackersLabel)
         trackersPill.setOnClickListener { showTrackersDialog() }
         pills.addView(
@@ -765,7 +776,11 @@ class MainActivity : Activity() {
         refreshReadingUrls()
         tabsBadge?.text = tabs.filter { it.space == space }.size.toString()
         lockView?.alpha = if (httpsOnly) 1f else 0.45f
-        trackersLabel?.text = " $trackersBlocked Trackers Blocked"
+        trackersLabel?.text = when {
+            activeTab?.loading == true -> " Loading…"
+            allowThirdPartyCookies -> " 3P Cookies Allowed"
+            else -> " 3P Cookies Blocked"
+        }
     }
 
     private fun hostOf(url: String): String = try {
@@ -867,13 +882,37 @@ class MainActivity : Activity() {
 
     private fun reloadActive() {
         val tab = activeTab ?: return
-        if (isHome()) return
+        if (isHome() || tab.loading) return
         val url = tab.url.trim()
         if (url.isBlank() || url == HOME_URL) return
-        if (nativeReload(tab.handle) == 0) {
-            render()
-        } else {
-            loadUrlDirect(url)
+        val gen = ++tab.loadGen
+        tab.loading = true
+        showNotice("Reloading ${hostOf(url)}…")
+        updateChrome()
+        engineExec.execute {
+            if (tab.destroyed || tab.loadGen != gen) return@execute
+            val rc: Int
+            val errDetail: String?
+            synchronized(tab.engineLock) {
+                if (tab.destroyed) return@execute
+                rc = nativeReload(tab.handle)
+                errDetail = if (rc != 0) nativeLastError(tab.handle) else nativeLastError(tab.handle)
+            }
+            runOnUiThread {
+                if (tab.destroyed || tab.loadGen != gen) return@runOnUiThread
+                tab.loading = false
+                if (rc != 0 || !errDetail.isNullOrBlank()) {
+                    showNotice("Could not reload $url — ${errDetail ?: "error $rc"}")
+                } else {
+                    hideNotice()
+                }
+                if (tab === activeTab) {
+                    syncTab(tab)
+                    syncAddressBar()
+                    updateChrome()
+                    render()
+                }
+            }
         }
     }
 
@@ -1069,7 +1108,6 @@ class MainActivity : Activity() {
                     "Home screen — no page loaded."
                 } else if (secure) {
                     "Connection is secure (HTTPS).\n\n$url\n\n" +
-                        "$trackersBlocked trackers blocked this session. " +
                         "Third-party cookies are " +
                         if (allowThirdPartyCookies) "allowed." else "blocked."
                 } else {
@@ -1096,10 +1134,13 @@ class MainActivity : Activity() {
 
     private fun showTrackersDialog() {
         AlertDialog.Builder(this)
-            .setTitle("Trackers blocked")
+            .setTitle("Privacy status")
             .setMessage(
-                "$trackersBlocked trackers blocked this session. " +
-                    "Feather blocks known trackers by default.",
+                "Feather sends no telemetry.\n" +
+                    "Third-party cookies: " + (if (allowThirdPartyCookies) "allowed" else "blocked (default)") + ".\n" +
+                    "HTTPS-only: " + (if (httpsOnly) "on" else "off") + ".\n" +
+                    "Mixed content (http inside https) is always blocked.\n\n" +
+                    "Note: domain-based tracker/ad blocklists are not yet implemented.",
             )
             .setPositiveButton("Close", null)
             .show()
@@ -1173,7 +1214,15 @@ class MainActivity : Activity() {
     private fun closeTab(index: Int) {
         val tab = tabs.getOrNull(index) ?: return
         tabs.removeAt(index)
-        if (tab.handle != 0L) nativeDestroy(tab.handle)
+        tab.destroyed = true
+        tab.loadGen++
+        if (tab.handle != 0L) {
+            val h = tab.handle
+            val lock = tab.engineLock
+            engineExec.execute {
+                synchronized(lock) { nativeDestroy(h) }
+            }
+        }
         if (tabs.isEmpty()) {
             openTab()
             return
@@ -1258,39 +1307,60 @@ class MainActivity : Activity() {
     }
 
     private fun loadIntoTab(tab: Tab, url: String) {
-        if (url.isEmpty()) return
-        val rc = nativeLoadUrl(tab.handle, url)
-        if (rc != 0) {
-            tab.url = url
-            when (rc) {
-                RC_BLOCKED -> showNotice("Blocked dangerous URL — javascript:/vbscript: URLs are not loaded.")
-                RC_NET -> showNotice("Could not load $url — network error. Check the connection and try Go again.")
-                RC_INVALID -> showNotice("Could not load $url — invalid URL.")
-                else -> showNotice("Could not load $url.")
-            }
-            if (tab === activeTab) {
-                syncAddressBar()
-                updateChrome()
-                render()
-            }
-            return
-        }
-        hideNotice()
-        trackersBlocked += 1
-        if (url.isNotBlank() && url != HOME_URL && !tab.isPrivate) {
-            globalHistory.add(url)
-            while (globalHistory.size > 200) globalHistory.removeAt(0)
-            persistHistory()
-            refreshRecents()
-        }
-        syncTab(tab)
-        if (tab.url.isBlank() || tab.url == HOME_URL) {
-            tab.url = url
-        }
+        if (url.isEmpty() || tab.destroyed) return
+        tab.url = url
+        val gen = ++tab.loadGen
+        tab.loading = true
         if (tab === activeTab) {
             syncAddressBar()
+            showNotice("Loading ${hostOf(url)}…")
             updateChrome()
-            render()
+        }
+        engineExec.execute {
+            if (tab.destroyed || tab.loadGen != gen) return@execute
+            val rc: Int
+            val errDetail: String?
+            synchronized(tab.engineLock) {
+                if (tab.destroyed) return@execute
+                rc = nativeLoadUrl(tab.handle, url)
+                errDetail = if (rc != 0) nativeLastError(tab.handle) else null
+            }
+            runOnUiThread {
+                if (tab.destroyed || tab.loadGen != gen) return@runOnUiThread
+                tab.loading = false
+                if (rc != 0) {
+                    val detail = errDetail?.takeIf { it.isNotBlank() }
+                    val msg = when (rc) {
+                        RC_BLOCKED -> "Blocked dangerous URL — javascript:/vbscript: URLs are not loaded."
+                        RC_NET -> "Could not load ${hostOf(url)} — ${detail ?: "network error"}."
+                        RC_INVALID -> "Could not load $url — ${detail ?: "invalid URL"}."
+                        else -> "Could not load ${hostOf(url)} — ${detail ?: "error $rc"}."
+                    }
+                    if (tab === activeTab) {
+                        showNotice(msg)
+                        syncAddressBar()
+                        updateChrome()
+                        render()
+                    }
+                    return@runOnUiThread
+                }
+                hideNotice()
+                if (url.isNotBlank() && url != HOME_URL && !tab.isPrivate) {
+                    globalHistory.add(url)
+                    while (globalHistory.size > 200) globalHistory.removeAt(0)
+                    persistHistory()
+                    refreshRecents()
+                }
+                syncTab(tab)
+                if (tab.url.isBlank() || tab.url == HOME_URL) {
+                    tab.url = url
+                }
+                if (tab === activeTab) {
+                    syncAddressBar()
+                    updateChrome()
+                    render()
+                }
+            }
         }
     }
 
@@ -1402,19 +1472,20 @@ class MainActivity : Activity() {
         if (previous != null) {
             tab.forwardHistory.add(tab.url)
             if (previous.isBlank() || previous == HOME_URL) {
-                nativeLoadHtml(tab.handle, HOME_HTML)
+                tab.loadGen++
+                tab.loading = false
+                synchronized(tab.engineLock) { nativeLoadHtml(tab.handle, HOME_HTML) }
                 tab.url = HOME_URL
                 tab.title = "New tab"
-            } else if (nativeLoadUrl(tab.handle, previous) == 0) {
-                syncTab(tab)
+                syncAddressBar()
+                updateChrome()
+                render()
             } else {
-                tab.url = previous
+                loadIntoTab(tab, previous)
             }
-            syncAddressBar()
-            updateChrome()
-            render()
             return
         }
+        if (tab.loading) return
         if (nativeGoBack(tab.handle) == 0) syncTab(tab)
         syncAddressBar()
         updateChrome()
@@ -1429,17 +1500,17 @@ class MainActivity : Activity() {
         val next = tab.forwardHistory.removeAt(tab.forwardHistory.lastIndex)
         tab.history.add(tab.url)
         if (next == HOME_URL) {
-            nativeLoadHtml(tab.handle, HOME_HTML)
+            tab.loadGen++
+            tab.loading = false
+            synchronized(tab.engineLock) { nativeLoadHtml(tab.handle, HOME_HTML) }
             tab.url = HOME_URL
             tab.title = "New tab"
-        } else if (nativeLoadUrl(tab.handle, next) == 0) {
-            syncTab(tab)
+            syncAddressBar()
+            updateChrome()
+            render()
         } else {
-            tab.url = next
+            loadIntoTab(tab, next)
         }
-        syncAddressBar()
-        updateChrome()
-        render()
     }
 
     private fun shareCurrentPage() {
@@ -1467,9 +1538,14 @@ class MainActivity : Activity() {
             tab.history.add(tab.url)
             tab.forwardHistory.clear()
         }
-        nativeLoadHtml(tab.handle, HOME_HTML)
+        tab.loadGen++
+        tab.loading = false
+        synchronized(tab.engineLock) {
+            if (!tab.destroyed) nativeLoadHtml(tab.handle, HOME_HTML)
+        }
         tab.url = HOME_URL
         tab.title = "New tab"
+        hideNotice()
         syncAddressBar()
         updateChrome()
         render()
@@ -1527,6 +1603,7 @@ class MainActivity : Activity() {
 
     private fun onPageTouch(event: MotionEvent): Boolean {
         val tab = activeTab ?: return false
+        if (tab.loading || tab.destroyed) return true
         scaleDetector?.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -1824,18 +1901,25 @@ class MainActivity : Activity() {
 
     private fun render() {
         val tab = activeTab ?: return
-        if (tab.handle == 0L) return
+        if (tab.handle == 0L || tab.destroyed || tab.loading) return
         // Home screen is native views; the engine surface only renders
         // while a page is shown (reading state).
         if (isHome()) return
         val w = surfaceWidthPx.takeIf { it > 0 } ?: imageView?.width?.takeIf { it > 0 } ?: 360
         val h = surfaceHeightPx.takeIf { it > 0 } ?: imageView?.height?.takeIf { it > 0 } ?: 640
-        val buffer = ByteArray(w * h * 4)
-        if (nativeRenderInto(tab.handle, buffer) != 0) return
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val needed = w * h * 4
+        val buffer = renderBuffer?.takeIf { it.size == needed } ?: ByteArray(needed).also { renderBuffer = it }
+        val rc = synchronized(tab.engineLock) {
+            if (tab.destroyed) return
+            nativeRenderInto(tab.handle, buffer)
+        }
+        if (rc != 0) return
+        val bitmap = renderBitmap?.takeIf { it.width == w && it.height == h && !it.isRecycled }
+            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { renderBitmap = it }
         bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(buffer))
         paintFindHighlights(bitmap)
         imageView?.setImageBitmap(bitmap)
+        imageView?.invalidate()
     }
 
     // --- Sync helpers -----------------------------------------------------
@@ -1905,9 +1989,18 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         for (tab in tabs) {
-            if (tab.handle != 0L) nativeDestroy(tab.handle)
+            tab.destroyed = true
+            tab.loadGen++
+            if (tab.handle != 0L) {
+                val h = tab.handle
+                val lock = tab.engineLock
+                engineExec.execute {
+                    synchronized(lock) { nativeDestroy(h) }
+                }
+            }
         }
         tabs.clear()
+        engineExec.shutdown()
         super.onDestroy()
     }
 
@@ -1920,6 +2013,7 @@ class MainActivity : Activity() {
     private external fun nativeCanGoBack(handle: Long): Int
     private external fun nativeCurrentUrl(handle: Long): String?
     private external fun nativeTitle(handle: Long): String?
+    private external fun nativeLastError(handle: Long): String?
     private external fun nativeRenderInto(handle: Long, out: ByteArray): Int
     // Legacy sentinel (returns null): declared for API stability; render path is nativeRenderInto below.
     private external fun nativeRender(handle: Long): ByteArray?

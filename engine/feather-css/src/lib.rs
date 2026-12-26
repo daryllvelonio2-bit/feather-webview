@@ -1639,7 +1639,12 @@ pub fn parse_declarations(block: &str) -> Vec<Declaration> {
         let Some(colon) = piece.find(':') else {
             continue; // drop bad declaration, keep the rule
         };
-        let property = piece[..colon].trim().to_ascii_lowercase();
+        let raw_prop = piece[..colon].trim();
+        let property = if raw_prop.starts_with("--") {
+            raw_prop.to_owned()
+        } else {
+            raw_prop.to_ascii_lowercase()
+        };
         if property.is_empty() {
             continue;
         }
@@ -3737,6 +3742,69 @@ fn ua_stylesheet() -> &'static Stylesheet {
 /// inline < author `!important` < inline `!important`, then
 /// specificity `(a,b,c)`, then source order. Inherited properties take
 /// the parent's computed value when not cascaded.
+fn resolve_css_vars(
+    input: &str,
+    vars: &std::collections::HashMap<String, String>,
+    depth: u8,
+) -> String {
+    if depth >= 8 || !input.contains("var(") {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("var(") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 4..];
+        // Find matching closing ')' accounting for nested parens.
+        let mut paren = 1usize;
+        let mut close = None;
+        for (idx, ch) in after.char_indices() {
+            match ch {
+                '(' => paren += 1,
+                ')' => {
+                    paren -= 1;
+                    if paren == 0 {
+                        close = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close_idx) = close else {
+            out.push_str(&rest[pos..]);
+            return out;
+        };
+        let inner = after[..close_idx].trim();
+        // Split top-level comma between name and fallback.
+        let mut p_depth = 0usize;
+        let mut comma = None;
+        for (idx, ch) in inner.char_indices() {
+            match ch {
+                '(' => p_depth += 1,
+                ')' => p_depth = p_depth.saturating_sub(1),
+                ',' if p_depth == 0 => {
+                    comma = Some(idx);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (name, fallback) = match comma {
+            Some(c) => (inner[..c].trim(), Some(inner[c + 1..].trim())),
+            None => (inner, None),
+        };
+        if let Some(val) = vars.get(name) {
+            out.push_str(&resolve_css_vars(val, vars, depth + 1));
+        } else if let Some(fb) = fallback {
+            out.push_str(&resolve_css_vars(fb, vars, depth + 1));
+        }
+        rest = &after[close_idx + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn compute_styles(
     doc: &Document,
     author: &Stylesheet,
@@ -3759,6 +3827,10 @@ pub fn compute_styles(
 
     let mut computed: std::collections::HashMap<NodeId, ComputedStyle> =
         std::collections::HashMap::new();
+    let mut custom_vars: std::collections::HashMap<
+        NodeId,
+        std::sync::Arc<std::collections::HashMap<String, String>>,
+    > = std::collections::HashMap::new();
     for &id in &elements {
         // Lane 27: borrow tag (no per-element String) — ua_display
         // already compares case-insensitively via kw_matches.
@@ -3842,6 +3914,30 @@ pub fn compute_styles(
             order += 1;
         }
 
+        // Collect CSS custom properties (`--*`) for this element,
+        // inheriting parent scope via Arc (zero copy when an element
+        // declares no custom properties).
+        let parent_scope = parent_id.and_then(|p| custom_vars.get(&p)).cloned();
+        let has_own_vars = winners.iter().any(|w| w.decl.property.starts_with("--"));
+        let var_scope = if has_own_vars {
+            let mut map = parent_scope
+                .as_ref()
+                .map(|m| (**m).clone())
+                .unwrap_or_default();
+            for winner in &winners {
+                if winner.decl.property.starts_with("--") {
+                    map.insert(winner.decl.property.clone(), winner.decl.value.clone());
+                }
+            }
+            std::sync::Arc::new(map)
+        } else {
+            parent_scope.unwrap_or_default()
+        };
+        let has_any_vars = !var_scope.is_empty();
+        if has_any_vars {
+            custom_vars.insert(id, std::sync::Arc::clone(&var_scope));
+        }
+
         // Logical longhands map against the element's final cascaded
         // direction, wherever `direction` sits in source order.
         let eff_direction = winners
@@ -3851,12 +3947,17 @@ pub fn compute_styles(
             .and_then(|w| Direction::parse(&w.decl.value))
             .unwrap_or(style.direction);
         for winner in &winners {
+            if winner.decl.property.starts_with("--") {
+                continue;
+            }
             let (property, value) = mapped_property_value(eff_direction, winner.decl);
-            // Lane 50: pass the borrowed slices straight through —
-            // no per-winner `Declaration` + property/value String
-            // copies (the old code allocated both on every winner,
-            // defeating lane 27's borrowed `Cow` remap).
-            apply_declaration(&mut style, property.as_ref(), value, parent_font_size);
+            // Zero-alloc fast path when no `var(...)` is present.
+            if value.contains("var(") {
+                let resolved = resolve_css_vars(value, &var_scope, 0);
+                apply_declaration(&mut style, property.as_ref(), &resolved, parent_font_size);
+            } else {
+                apply_declaration(&mut style, property.as_ref(), value, parent_font_size);
+            }
         }
         computed.insert(id, style);
     }
@@ -5373,5 +5474,22 @@ mod tests {
         assert_eq!(cs.get(&d1).expect("d1").color, Color::rgb(0, 0, 0));
         assert_eq!(cs.get(&d3).expect("d3").font_weight, 700);
         assert_eq!(cs.get(&d1).expect("d1").font_weight, 400);
+    }
+
+    #[test]
+    fn custom_properties_inherit_and_resolve_fallbacks() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let child = doc.append_element(body, "p", vec![]).expect("p");
+        let css = parse_stylesheet(
+            "html { --fgColor: #112233; } p { color: var(--fgColor); background-color: var(--missing, #aabbcc); }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let p = cs.get(&child).expect("p style");
+        assert_eq!(p.color, Color::rgb(0x11, 0x22, 0x33));
+        assert_eq!(p.background_color, Color::rgb(0xaa, 0xbb, 0xcc));
     }
 }
