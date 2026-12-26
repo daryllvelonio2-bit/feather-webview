@@ -6,6 +6,21 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3/A4 inline-text streaming leg (lane 58, lane58-perf-usability, IN_PROGRESS — pending CI, E-055):**
+  `feather-layout` inline runs stream each inline element's subtree
+  text straight into the line buffer via `append_text_content`
+  (lane 38) instead of allocating a throwaway
+  `text_content(child_id)` `String` per inline element and copying
+  it in — the separator-space condition probes the
+  allocation-free `text_content_len` (newly `pub`, additive only).
+  Pushed bytes, join spaces, and node tracking are byte-identical
+  (FR-A3, FR-X2 lossless; pin test
+  `lane58_inline_text_streams_lossless`: nested inline joins,
+  empty inline elements, wrap across inline boundaries). Rows A4
+  stays PASS (follow-up note), X3 stays IN_PROGRESS — no PASS
+  claimed. CI-only verification (no local builds per AGENTS.md
+  §2.2; `cargo fmt` only). Off `origin/main` 07f0a61 (#98 lane-49
+  merged). Prior head: none (fresh leg).
 - **X3/A3 stylesheet-snapshot move leg (lane 54, lane54-perf-usability, IN_PROGRESS — pending CI, E-053; renumbered E-051→E-053 after main E-051 lane-55/E-052 lane-53):**
   `feather-webview` `load_html` now moves the freshly parsed
   `Stylesheet` into the retained `stylesheet_snapshot` field
