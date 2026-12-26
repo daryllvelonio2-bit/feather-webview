@@ -3493,20 +3493,11 @@ fn mapped_property_value<'a>(
     }
 }
 
-fn mapped_declaration(direction: Direction, decl: &Declaration) -> Declaration {
-    let (property, value) = mapped_property_value(direction, decl);
-    Declaration {
-        property: property.into_owned(),
-        value: value.to_string(),
-        important: decl.important,
-    }
-}
-
 /// Expand `inset-inline`/`inset-block` (1-2 lengths) into longhands,
 /// and `border-inline`/`border-block` + per-side logical border
 /// shorthands (`border-inline-start: 2px solid red`) into logical
 /// `border-*-{width,style,color}` longhands (mapped later by
-/// `mapped_declaration`). `inset` itself is a box shorthand over
+/// `mapped_property_value`). `inset` itself is a box shorthand over
 /// physical sides; logical forms are handled here so rollover order
 /// in the cascade is preserved.
 fn expand_logical_inset_border(property: &str, value: &str, important: bool) -> Vec<Declaration> {
