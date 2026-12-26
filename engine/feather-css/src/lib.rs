@@ -4178,8 +4178,10 @@ mod tests {
         // `Vec<char>`). Outputs must stay identical to the old per-char
         // loops, including trim/empty rules:
         // - `split_top_level_commas` pushes the trimmed part at EVERY
-        //   top-level comma (even ""), keeps a non-empty trailing part,
-        //   and never splits inside parens;
+        //   top-level comma (even ""), keeps a non-empty trailing part
+        //   (a trailing comma's empty tail is dropped by the legacy
+        //   `!cur.trim().is_empty()` guard), and never splits inside
+        //   parens;
         // - `tokenize_ws_paren` keeps paren-internal whitespace in the
         //   token and emits no empty tokens;
         // - selector/list parsing keeps bracket/paren contents intact
@@ -4188,7 +4190,7 @@ mod tests {
         assert_eq!(split_top_level_commas("a,b"), vec!["a", "b"]);
         assert_eq!(split_top_level_commas(" a , b "), vec!["a", "b"]);
         assert_eq!(split_top_level_commas(",a"), vec!["", "a"]);
-        assert_eq!(split_top_level_commas("a,"), vec!["a", ""]);
+        assert_eq!(split_top_level_commas("a,"), vec!["a"]);
         assert_eq!(split_top_level_commas("f(a,b),c"), vec!["f(a,b)", "c"]);
         assert_eq!(
             split_top_level_commas("héllo,wörld"),
