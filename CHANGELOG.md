@@ -6,6 +6,24 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3/C3-F3 borrowed loader-key + top-host leg (lane 59, lane59-perf-usability, IN_PROGRESS — pending CI, E-057; renumbered E-056→E-057 after main E-056 lane-56):**
+  `feather-net` cache/redirect keys now compare a parsed `Url` to
+  stored keys in place (`url_str_equals_without_fragment`: the
+  first `#` in the serialized URL is the fragment delimiter, since
+  raw `#` in path/query is percent-encoded) instead of cloning the
+  whole `Url` and reserializing (`clone` + `set_fragment(None)` +
+  `to_string()`) per cache get, validator peek, 304 peek, redirect
+  hop, and revalidation removal; `strip_fragment` itself becomes a
+  borrowed-prefix copy with no `Url` clone. The chain top-host and
+  the jar's first-party `set_from_headers`/`cookie_header_for`
+  wrappers borrow the host instead of building owned `String`
+  copies that the allow path never reads. Cache hit/stale/304,
+  redirect-loop, final-URL, and cookie store/send behavior are
+  byte-identical (FR-C3, FR-F3, FR-X2 lossless; pin test
+  `lane59_borrowed_fragment_key_and_top_host_lossless`). Rows
+  C3/F3/X3 stay IN_PROGRESS — no PASS claimed. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt`
+  only). Off `origin/main` ce2eaf8 (#101 lane-52 merged).
 - **X3/A3 stylesheet-snapshot move leg (lane 54, lane54-perf-usability, IN_PROGRESS — pending CI, E-053; renumbered E-051→E-053 after main E-051 lane-55/E-052 lane-53):**
   `feather-webview` `load_html` now moves the freshly parsed
   `Stylesheet` into the retained `stylesheet_snapshot` field

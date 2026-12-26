@@ -94,7 +94,17 @@ IDs: FR-A (render) FR-B (JS) FR-C (network) FR-D (shell) FR-E (embed) FR-F (secu
   revalidation attempt). Same gate decisions, vary keys, arming
   headers, and freshness/LRU accounting (FR-C3, FR-X2 lossless;
   pin `lane47_vary_scan_and_validator_peek_lossless`); C3 stays
-  IN_PROGRESS, no PASS (E-046).
+  IN_PROGRESS, no PASS (E-046). **Lane-59 loader-key follow-up:**
+  cache/redirect keys compare a parsed `Url` to stored keys in
+  place (`url_str_equals_without_fragment`, first `#` = fragment
+  delimiter in serialized URLs) instead of cloning the `Url` and
+  reserializing per cache get/validator peek/304 peek/redirect
+  hop/removal, and the chain top-host plus the jar's first-party
+  `set_from_headers`/`cookie_header_for` wrappers borrow the host
+  instead of building owned copies never read on the allow path
+  (FR-C3/FR-F3, FR-X2 lossless; pin
+  `lane59_borrowed_fragment_key_and_top_host_lossless`); C3/F3
+  stay IN_PROGRESS, no PASS (E-057; renumbered E-056→E-057 after main E-056 lane-56).
 
 ## Shell (P3) — `browser/` app only; implemented via engine public API (FR-E/§1.1)
 > Shell acceptance criteria apply to the `feather-browser` app, never to engine
