@@ -1853,12 +1853,7 @@ mod tests {
         let joined = joined_texts(p).join(" ");
         assert_eq!(joined, "alpha bravo charlie delta");
         // Oracle: the same paragraph flattened via text_content.
-        let p_node = doc
-            .children_of(doc.document_node())
-            .iter()
-            .copied()
-            .find(|&id| doc.tag_name(id).eq_ignore_ascii_case("p"))
-            .expect("p node");
+        let p_node = doc.find_first_by_tag("p").expect("p node");
         let oracle_text = doc.text_content(p_node);
         let oracle: Vec<&str> = oracle_text.split_whitespace().collect();
         assert_eq!(oracle.join(" "), joined);
