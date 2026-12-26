@@ -6,6 +6,22 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3 DOM text_content exact-size leg (lane 38, feat/perf-lane38-nextleg42, IN_PROGRESS — pending CI):**
+  `feather-dom` `text_content()` now exact-sizes its result with a
+  no-allocation counting walk (`text_content_len`, text payloads
+  only, saturating) and collects into one allocation, instead of
+  geometric growth from empty on every call (title, `<style>`/
+  `<script>` collection, inline layout, reader/find walks). New
+  additive `append_text_content(id, out) -> usize` streams a
+  subtree's text straight into a caller buffer (used by
+  `feather-webview` `<style>` collection — no intermediate String
+  per style element). Bytes, document order, and comment/doctype
+  exclusion are byte-identical (FR-A2, FR-X2 lossless; pin test
+  `lane38_text_content_exact_and_streaming_lossless`). No public
+  signature changed (`api_freeze.rs` untouched). Rows A2 (PASS,
+  unchanged) / X3 stay as-is — X3 IN_PROGRESS, no PASS claimed.
+  CI-only verification (no local builds per AGENTS.md §2.2;
+  `cargo fmt` only).
 - **X3 CSS selector/value tokenizer borrowed-range leg (lane 35, perf/lane35-fresh, IN_PROGRESS — pending CI, E-039):**
   `parse_selector`, `parse_selector_list`, `split_top_level_commas`,
   and `tokenize_ws_paren` in `feather-css` now iterate
