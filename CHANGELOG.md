@@ -6,7 +6,15 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
-- **X3 DOM/text allocation leg (lane 29, lane29-perf-usability, IN_PROGRESS — pending CI, E-036):**
+- **Lane-30 feather-js bridge perf leg (feat/perf-lane30-js-bridge, IN_PROGRESS — pending CI, E-038):**
+  capped bridge queues (`ipc_queue`/`ipc_push_queue`/`console_messages`)
+  move from `Vec` + `remove(0)` to `VecDeque` + `pop_front` (FIFO,
+  drop-oldest, exactly-once drains preserved); storage ops borrow the
+  page origin instead of cloning it per op; `console_text` streams
+  into one buffer. Behavior unchanged (FR-X2 lossless); B7/E2/E3/H3/X3
+  stay IN_PROGRESS — no PASS claimed. CI-only verification (no local
+  builds per AGENTS.md §2.2; `cargo fmt` only).
+- **X3 DOM/text allocation leg (lane 29, lane29-perf-usability, IN_PROGRESS — pending CI, E-037):**
   `feather-dom` `dump()` streams every node directly into one
   pre-sized buffer (was one `format!` String per node/attribute
   plus a `"  ".repeat` indent allocation per node) and

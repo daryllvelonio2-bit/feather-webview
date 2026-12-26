@@ -19,7 +19,7 @@ use boa_engine::{
     Context, JsNativeError, JsResult, JsValue, NativeFunction,
 };
 use feather_dom::{Document, NodeData, NodeId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -219,19 +219,19 @@ pub struct DomBridge {
     /// each method through the F2 sandbox policy, forwards granted
     /// ones as `WebViewEvent::Ipc`, and resolves the page promise
     /// via `queue_ipc_result`.
-    ipc_queue: Mutex<Vec<(u64, String, String)>>,
+    ipc_queue: Mutex<VecDeque<(u64, String, String)>>,
     /// Host→JS pushes waiting for the page's `window.feather.onInvoke`
     /// registration (E2): (method, JSON text). Queued when no handler
     /// is installed yet; flushed on registration and on the next
     /// host turn.
-    ipc_push_queue: Mutex<Vec<(String, String)>>,
+    ipc_push_queue: Mutex<VecDeque<(String, String)>>,
     /// E3/H3 console capture (FR-E2, FR-B1 logging part): page
     /// `console.*` calls + script errors queued by the JS natives,
     /// drained by the host (`feather-webview` forwards them as
     /// `WebViewEvent::Console`). `(level, text)` where level is
     /// `log|info|warn|error`. In-memory only, capped so a hostile
     /// page looping `console.log` cannot grow host memory.
-    console_messages: Mutex<Vec<(String, String)>>,
+    console_messages: Mutex<VecDeque<(String, String)>>,
 }
 
 impl DomBridge {
@@ -325,15 +325,21 @@ impl DomBridge {
         *s = storage;
     }
 
+    fn page_origin_locked(&self) -> std::sync::MutexGuard<'_, String> {
+        self.page_origin.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn storage_get(&self, local: bool, key: &str) -> Option<String> {
-        let origin = self.page_origin();
+        let origin_guard = self.page_origin_locked();
+        let origin: &str = &origin_guard;
         let guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
         let areas = if local { &guard.local } else { &guard.session };
-        areas.get(&origin).and_then(|a| a.get(key).cloned())
+        areas.get(origin).and_then(|a| a.get(key).cloned())
     }
 
     fn storage_set(&self, local: bool, key: String, value: String) -> Result<(), &'static str> {
-        let origin = self.page_origin();
+        let origin_guard = self.page_origin_locked();
+        let origin: &str = &origin_guard;
         let mut guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
         // Compute both quota projections from immutable borrows
         // BEFORE taking the mutable area borrow (E0502 otherwise:
@@ -341,12 +347,12 @@ impl DomBridge {
         // needs `guard.local`).
         let area_usage = guard
             .local_or_session(local)
-            .get(&origin)
+            .get(origin)
             .map(WebStorage::usage)
             .unwrap_or(0);
         let replaced = guard
             .local_or_session(local)
-            .get(&origin)
+            .get(origin)
             .and_then(|a| a.get(&key))
             .map(|old| old.chars().count())
             .unwrap_or(0);
@@ -365,50 +371,63 @@ impl DomBridge {
         } else {
             &mut guard.session
         };
-        areas.entry(origin).or_default().insert(key, value);
+        // Entry API needs an owned key only on the vacant branch:
+        // a hit reuses the stored String without cloning the origin.
+        match areas.get_mut(origin) {
+            Some(area) => {
+                area.insert(key, value);
+            }
+            None => {
+                let mut area = StorageArea::new();
+                area.insert(key, value);
+                areas.insert(origin.to_owned(), area);
+            }
+        }
         Ok(())
     }
 
     fn storage_remove(&self, local: bool, key: &str) {
-        let origin = self.page_origin();
+        let origin_guard = self.page_origin_locked();
+        let origin: &str = &origin_guard;
         let mut guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
         let areas = if local {
             &mut guard.local
         } else {
             &mut guard.session
         };
-        if let Some(area) = areas.get_mut(&origin) {
+        if let Some(area) = areas.get_mut(origin) {
             area.remove(key);
         }
     }
 
     fn storage_clear(&self, local: bool) {
-        let origin = self.page_origin();
+        let origin_guard = self.page_origin_locked();
+        let origin: &str = &origin_guard;
         let mut guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
         let areas = if local {
             &mut guard.local
         } else {
             &mut guard.session
         };
-        if let Some(area) = areas.get_mut(&origin) {
+        if let Some(area) = areas.get_mut(origin) {
             area.clear();
         }
     }
 
     fn storage_key(&self, local: bool, index: usize) -> Option<String> {
-        let origin = self.page_origin();
+        let origin_guard = self.page_origin_locked();
+        let origin: &str = &origin_guard;
         let guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
         let areas = if local { &guard.local } else { &guard.session };
-        areas
-            .get(&origin)
-            .and_then(|a| a.keys().nth(index).cloned())
+        areas.get(origin).and_then(|a| a.keys().nth(index).cloned())
     }
 
     fn storage_len(&self, local: bool) -> usize {
-        let origin = self.page_origin();
+        let origin_guard = self.page_origin_locked();
+        let origin: &str = &origin_guard;
         let guard = self.storage.lock().unwrap_or_else(|e| e.into_inner());
         let areas = if local { &guard.local } else { &guard.session };
-        areas.get(&origin).map(|a| a.len()).unwrap_or(0)
+        areas.get(origin).map(|a| a.len()).unwrap_or(0)
     }
 
     // ---- IPC (E2, API-SPEC §3/§4) ----
@@ -420,16 +439,16 @@ impl DomBridge {
     pub fn push_ipc(&self, id: u64, method: &str, args_json: &str) {
         let mut guard = self.ipc_queue.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() >= MAX_QUEUED_IPC {
-            guard.remove(0);
+            guard.pop_front();
         }
-        guard.push((id, method.to_owned(), args_json.to_owned()));
+        guard.push_back((id, method.to_owned(), args_json.to_owned()));
     }
 
     /// Drain queued page→host invokes in emission order (exactly
     /// once). Returns `(id, method, JSON args text)` triples.
     pub fn drain_ipc(&self) -> Vec<(u64, String, String)> {
         let mut guard = self.ipc_queue.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *guard)
+        guard.drain(..).collect()
     }
 
     /// Number of queued (undrained) page→host invokes.
@@ -459,9 +478,9 @@ impl DomBridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if guard.len() >= MAX_QUEUED_IPC {
-            guard.remove(0);
+            guard.pop_front();
         }
-        guard.push((method.to_owned(), args_json.to_owned()));
+        guard.push_back((method.to_owned(), args_json.to_owned()));
     }
 
     /// Drain queued host→JS pushes in emission order (exactly once).
@@ -470,7 +489,7 @@ impl DomBridge {
             .ipc_push_queue
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *guard)
+        guard.drain(..).collect()
     }
 
     /// Queue an IPC result for delivery to the page: on the next
@@ -518,21 +537,20 @@ impl DomBridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if queue.len() >= MAX_QUEUE {
-            queue.remove(0);
+            queue.pop_front();
         }
-        queue.push((level, text));
+        queue.push_back((level, text));
     }
 
     /// Drain queued console messages in emission order (E3/H3):
     /// the host forwards each as a console event after the eval
     /// that produced it. Drains exactly once (queue is emptied).
     pub fn drain_console(&self) -> Vec<(String, String)> {
-        std::mem::take(
-            &mut *self
-                .console_messages
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        )
+        let mut guard = self
+            .console_messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.drain(..).collect()
     }
 }
 
@@ -1132,13 +1150,20 @@ fn storage_length(
 /// into host-visible text (`"hello" 42`, run 51799753249 variant);
 /// unwrap strings first, mirroring `arg_dom_string`/`value_to_json`.
 fn console_text(args: &[JsValue]) -> String {
-    args.iter()
-        .map(|value| match value.as_string() {
-            Some(s) => s.to_std_string_escaped(),
-            None => value.display().to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    // Streamed join (lane 30): was one owned String per arg plus a
+    // Vec plus a join allocation. Single buffer, same space joins,
+    // same string-unquoting + Display fallback per arg.
+    let mut out = String::new();
+    for (i, value) in args.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        match value.as_string() {
+            Some(s) => out.push_str(&s.to_std_string_escaped()),
+            None => out.push_str(&value.display().to_string()),
+        }
+    }
+    out
 }
 
 fn console_log(
@@ -2151,5 +2176,75 @@ mod tests {
             engine.eval("localStorage.getItem('k')").expect("eval"),
             "\"a-value\""
         );
+    }
+
+    #[test]
+    fn lane30_bounded_queues_and_borrowed_origin_preserve_order() {
+        // Lane 30 perf pin: VecDeque bounded queues keep FIFO +
+        // drop-oldest semantics identical to the old Vec remove(0)
+        // path, and borrowed-origin storage ops resolve to the
+        // same partition (FR-X2 lossless).
+        let bridge = DomBridge::new();
+        for i in 0..(MAX_QUEUED_IPC + 5) {
+            bridge.push_ipc(i as u64, &format!("m{i}"), "{}");
+        }
+        let drained = bridge.drain_ipc();
+        assert_eq!(drained.len(), MAX_QUEUED_IPC);
+        assert_eq!(drained[0].1, "m5");
+        assert_eq!(
+            drained[MAX_QUEUED_IPC - 1].1,
+            format!("m{}", MAX_QUEUED_IPC + 4)
+        );
+        assert!(bridge.drain_ipc().is_empty());
+
+        for i in 0..(MAX_QUEUED_IPC + 3) {
+            bridge.push_ipc_push(&format!("p{i}"), "[]");
+        }
+        let pushes = bridge.drain_ipc_pushes();
+        assert_eq!(pushes.len(), MAX_QUEUED_IPC);
+        assert_eq!(pushes[0].0, "p3");
+
+        // Borrowed-origin storage: same get/set/remove/key/len
+        // results as the cloned-origin path, incl. vacant-origin
+        // creation and quota-free overwrite.
+        bridge.set_page_origin_and_storage(
+            "https://lane30.example".to_owned(),
+            WebStorage::default(),
+        );
+        assert_eq!(bridge.storage_get(true, "k"), None);
+        bridge
+            .storage_set(true, "k".to_owned(), "v1".to_owned())
+            .expect("set");
+        bridge
+            .storage_set(true, "k".to_owned(), "v2".to_owned())
+            .expect("overwrite");
+        assert_eq!(bridge.storage_get(true, "k").as_deref(), Some("v2"));
+        assert_eq!(bridge.storage_len(true), 1);
+        assert_eq!(bridge.storage_key(true, 0).as_deref(), Some("k"));
+        bridge.storage_remove(true, "k");
+        assert_eq!(bridge.storage_len(true), 0);
+        // Session partition is independent at the same origin.
+        bridge
+            .storage_set(false, "k".to_owned(), "s".to_owned())
+            .expect("session set");
+        assert_eq!(bridge.storage_get(false, "k").as_deref(), Some("s"));
+        assert_eq!(bridge.storage_get(true, "k"), None);
+    }
+
+    #[test]
+    fn lane30_console_text_streamed_join_matches_legacy() {
+        // Streamed console join must byte-match the old
+        // collect+join: strings unquoted, space separator, no
+        // trailing space on a single arg.
+        let mut engine = BoaEngine::new();
+        engine
+            .eval("console.log('a', 1, true, null); console.log('only')")
+            .expect("eval console");
+        let bridge = engine.bridge();
+        let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+        let drained = guard.drain_console();
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0].1, "a 1 true null");
+        assert_eq!(drained[1].1, "only");
     }
 }
