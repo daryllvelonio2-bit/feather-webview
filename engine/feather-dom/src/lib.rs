@@ -133,14 +133,21 @@ impl Document {
     /// the JS bridge to hand the page document to Boa and adopt
     /// mutations back (FR-B2 round-trip).
     pub fn clone_without_listeners(&self) -> Self {
-        let mut doc = Self::new();
-        doc.arena.clear();
-        doc.listeners.clear();
+        // Lane 29 (A2/FR-A2, X3/FR-X2 lossless): pre-size both
+        // arenas to the source length so the bridge round-trip
+        // performs one allocation per arena instead of geometric
+        // growth reallocations. Payload clones are unchanged
+        // (tag/attr/text strings deep-copy identically); listener
+        // semantics unchanged (empty per node, counts = arena).
+        let mut doc = Self {
+            arena: Vec::with_capacity(self.arena.len()),
+            listeners: Vec::with_capacity(self.listeners.len()),
+            version: self.version,
+        };
         for node in &self.arena {
             doc.arena.push(node.clone());
             doc.listeners.push(Vec::new());
         }
-        doc.version = self.version;
         doc
     }
 }
@@ -469,7 +476,13 @@ impl Document {
 
     /// Indented tree dump (tests / `--dump-dom`; DATA-MODEL §8).
     pub fn dump(&self) -> String {
-        let mut out = String::new();
+        // Lane 29 (A2/FR-A2, X3/FR-X2 lossless): stream every node
+        // straight into `out` (pre-sized below) instead of one
+        // `format!` String per node/attribute plus a `"  ".repeat`
+        // indent allocation per node. Output is byte-identical:
+        // depth = 2 spaces, doctype/element/attr/text/comment
+        // shapes and `{:?}` text rendering unchanged.
+        let mut out = String::with_capacity(self.arena.len().saturating_mul(24).max(64));
         self.dump_node(self.document_node(), 0, &mut out);
         out
     }
@@ -478,24 +491,40 @@ impl Document {
         let Ok(node) = self.node(id) else {
             return;
         };
-        let indent = "  ".repeat(depth);
+        for _ in 0..depth {
+            out.push_str("  ");
+        }
         match &node.data {
             NodeData::Document => out.push_str("#document\n"),
             NodeData::Doctype(name) => {
-                out.push_str(&format!("{indent}<!doctype {name}>\n"));
+                out.push_str("<!doctype ");
+                out.push_str(name);
+                out.push_str(">\n");
             }
             NodeData::Element(el) => {
-                out.push_str(&format!("{indent}<{}", el.tag));
+                out.push('<');
+                out.push_str(&el.tag);
                 for (name, value) in &el.attrs {
-                    out.push_str(&format!(" {name}=\"{value}\""));
+                    out.push(' ');
+                    out.push_str(name);
+                    out.push_str("=\"");
+                    out.push_str(value);
+                    out.push('"');
                 }
                 out.push_str(">\n");
             }
             NodeData::Text(text) => {
-                out.push_str(&format!("{indent}{text:?}\n"));
+                // `{:?}` on the text is the legacy dump rendering;
+                // write it streaming via a formatter-free path is
+                // not available for `str`, so keep the debug escape
+                // but append it without an indent temp String.
+                use std::fmt::Write as _;
+                let _ = writeln!(out, "{text:?}");
             }
             NodeData::Comment(text) => {
-                out.push_str(&format!("{indent}<!--{text}-->\n"));
+                out.push_str("<!--");
+                out.push_str(text);
+                out.push_str("-->\n");
             }
         }
         // Borrowed iteration (lane 15 perf): cloning `children`
@@ -630,5 +659,61 @@ mod tests {
         assert!(dump.contains("<html>"));
         assert!(dump.contains("<title>"));
         assert!(dump.contains("\"Hi\""));
+    }
+
+    #[test]
+    fn lane29_dump_and_clone_without_listeners_lossless() {
+        // Lane 29 (A2/FR-A2, X3/FR-X2): streamed dump is
+        // byte-identical to the legacy per-node format! shapes,
+        // and the pre-sized clone carries payloads/version with
+        // empty listeners (no listeners carried, counts match).
+        let mut doc = Document::new();
+        let doctype = doc
+            .append_child(0, NodeData::Doctype("html".into()))
+            .expect("doctype");
+        let _ = doctype;
+        let div = doc
+            .append_element(
+                0,
+                "div",
+                vec![("id".into(), "main".into()), ("hidden".into(), "".into())],
+            )
+            .expect("div");
+        let p = doc.append_element(div, "p", vec![]).expect("p");
+        doc.append_text(p, "a \"quoted\" \\ text").expect("text");
+        let comment = doc
+            .append_child(div, NodeData::Comment("note".into()))
+            .expect("comment");
+        let _ = comment;
+        doc.add_event_listener(
+            div,
+            "click",
+            false,
+            Box::new(|ev: &mut Event| ev.prevent_default()),
+        )
+        .expect("listener");
+
+        // Byte-exact legacy dump (indent = 2*depth spaces).
+        let expected = concat!(
+            "#document\n",
+            "  <!doctype html>\n",
+            "  <div id=\"main\" hidden=\"\">\n",
+            "    <p>\n",
+            "      \"a \\\"quoted\\\" \\\\ text\"\n",
+            "    <!--note-->\n",
+        );
+        assert_eq!(doc.dump(), expected);
+
+        let mut cloned = doc.clone_without_listeners();
+        assert_eq!(cloned.node_count(), doc.node_count());
+        assert_eq!(cloned.version(), doc.version());
+        assert_eq!(cloned.dump(), expected);
+        assert_eq!(cloned.text_content(div), doc.text_content(div));
+        assert_eq!(cloned.get_attr(div, "ID"), Some("main"));
+        // Listeners are not carried: dispatching on the clone hits
+        // no handler, so default is not prevented there.
+        let mut ev = Event::new("click", true);
+        cloned.dispatch_event(div, &mut ev).expect("dispatch");
+        assert!(!ev.default_prevented);
     }
 }

@@ -6,7 +6,7 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
-- **Lane-30 feather-js bridge perf leg (feat/perf-lane30-js-bridge, IN_PROGRESS — pending CI, E-036):**
+- **Lane-30 feather-js bridge perf leg (feat/perf-lane30-js-bridge, IN_PROGRESS — pending CI, E-038):**
   capped bridge queues (`ipc_queue`/`ipc_push_queue`/`console_messages`)
   move from `Vec` + `remove(0)` to `VecDeque` + `pop_front` (FIFO,
   drop-oldest, exactly-once drains preserved); storage ops borrow the
@@ -14,6 +14,26 @@ RELEASE.md.
   into one buffer. Behavior unchanged (FR-X2 lossless); B7/E2/E3/H3/X3
   stay IN_PROGRESS — no PASS claimed. CI-only verification (no local
   builds per AGENTS.md §2.2; `cargo fmt` only).
+- **X3 DOM/text allocation leg (lane 29, lane29-perf-usability, IN_PROGRESS — pending CI, E-037):**
+  `feather-dom` `dump()` streams every node directly into one
+  pre-sized buffer (was one `format!` String per node/attribute
+  plus a `"  ".repeat` indent allocation per node) and
+  `clone_without_listeners()` pre-sizes both arenas (was geometric
+  growth from `Self::new()` + clear/push). `feather-text` glyph
+  masks now live in `Arc<[u8]>` so a cache hit / insert is a
+  header-only clone sharing one allocation (was a deep `Vec<u8>`
+  copy per call), and `directional_runs`/`grapheme_clusters`
+  pre-size each run/cluster `String` (was per-char `to_string` +
+  growth). Dump bytes, clone payloads/version/listener-empty
+  semantics, glyph metrics/masks, run boundaries, and cluster
+  folding are byte-identical (FR-A2/FR-A5/FR-G4, FR-X2 lossless).
+  Rows A2/A6/G4/X3 stay IN_PROGRESS — no PASS claimed. CI-only
+  verification (no local builds per AGENTS.md §2.2; `cargo fmt`
+  only). CI fix (run 51873386123): the glyph-cache insert path now
+  returns the existing entry instead of overwriting it when a
+  concurrent call wins the race, so all callers for a key share one
+  mask allocation (`Arc::ptr_eq` pin) with identical metrics/mask
+  bytes; follow-up CI NOT verified.
 - **X3 CSS cascade borrowed-declarations leg (lane 27, feat/perf-lane27-text-layout, IN_PROGRESS — pending CI):**
   `compute_styles` in `feather-css` no longer clones every matching
   declaration, the full parent `ComputedStyle`, or the element tag
