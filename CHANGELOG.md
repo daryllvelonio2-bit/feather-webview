@@ -83,6 +83,21 @@ RELEASE.md.
   `lane40_stylesheet_scanner_borrowed_slices_lossless`). Rows A9/X3
   stay IN_PROGRESS — no PASS claimed. CI-only verification (no local
   builds per AGENTS.md §2.2; `cargo fmt` only).
+- **X3 CSS compound-selector borrowed-byte leg (lane 39, lane39-perf-usability, IN_PROGRESS — pending CI, E-044):**
+  `parse_compound` in `feather-css` no longer collects a `Vec<char>`
+  (one 4-byte cell per char) plus a scratch `String` per
+  identifier/attr/nth-arg: it scans raw bytes and borrows idents as
+  `&str` slices of the input (syntax bytes are ASCII, so they can
+  never occur inside a multi-byte scalar; non-ASCII ident bytes end
+  or fail an ident exactly as before), and `parse_selector` keeps
+  each compound as a borrowed `&str` range instead of copying it
+  into an owned `String`. Only the `Compound` fields themselves
+  (lowercased tag/names, stripped nth-arg) are owned copies now.
+  Fields, specificity, invalid-selector `None` paths, and cascade
+  matching are byte-identical (FR-A2, FR-X2 lossless; pin test
+  `lane39_parse_compound_borrowed_bytes_lossless`). Rows A3/A9/X3
+  stay IN_PROGRESS — no PASS claimed. CI-only verification (no local
+  builds per AGENTS.md §2.2; `cargo fmt` only).
 - **X3 CSS selector/value tokenizer borrowed-range leg (lane 35, perf/lane35-fresh, IN_PROGRESS — pending CI, E-039):**
   `parse_selector`, `parse_selector_list`, `split_top_level_commas`,
   and `tokenize_ws_paren` in `feather-css` now iterate

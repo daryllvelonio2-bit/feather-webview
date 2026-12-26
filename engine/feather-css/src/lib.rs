@@ -1967,53 +1967,78 @@ fn compound_specificity(c: &Compound) -> (u32, u32, u32) {
     (ids, cls, types)
 }
 
+/// Byte offset of `needle` in `haystack[from..]`, or `None`.
+/// ASCII needles only — callers pass syntax bytes that can never
+/// occur inside a multi-byte scalar, so slices at the returned
+/// offset stay on char boundaries.
+fn memchr_byte(haystack: &[u8], from: usize, needle: u8) -> Option<usize> {
+    haystack[from..]
+        .iter()
+        .position(|&b| b == needle)
+        .map(|p| p + from)
+}
+
 /// Parse one compound selector such as `div.card#main[a=b]:first-child`.
 fn parse_compound(text: &str) -> Option<Compound> {
-    let chars: Vec<char> = text.chars().collect();
+    // Lane 39 (perf, lossless): work on raw bytes + `&str` slices of
+    // `text` instead of collecting a `Vec<char>` (one 4-byte cell per
+    // char) plus a scratch `String` per identifier/attr/nth-arg.
+    // Ident chars, `[`/`]`/`(`/`)`/`:`/`#`/`.`/quote markers and the
+    // ASCII trim set are all ASCII, so they can never occur inside a
+    // multi-byte scalar and every byte offset used as a slice bound
+    // sits on a char boundary — non-ASCII identifier bytes simply
+    // end (or fail) an ident exactly as the char loop did. Idents are
+    // borrowed slices; the only owned copies are the `Compound`
+    // fields themselves (tag/name/pseudo lowercased in place, nth arg
+    // spaces stripped into one owned `String` as before).
+    let bytes = text.as_bytes();
     let mut i = 0;
     let mut tag: Option<String> = None;
     let mut ids = Vec::new();
     let mut classes = Vec::new();
     let mut attrs = Vec::new();
     let mut pseudos = Vec::new();
-    let read_ident = |chars: &[char], i: &mut usize| -> String {
+    // Explicit `fn` item (not a closure): the returned slice borrows
+    // from `text`, so its lifetime must be tied to `text` alone --
+    // a closure with two input refs gets the wrong elided lifetime
+    // (CI run 51878724125: "lifetime may not live long enough").
+    fn read_ident<'t>(bytes: &[u8], text: &'t str, i: &mut usize) -> &'t str {
         let start = *i;
-        while *i < chars.len()
-            && (chars[*i].is_ascii_alphanumeric() || chars[*i] == '-' || chars[*i] == '_')
+        while *i < bytes.len()
+            && (bytes[*i].is_ascii_alphanumeric() || bytes[*i] == b'-' || bytes[*i] == b'_')
         {
             *i += 1;
         }
-        chars[start..*i].iter().collect()
-    };
+        &text[start..*i]
+    }
     // Optional leading type or universal.
-    if i < chars.len() && chars[i] == '*' {
+    if i < bytes.len() && bytes[i] == b'*' {
         tag = Some("*".to_string());
         i += 1;
-    } else if i < chars.len() && (chars[i].is_ascii_alphabetic() || chars[i] == '_') {
-        tag = Some(read_ident(&chars, &mut i).to_ascii_lowercase());
+    } else if i < bytes.len() && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+        tag = Some(read_ident(bytes, text, &mut i).to_ascii_lowercase());
     }
-    while i < chars.len() {
-        match chars[i] {
-            '#' => {
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' => {
                 i += 1;
-                let name = read_ident(&chars, &mut i);
+                let name = read_ident(bytes, text, &mut i);
                 if name.is_empty() {
                     return None;
                 }
-                ids.push(name);
+                ids.push(name.to_string());
             }
-            '.' => {
+            b'.' => {
                 i += 1;
-                let name = read_ident(&chars, &mut i);
+                let name = read_ident(bytes, text, &mut i);
                 if name.is_empty() {
                     return None;
                 }
-                classes.push(name);
+                classes.push(name.to_string());
             }
-            '[' => {
-                let close = chars[i..].iter().position(|&c| c == ']')? + i;
-                let inner: String = chars[i + 1..close].iter().collect();
-                let inner = inner.trim();
+            b'[' => {
+                let close = memchr_byte(bytes, i, b']')?;
+                let inner = text[i + 1..close].trim();
                 if let Some(eq) = inner.find('=') {
                     let name = inner[..eq].trim().to_ascii_lowercase();
                     let val = inner[eq + 1..]
@@ -2031,27 +2056,23 @@ fn parse_compound(text: &str) -> Option<Compound> {
                 }
                 i = close + 1;
             }
-            ':' => {
+            b':' => {
                 i += 1;
-                if i < chars.len() && chars[i] == ':' {
+                if i < bytes.len() && bytes[i] == b':' {
                     return None; // pseudo-elements land P3+
                 }
-                let name = read_ident(&chars, &mut i).to_ascii_lowercase();
+                let name = read_ident(bytes, text, &mut i).to_ascii_lowercase();
                 match name.as_str() {
                     "first-child" => pseudos.push(Pseudo::FirstChild),
                     "last-child" => pseudos.push(Pseudo::LastChild),
                     "hover" => pseudos.push(Pseudo::Hover),
                     "nth-child" => {
                         // Expect `(...)`.
-                        if i >= chars.len() || chars[i] != '(' {
+                        if i >= bytes.len() || bytes[i] != b'(' {
                             return None;
                         }
-                        let close = chars[i..].iter().position(|&c| c == ')')? + i;
-                        let arg: String = chars[i + 1..close]
-                            .iter()
-                            .collect::<String>()
-                            .to_ascii_lowercase();
-                        let arg = arg.trim().replace(' ', "");
+                        let close = memchr_byte(bytes, i, b')')?;
+                        let arg = text[i + 1..close].to_ascii_lowercase().replace(' ', "");
                         pseudos.push(parse_nth(&arg)?);
                         i = close + 1;
                     }
@@ -2115,9 +2136,15 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
     // per compound). Bracket/paren depth is tracked per char exactly
     // as before, so compound boundaries (which always sit at depth 0)
     // and the emitted trimmed slices are identical.
-    #[derive(Debug, Clone, PartialEq)]
-    enum Piece {
-        Compound(String),
+    // Lane 39 (perf, lossless): keep each piece's compound as a
+    // borrowed `&str` range of `text` instead of copying it into an
+    // owned `String` that `parse_compound` then re-collects into a
+    // `Vec<char>`. The normalization pass is unchanged (pieces are
+    // moved, never re-scanned); only the final owned copy inside
+    // `parse_compound`'s fields remains.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Piece<'a> {
+        Compound(&'a str),
         Comb(Combinator),
     }
     let mut pieces: Vec<Piece> = Vec::new();
@@ -2154,7 +2181,7 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
                 if let Some(s) = start {
                     let part = text[s..idx].trim();
                     if !part.is_empty() {
-                        pieces.push(Piece::Compound(part.to_string()));
+                        pieces.push(Piece::Compound(part));
                     }
                     start = None;
                 }
@@ -2169,7 +2196,7 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
                 if let Some(s) = start {
                     let part = text[s..idx].trim();
                     if !part.is_empty() {
-                        pieces.push(Piece::Compound(part.to_string()));
+                        pieces.push(Piece::Compound(part));
                     }
                     start = None;
                 }
@@ -2188,7 +2215,7 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
     if let Some(s) = start {
         let part = text[s..].trim();
         if !part.is_empty() {
-            pieces.push(Piece::Compound(part.to_string()));
+            pieces.push(Piece::Compound(part));
         }
     }
     // Normalize: collapse `Comb(Descendant)` next to explicit combinators.
@@ -2224,7 +2251,7 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
     for piece in norm {
         match piece {
             Piece::Compound(s) => {
-                let compound = parse_compound(&s)?;
+                let compound = parse_compound(s)?;
                 let cs = compound_specificity(&compound);
                 specificity.0 += cs.0;
                 specificity.1 += cs.1;
@@ -4380,6 +4407,111 @@ mod tests {
             .expect("pulse");
         let (opacity, _affine) = sample_animation(&anim, kf, 1.0, 500.0).expect("sample");
         assert!((opacity - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lane39_parse_compound_borrowed_bytes_lossless() {
+        // Lane 39 (feather-css perf, FR-X2 lossless): `parse_compound`
+        // no longer collects a `Vec<char>` (and `parse_selector` no
+        // longer copies each compound into an owned `String` for it to
+        // re-collect) — it scans raw bytes and borrows idents as
+        // `&str` slices of the input. `Compound` fields, specificity,
+        // and end-to-end cascade matching must stay byte-identical,
+        // including: nth-child args with spaces/case, attr name
+        // lowercasing + quoted-value trim, universal/type lowercasing,
+        // multibyte rejection inside an ident (non-ASCII byte ends
+        // the ident, then fails the compound) and inside attr values
+        // (kept verbatim), and every None path (empty id/class/attr
+        // name, unclosed `[`/`(`, pseudo-element `::`, unknown
+        // pseudo, trailing garbage).
+        let full = parse_selector("DIV.card#main[data-X='a b']:nth-child(2N + 1)").expect("full");
+        assert_eq!(full.parts.len(), 1);
+        let c = &full.parts[0].0;
+        assert_eq!(c.tag.as_deref(), Some("div"));
+        assert_eq!(c.ids, vec!["main".to_string()]);
+        assert_eq!(c.classes, vec!["card".to_string()]);
+        assert_eq!(
+            c.attrs,
+            vec![("data-x".to_string(), Some("a b".to_string()))]
+        );
+        assert_eq!(c.pseudos, vec![Pseudo::NthChild(2, 1)]);
+        assert_eq!(full.specificity, (1, 3, 1));
+        // Universal + bare type: tag normalization unchanged.
+        assert_eq!(
+            parse_selector("*").expect("universal").parts[0]
+                .0
+                .tag
+                .as_deref(),
+            Some("*")
+        );
+        assert_eq!(
+            parse_selector("SPAN").expect("type").parts[0]
+                .0
+                .tag
+                .as_deref(),
+            Some("span")
+        );
+        // Attr presence-only + unquoted value; ws trimmed, name lowered.
+        let a = parse_selector("[ DATA-X ]").expect("attr presence");
+        assert_eq!(a.parts[0].0.attrs, vec![("data-x".to_string(), None)]);
+        let a = parse_selector("[ href = /x ]").expect("attr value");
+        assert_eq!(
+            a.parts[0].0.attrs,
+            vec![("href".to_string(), Some("/x".to_string()))]
+        );
+        // Multibyte attr value kept verbatim (bytes never split a scalar).
+        let a = parse_selector("[href='héllo']").expect("attr multibyte");
+        assert_eq!(
+            a.parts[0].0.attrs,
+            vec![("href".to_string(), Some("héllo".to_string()))]
+        );
+        // nth-child variants.
+        assert_eq!(
+            parse_selector(":nth-child(odd)").expect("odd").parts[0]
+                .0
+                .pseudos,
+            vec![Pseudo::NthChild(2, 1)]
+        );
+        assert_eq!(
+            parse_selector(":nth-child( -n+3 )")
+                .expect("neg step")
+                .parts[0]
+                .0
+                .pseudos,
+            vec![Pseudo::NthChild(-1, 3)]
+        );
+        assert_eq!(
+            parse_selector(":first-child:hover").expect("pseudos").parts[0]
+                .0
+                .pseudos,
+            vec![Pseudo::FirstChild, Pseudo::Hover]
+        );
+        // None paths (must stay None, never panic on multibyte input).
+        for bad in [
+            "#",
+            ".",
+            "[]",
+            "[=x]",
+            "[href",
+            ":nth-child",
+            ":nth-child(2n",
+            "::before",
+            ":wobble",
+            "div!",
+            "dív",
+            "divé",
+            "#café",
+        ] {
+            assert_eq!(parse_selector(bad), None, "selector {bad}");
+        }
+        // End-to-end: cascade matching unchanged once compounds parse.
+        let (doc, _body, div) = doc_with_div(vec![("data-x".into(), "1".into())], "x");
+        let css = parse_stylesheet(
+            "div[data-x='1']:first-child { color: purple; } div { color: blue; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        assert_eq!(cs.get(&div).expect("div").color, Color::rgb(128, 0, 128));
     }
 
     #[test]
