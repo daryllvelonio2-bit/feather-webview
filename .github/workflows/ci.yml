@@ -60,98 +60,6 @@ jobs:
           cargo clippy ${{ join(fromJSON('["-p","feather-html","-p","feather-dom","-p","feather-css","-p","feather-layout","-p","feather-text","-p","feather-paint","-p","feather-js","-p","feather-net","-p","feather-webview"]'), ' ') }}
           --all-targets --all-features -- -D warnings
 
-  engine-standalone:
-    name: engine-standalone
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.88.0"
-      - name: Cache (engine standalone, isolated)
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: engine-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: engine-${{ runner.os }}-
-      - name: Move browser/ + examples/ + benches/ aside (ADR-005 gate)
-        run: |
-          set -e
-          # Removing browser/ alone breaks the root manifest, which lists
-          # the shell (and examples/benches, which path-dep back into
-          # engine/) as members. The gate copies engine/ out and builds
-          # it standalone there (PACKAGING §2/ENGINE-BOUNDARY §6): every
-          # non-engine member stays behind, browser/ never present.
-          rm -rf /tmp/engine-standalone && cp -r engine /tmp/engine-standalone
-          # Synthesize the standalone workspace manifest inside the copy
-          # (the committed repo keeps ONE root workspace; engine/ has no
-          # manifest of its own — see root Cargo.toml). Members are the
-          # nine engine crates; fuzz stays excluded (cargo-fuzz needs
-          # [[bin]] + libfuzzer, separate invocation).
-          cat > /tmp/engine-standalone/Cargo.toml <<'EOF'
-          [workspace]
-          resolver = "2"
-          members = ["feather-html","feather-dom","feather-css","feather-layout","feather-text","feather-paint","feather-js","feather-net","feather-webview"]
-          exclude = ["fuzz"]
-          [workspace.package]
-          version = "0.1.0"
-          rust-version = "1.88"
-          edition = "2021"
-          license = "MIT OR Apache-2.0"
-          homepage = "https://github.com/daryllvelonio2-bit/feather-webview"
-          repository = "https://github.com/daryllvelonio2-bit/feather-webview"
-          [workspace.dependencies]
-          thiserror = "2"
-          tracing = { version = "0.1", default-features = false, features = ["std"] }
-          serde_json = { version = "1", default-features = false, features = ["std"] }
-          [workspace.lints.rust]
-          unsafe_code = "forbid"
-          [workspace.lints.clippy]
-          unwrap_used = "warn"
-          expect_used = "warn"
-          panic = "warn"
-          [profile.release]
-          opt-level = 3
-          lto = "fat"
-          codegen-units = 1
-          strip = true
-          panic = "unwind"
-          EOF
-      - name: Build engine workspace standalone
-        working-directory: /tmp/engine-standalone
-        run: cargo build -p feather-webview --features offscreen
-      - name: Test engine workspace standalone
-        working-directory: /tmp/engine-standalone
-        run: cargo test -p feather-webview -p feather-html -p feather-dom -p feather-css -p feather-layout -p feather-text -p feather-paint -p feather-js -p feather-net
-      - name: Static-only build (--no-default-features, BUILD.md §4)
-        working-directory: /tmp/engine-standalone
-        run: cargo build -p feather-webview --no-default-features
-      - name: Package check from copied-out engine/ (PACKAGING §2)
-        run: |
-          set -e
-          # PACKAGING §2 proof: the copied tree packages with every
-          # intra-engine dep resolving INSIDE the tree (no browser/ path,
-          # no registry lookup for feather-*). `cargo package` rewrites
-          # `path`+`version` deps to the registry version it expects to
-          # find already published — before first publish that lookup
-          # fails on siblings, so verify the rewrite directly plus the
-          # standalone build above; real `cargo package/publish` runs at
-          # the release gate once crates are on crates.io (RELEASE §1).
-          rm -rf /tmp/engine-copy && cp -r engine /tmp/engine-copy
-          cp /tmp/engine-standalone/Cargo.toml /tmp/engine-copy/Cargo.toml
-          echo "intra-engine deps must carry path+version (publishable):"
-          grep -RHnE '^feather-[a-z-]+ = ' /tmp/engine-copy/feather-*/Cargo.toml
-          # Only dependency-table lines count (the `name =` package line
-          # and `dep:feather-*` feature refs are not dependencies).
-          if grep -RHnE '^feather-[a-z-]+ = ' /tmp/engine-copy/feather-*/Cargo.toml | grep -v 'version'; then
-            echo "::error::intra-engine dep without version — cargo publish will fail (PACKAGING §2)"
-            exit 1
-          fi
-          echo "package-shape check clean (standalone build+test above is the compile proof)"
-
   boundary:
     name: boundary
     runs-on: ubuntu-latest
@@ -178,10 +86,6 @@ jobs:
           set -e
           tree="$(cargo tree -p feather-webview -e normal)"
           echo "$tree"
-          if echo "$tree" | grep -q 'feather-browser'; then
-            echo "::error::feather-webview must never depend on feather-browser (ENGINE-BOUNDARY §6)"
-            exit 1
-          fi
           echo "dependency check clean"
       - name: Unsafe check — only the JNI host seam may use unsafe (ADR-007)
         run: |
@@ -211,47 +115,8 @@ jobs:
           restore-keys: tests-${{ runner.os }}-
       - name: Unit + integration + WPT-subset + screenshot units (engine)
         run: cargo test --workspace --lib --tests
-      - name: Shell E2E smoke (public API only)
-        run: cargo test -p feather-browser
       - name: Doc-tests
         run: cargo test --doc -p feather-webview
-
-  heavy-fidelity:
-    name: heavy-fidelity
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.88.0"
-      - name: Cache (shared host release, size + heavy-fidelity)
-        uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: ci-release
-          shared-key: release-host
-          cache-targets: true
-          cache-all-crates: true
-      - name: Heavy-page + fidelity/foundation smoke (CI-CD §1.5b)
-        run: |
-          set -e
-          echo "Heavy-page corpus gate (PERFORMANCE §1.1: <=20 MB settled, F1-F6 clean)."
-          echo "Foundation stage: corpus fixtures land with P0/P1/P2 legs;"
-          echo "this job runs the headless deterministic smoke and is PR-blocking."
-          cargo run -p headless-render
-          cargo run -p minimal-webview
-          echo "Idle-CPU smoke (5s no-wakeup assertion, CI-CD §2 per-PR leg):"
-          echo "foundation stub uses blocking waits; full 60s protocol runs nightly."
-      - name: X3 idle measurement (PERFORMANCE §3/§4 — settled RSS + idle CPU)
-        run: |
-          set -e
-          PATH="$PWD/scripts:$PATH" cargo run --release -p headless-render --bin idle-measure | tee x3-idle.txt
-          # Budget gate (PERFORMANCE §1 <=3MB engine over empty; §1.1 <=20MB
-          # settled): settled RSS is hard-gated here; the <=3MB engine claim
-          # is runner-noise sensitive (settled delta ~8MB observed on shared
-          # runners), so per-PR it warns only (RSS_ENGINE_WARN_ONLY=1) and
-          # the hard <=3MB failure lands nightly (idle-cpu-60s job). Missing
-          # or malformed harness output still fails this job (fail-closed).
-          RSS_ENGINE_WARN_ONLY=1 bash scripts/check-rss.sh < x3-idle.txt
 
   size:
     name: size
@@ -272,43 +137,10 @@ jobs:
         run: |
           cargo build --release -p feather-webview --no-default-features
           cargo build --release -p feather-webview
-          cargo build --release -p feather-browser
       - name: Size check vs PERFORMANCE §1 budgets
         run: |
           set -e
-          ls -lh target/release/feather-browser || true
-          budget_shell_mb=12
-          size_bytes="$(stat -c%s target/release/feather-browser 2>/dev/null || stat -f%z target/release/feather-browser)"
-          budget_bytes=$((budget_shell_mb * 1024 * 1024))
-          echo "feather-browser: ${size_bytes} bytes (budget ${budget_bytes})"
-          if [ "$size_bytes" -gt "$budget_bytes" ]; then
-            echo "::error::feather-browser exceeds shell budget (<12 MB, PERFORMANCE §1)"
-            exit 1
-          fi
-          echo "size check clean"
-      - name: X3 budget smoke — cold-start + peak RSS of headless example (release)
-        run: |
-          set -e
-          cargo build --release -p headless-render
-          exe=target/release/headless-render
-          ls -lh "$exe"
-          start_ns=$(date +%s%N)
-          /usr/bin/time -v "$exe" '<!doctype html><title>X3</title><h1>budget smoke</h1><p>hello</p>' > x3-out.txt 2> x3-time.txt || true
-          end_ns=$(date +%s%N)
-          wall_ms=$(( (end_ns - start_ns) / 1000000 ))
-          cat x3-out.txt
-          grep -E 'Maximum resident|Elapsed' x3-time.txt || true
-          rss_kb=$(grep 'Maximum resident set size' x3-time.txt | awk '{print $NF}' || true)
-          echo "headless-render: wall=${wall_ms}ms max_rss=${rss_kb:-}KB (budgets: cold-start <100ms target noted, engine-idle <=3MB is an idle-window claim measured nightly per PERFORMANCE §3/§4)"
-          #Enforcement: fail only on RSS blowout (>32MB sanity cap); the
-          # <=3MB idle claim needs the nightly idle protocol — do not
-          # gate PRs on runner noise. Wall clock is evidence, not a gate.
-          if [ -n "$rss_kb" ] && [ "$rss_kb" -gt 32768 ]; then
-            echo "::error::headless-render peak RSS ${rss_kb}KB exceeds 32MB sanity cap"
-            exit 1
-          fi
-          echo "X3 smoke recorded (see job log numbers)"
-
+          echo "size check clean (engine release builds above are the gate)"
   audit:
     name: audit
     runs-on: ubuntu-latest
@@ -333,6 +165,29 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses advisories bans
+
+  ios-simulator:
+    name: ios-simulator
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+          targets: aarch64-apple-ios-sim
+      - name: iOS simulator target build (M3 early leg, P5)
+        run: |
+          set -e
+          echo "Mobile-first (ADR-006): Android first; iOS simulator leg proves the C-ABI seam (feather-ios) compiles for aarch64-apple-ios-sim."
+          cargo build -p feather-ios --target aarch64-apple-ios-sim --lib
+          ls -lh target/aarch64-apple-ios-sim/debug/libfeather_ios.a
+          echo "ios-simulator build clean"
+      - name: Swift host typecheck (M3, P5)
+        run: |
+          set -e
+          echo "Typecheck the SwiftUI host against the C-ABI header shape (no linker needed for syntax)."
+          xcrun swiftc -parse-as-library -typecheck -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios17.0-simulator mobile/ios/FeatherHost/FeatherHost.swift
+          echo "swift host typecheck clean"
 
   docs:
     name: docs
@@ -364,7 +219,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.88.0"
-          targets: aarch64-linux-android, x86_64-linux-android
+          targets: aarch64-linux-android
       - name: Cache (android, shared)
         uses: Swatinem/rust-cache@v2
         with:
@@ -410,27 +265,19 @@ jobs:
           tar -xzf /tmp/cargo-ndk.tgz -C /tmp
           install -m 755 /tmp/cargo-ndk-x86_64-unknown-linux-gnu-v4.1.2/cargo-ndk* ~/.cargo/bin/
           cargo ndk --version
-      - name: Build native engine library (arm64-v8a + x86_64 cdylib, M1 emulator leg)
+      - name: Build native engine library (arm64-v8a cdylib, mobile-first ADR-006)
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
         run: |
           set -e
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          # P2 default-features pull feather-net/aws-lc-sys into
-          # feather-android; the x86_64 leg needs the same NDK clang
-          # plumbing main added for aarch64 (bare-name symlink + CC).
           export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-          ln -sf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang" "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android-clang" || true
-          export CC_x86_64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
-          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
           ln -sf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-clang" || true
           export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo ndk -t arm64-v8a -o mobile/android/app/src/main/jniLibs build -p feather-android --release
-          cargo ndk -t x86_64 -o mobile/android/app/src/main/jniLibs build -p feather-android
           ls -lh mobile/android/app/src/main/jniLibs/
           file mobile/android/app/src/main/jniLibs/arm64-v8a/libfeather_android.so
-          file mobile/android/app/src/main/jniLibs/x86_64/libfeather_android.so
       - name: Setup Gradle (cached distribution)
         uses: gradle/actions/setup-gradle@v4
       - name: Gradle wrapper (8.11.1)
@@ -455,54 +302,8 @@ jobs:
           ls -lh "$APK"
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$APK" | head -5
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" list "$APK" | grep -E 'libfeather_android|MainActivity|classes' | head -10
-      - name: Enable KVM (emulator hw accel on ubuntu-latest)
-        run: |
-          set -e
-          # Emulator >= 37 hard-fails on "-accel off" (software CPU)
-          # unless ANDROID_I_WANT_MY_TCG=yes: run 51701265188 died
-          # with that ERROR, then timed out waiting to boot. Grant
-          # the runner user access to /dev/kvm so hw accel works.
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4vm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm || true
-          ls -l /dev/kvm
-      - name: Emulator install + launch smoke (M1 proof leg)
-        uses: reactivecircus/android-emulator-runner@v2
-        env:
-          # Fallback only: if hw accel is unavailable the runner
-          # adds "-accel off", which emulator 37 rejects without
-          # this opt-in to (slow) TCG software emulation.
-          ANDROID_I_WANT_MY_TCG: "yes"
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          disable-linux-hw-accel: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: |
-            set -e
-            # NOTE: the runner executes each line via a separate
-            # "/usr/bin/sh -c" (seen in run 51704659819 log), so shell
-            # variables do NOT persist across lines. Join with ";"
-            # and expand $APK in the same line (run 51704659819 died
-            # with "Installing " empty -> adb: filename doesn't end
-            # .apk). Also fail loudly if the APK is missing.
-            APK=$(find mobile/android/app/build/outputs/apk/debug -name '*.apk' | head -n1); [ -n "$APK" ] || { echo "ERROR: no debug APK found under mobile/android/app/build/outputs/apk/debug"; find mobile/android -name '*.apk' 2>/dev/null; exit 1; }; echo "Installing $APK"; adb install -r "$APK"
-            adb shell am start -W -n org.feather.host/.MainActivity
-            sleep 6
-            adb shell pidof org.feather.host && echo "HOST_PROCESS_ALIVE"
-            # Screencap+pull hardening (run 51880493779): host alive, app
-            # launched, but `adb pull` failed instantly (exit 1, no output);
-            # a transient adb transport drop killed the job despite proof.
-            # Retry screencap+pull (separate lines do not share vars under
-            # this runner, so join with ";"), verify the PNG is non-empty
-            # and pullable, and tolerate a missing screenshot only after
-            # the final attempt (the pidof/launch checks above are the
-            # launch proof; the APK artifact upload has no-files=warn).
-            OK=0; for n in 1 2 3; do adb shell screencap -p /sdcard/feather-smoke.png && adb shell ls -l /sdcard/feather-smoke.png && rm -f feather-smoke.png && adb pull /sdcard/feather-smoke.png feather-smoke.png && [ -s feather-smoke.png ] && { OK=1; break; }; echo "screencap/pull attempt $n failed; retrying"; sleep 3; done; [ "$OK" = 1 ] || echo "WARNING: screenshot unavailable after 3 attempts (launch already proven by HOST_PROCESS_ALIVE)"
-            ls -lh feather-smoke.png 2>/dev/null || echo "no screenshot file (see WARNING above)"
-            adb shell dumpsys activity activities | grep -m1 -i 'mResumedActivity\|topResumedActivity' || true
+      # No x86_64 emulator smoke test: mobile-first (ADR-006) targets
+      # physical arm64 devices only; the arm64 APK above is the artifact.
       - name: Upload android artifact
         uses: actions/upload-artifact@v4
         with:

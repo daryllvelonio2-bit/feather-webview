@@ -127,8 +127,9 @@ fn freeze_builder_full_construction_and_fields() {
     // with the host opt-in.
     assert!(!defaults.downloads_enabled(), "C5 defaults off");
     assert!(defaults.downloads().is_empty());
-    // C6 validation: non-http/invalid URIs refused, never echoed.
-    assert!(ProxyConfig::new("socks5://127.0.0.1:1080").is_err());
+    // C6 validation: non-http/socks or empty URIs refused, never echoed.
+    assert!(ProxyConfig::new("ftp://127.0.0.1:21").is_err());
+    assert!(ProxyConfig::new("socks5://127.0.0.1:1080").is_ok());
     assert!(ProxyConfig::new("").is_err());
     // C3 freeze lock: default caps (256 entries); setter + clear
     // round-trip without panicking (loader-backed under `net`).

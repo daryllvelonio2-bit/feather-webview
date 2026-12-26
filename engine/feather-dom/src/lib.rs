@@ -376,6 +376,25 @@ impl Document {
         }
     }
 
+    /// Remove attribute `name` from an element node, bumping `version`
+    /// if it existed. Returns `false` for non-element/stale nodes.
+    pub fn remove_attr(&mut self, id: NodeId, name: &str) -> bool {
+        let Ok(node) = self.node_mut(id) else {
+            return false;
+        };
+        match &mut node.data {
+            NodeData::Element(el) => {
+                let before = el.attrs.len();
+                el.attrs.retain(|(n, _)| n != name);
+                if el.attrs.len() != before {
+                    self.version = self.version.wrapping_add(1);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Replace a node's text content (B2 `textContent` setter):
     /// clears children and installs one text node (or none for "").
     /// Bumps `version`. Returns `false` for stale ids.

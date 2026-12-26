@@ -367,12 +367,39 @@ pub struct DomBridge {
     /// `log|info|warn|error`. In-memory only, capped so a hostile
     /// page looping `console.log` cannot grow host memory.
     console_messages: Mutex<VecDeque<(String, String)>>,
+    /// Pending JS `fetch(url)` requests (B5): `(id, raw_url)`.
+    /// Drained by `feather-webview` through `feather-net` (honoring
+    /// HTTPS-only, mixed-content, cookies, cache, and custom schemes).
+    fetch_queue: Mutex<VecDeque<(u64, String)>>,
+    fetch_seq: Mutex<u64>,
 }
 
 impl DomBridge {
     /// Create a bridge over a fresh empty document.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Allocate a monotonic id for a JS `fetch(url)` call (B5).
+    pub fn next_fetch_id(&self) -> u64 {
+        let mut seq = self.fetch_seq.lock().unwrap_or_else(|e| e.into_inner());
+        *seq = seq.wrapping_add(1).max(1);
+        *seq
+    }
+
+    /// Queue a JS `fetch(url)` request (bounded at [`MAX_QUEUED_IPC`]).
+    pub fn push_fetch(&self, id: u64, url: String) {
+        let mut q = self.fetch_queue.lock().unwrap_or_else(|e| e.into_inner());
+        if q.len() >= MAX_QUEUED_IPC {
+            q.pop_front();
+        }
+        q.push_back((id, url));
+    }
+
+    /// Drain all queued JS `fetch(url)` requests in FIFO order.
+    pub fn drain_fetches(&self) -> Vec<(u64, String)> {
+        let mut q = self.fetch_queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.drain(..).collect()
     }
 
     /// Replace the bridged document (page load swaps it wholesale).
@@ -782,6 +809,38 @@ impl BoaEngine {
         delivered
     }
 
+    /// Resolve a pending JS `fetch(url)` Promise with a Response object.
+    pub fn resolve_fetch(
+        &mut self,
+        id: u64,
+        status: u16,
+        content_type: &str,
+        url: &str,
+        body: &str,
+    ) {
+        let ct_json = serde_json::to_string(content_type).unwrap_or_else(|_| "\"\"".to_owned());
+        let url_json = serde_json::to_string(url).unwrap_or_else(|_| "\"\"".to_owned());
+        let body_json = serde_json::to_string(body).unwrap_or_else(|_| "\"\"".to_owned());
+        let script = format!(
+            "if (typeof globalThis.__featherResolveFetch === 'function') globalThis.__featherResolveFetch({id}, {status}, {ct_json}, {url_json}, {body_json});"
+        );
+        if self.eval(&script).is_err() {
+            tracing::warn!(target: "feather_js", "fetch resolve delivery failed");
+        }
+    }
+
+    /// Reject a pending JS `fetch(url)` Promise with an Error message.
+    pub fn reject_fetch(&mut self, id: u64, message: &str) {
+        let msg_json =
+            serde_json::to_string(message).unwrap_or_else(|_| "\"fetch failed\"".to_owned());
+        let script = format!(
+            "if (typeof globalThis.__featherRejectFetch === 'function') globalThis.__featherRejectFetch({id}, {msg_json});"
+        );
+        if self.eval(&script).is_err() {
+            tracing::warn!(target: "feather_js", "fetch reject delivery failed");
+        }
+    }
+
     /// Run one event-loop turn: due timers + microtasks (B4).
     /// Returns the number of tasks executed.
     pub fn run_event_loop_turn(&mut self) -> usize {
@@ -824,15 +883,21 @@ impl BoaEngine {
         ACTIVE_BRIDGE.with(|cell| {
             *cell.borrow_mut() = None;
         });
+        let timed_out = self
+            .eval_deadline
+            .map(|d| Instant::now() >= d)
+            .unwrap_or(false);
         self.eval_deadline = None;
         match result {
-            Ok(value) => Ok(value_to_json(&value, context)),
+            Ok(value) => {
+                if timed_out {
+                    Err(Error::BudgetExceeded)
+                } else {
+                    Ok(value_to_json(&value, context))
+                }
+            }
             Err(err) => {
-                if self
-                    .eval_deadline
-                    .map(|d| Instant::now() >= d)
-                    .unwrap_or(false)
-                {
+                if timed_out {
                     Err(Error::BudgetExceeded)
                 } else {
                     // Boa errors are page errors (FR-B1): surfaced as
@@ -897,6 +962,26 @@ fn value_to_json(value: &boa_engine::JsValue, ctx: &mut Context) -> String {
 /// forbidden by `#![forbid(unsafe_code)]`), so natives recover
 /// the bridge from the thread-local installed per eval.
 fn install_dom(context: &mut boa_engine::Context) {
+    let doc_title_get =
+        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(doc_title_get))
+            .name(js_string!("get title"))
+            .build();
+    let doc_title_set =
+        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(doc_title_set))
+            .name(js_string!("set title"))
+            .build();
+    let doc_head_get =
+        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(doc_head_get))
+            .name(js_string!("get head"))
+            .build();
+    let doc_body_get =
+        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(doc_body_get))
+            .name(js_string!("get body"))
+            .build();
+    let doc_root_get =
+        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(doc_root_get))
+            .name(js_string!("get documentElement"))
+            .build();
     let document = ObjectInitializer::new(context)
         .function(
             NativeFunction::from_fn_ptr(doc_query_selector),
@@ -909,6 +994,21 @@ fn install_dom(context: &mut boa_engine::Context) {
             1,
         )
         .function(
+            NativeFunction::from_fn_ptr(doc_get_element_by_id),
+            js_string!("getElementById"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(doc_get_elements_by_tag_name),
+            js_string!("getElementsByTagName"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(doc_get_elements_by_class_name),
+            js_string!("getElementsByClassName"),
+            1,
+        )
+        .function(
             NativeFunction::from_fn_ptr(doc_create_element),
             js_string!("createElement"),
             1,
@@ -918,9 +1018,45 @@ fn install_dom(context: &mut boa_engine::Context) {
             js_string!("createTextNode"),
             1,
         )
+        .accessor(
+            js_string!("title"),
+            Some(doc_title_get),
+            Some(doc_title_set),
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("head"),
+            Some(doc_head_get),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("body"),
+            Some(doc_body_get),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("documentElement"),
+            Some(doc_root_get),
+            None,
+            Attribute::CONFIGURABLE,
+        )
         .build();
+    let raw_set_timeout = native_fn(context, global_set_timeout, "__featherRawSetTimeout");
+    let raw_fetch = native_fn(context, global_raw_fetch, "__featherRawFetch");
     let set_timeout = native_fn(context, global_set_timeout, "setTimeout");
     let set_interval = native_fn(context, global_set_timeout, "setInterval");
+    let _ = context.register_global_property(
+        js_string!("__featherRawSetTimeout"),
+        raw_set_timeout,
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
+    let _ = context.register_global_property(
+        js_string!("__featherRawFetch"),
+        raw_fetch,
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
     let _ = context.register_global_property(
         js_string!("document"),
         JsValue::from(document),
@@ -1027,7 +1163,339 @@ fn install_dom(context: &mut boa_engine::Context) {
         JsValue::from(console_obj),
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
+    // Pure-JS baseline Web API shim: function-backed timers, real
+    // closure-backed event listeners (window/document/elements),
+    // lifecycle event dispatch, base64, rAF, matchMedia, and default
+    // location/navigator/viewport globals so real-world scripts stop
+    // crashing immediately with ReferenceError/TypeError.
+    let _ = context.eval(boa_engine::Source::from_bytes(WEB_API_SHIM));
 }
+
+const WEB_API_SHIM: &str = r##"
+(function(g) {
+  var nextTimer = 1;
+  var timers = {};
+  function schedule(fn, delay, repeat, extra) {
+    var id = nextTimer++;
+    if (typeof fn === "function") {
+      timers[id] = { fn: fn, args: extra, delay: delay || 0, repeat: !!repeat, cleared: false };
+      g.__featherRawSetTimeout("globalThis.__featherFireTimer(" + id + ")", delay || 0);
+    } else if (fn !== undefined && fn !== null) {
+      var code = String(fn);
+      timers[id] = { code: code, delay: delay || 0, repeat: !!repeat, cleared: false };
+      g.__featherRawSetTimeout("globalThis.__featherFireTimer(" + id + ")", delay || 0);
+    }
+    return id;
+  }
+  g.__featherFireTimer = function(id) {
+    var t = timers[id];
+    if (!t || t.cleared) return;
+    if (!t.repeat) delete timers[id];
+    try {
+      if (t.fn) { t.fn.apply(g, t.args || []); }
+      else if (t.code) { (0, eval)(t.code); }
+    } finally {
+      if (t.repeat && !t.cleared) {
+        g.__featherRawSetTimeout("globalThis.__featherFireTimer(" + id + ")", t.delay);
+      }
+    }
+  };
+  g.setTimeout = function(fn, delay) {
+    var extra = Array.prototype.slice.call(arguments, 2);
+    return schedule(fn, delay, false, extra);
+  };
+  g.setInterval = function(fn, delay) {
+    var extra = Array.prototype.slice.call(arguments, 2);
+    return schedule(fn, delay, true, extra);
+  };
+  g.clearTimeout = function(id) { if (timers[id]) { timers[id].cleared = true; delete timers[id]; } };
+  g.clearInterval = g.clearTimeout;
+  g.requestAnimationFrame = function(cb) { return g.setTimeout(function() { cb(Date.now()); }, 16); };
+  g.cancelAnimationFrame = g.clearTimeout;
+  if (typeof g.queueMicrotask !== "function") {
+    g.queueMicrotask = function(fn) { Promise.resolve().then(fn); };
+  }
+
+  var listenerMap = {};
+  function bucket(key) {
+    if (!listenerMap[key]) listenerMap[key] = {};
+    return listenerMap[key];
+  }
+  g.__featherAddListener = function(key, type, fn) {
+    if (typeof fn !== "function") return;
+    var b = bucket(key);
+    if (!b[type]) b[type] = [];
+    b[type].push(fn);
+  };
+  g.__featherRemoveListener = function(key, type, fn) {
+    var b = listenerMap[key];
+    if (!b || !b[type]) return;
+    b[type] = b[type].filter(function(f) { return f !== fn; });
+  };
+  g.__featherDispatchEvent = function(key, evt) {
+    if (!evt) return true;
+    var type = typeof evt === "string" ? evt : String(evt.type || "");
+    var ev = typeof evt === "string" ? { type: type, target: null, defaultPrevented: false, preventDefault: function() { this.defaultPrevented = true; }, stopPropagation: function() {} } : evt;
+    if (typeof ev.preventDefault !== "function") ev.preventDefault = function() { this.defaultPrevented = true; };
+    if (typeof ev.stopPropagation !== "function") ev.stopPropagation = function() {};
+    var b = listenerMap[key];
+    if (b && b[type]) {
+      var list = b[type].slice();
+      for (var i = 0; i < list.length; i++) {
+        try { list[i].call(g, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e)); }
+      }
+    }
+    return !ev.defaultPrevented;
+  };
+  g.addEventListener = function(t, fn) { g.__featherAddListener("window", t, fn); };
+  g.removeEventListener = function(t, fn) { g.__featherRemoveListener("window", t, fn); };
+  g.dispatchEvent = function(evt) { return g.__featherDispatchEvent("window", evt); };
+  if (g.document) {
+    g.document.addEventListener = function(t, fn) { g.__featherAddListener("document", t, fn); };
+    g.document.removeEventListener = function(t, fn) { g.__featherRemoveListener("document", t, fn); };
+    g.document.dispatchEvent = function(evt) { return g.__featherDispatchEvent("document", evt); };
+    g.document.readyState = "complete";
+  }
+  g.__featherDispatchLifecycle = function() {
+    g.__featherDispatchEvent("document", "DOMContentLoaded");
+    g.__featherDispatchEvent("window", "load");
+  };
+
+  if (typeof g.matchMedia !== "function") {
+    g.matchMedia = function(q) {
+      return {
+        media: String(q || ""),
+        matches: false,
+        addListener: function() {},
+        removeListener: function() {},
+        addEventListener: function() {},
+        removeEventListener: function() {}
+      };
+    };
+  }
+  if (!g.location) {
+    g.location = {
+      href: "about:blank",
+      origin: "null",
+      protocol: "about:",
+      host: "",
+      hostname: "",
+      pathname: "blank",
+      search: "",
+      hash: "",
+      toString: function() { return this.href; }
+    };
+  }
+  if (!g.navigator) {
+    g.navigator = {
+      userAgent: "Mozilla/5.0 (Linux; Android 14; Mobile) Feather/0.2",
+      language: "en-US",
+      languages: ["en-US", "en"],
+      onLine: true,
+      platform: "Linux"
+    };
+  }
+  if (g.innerWidth === undefined) g.innerWidth = 390;
+  if (g.innerHeight === undefined) g.innerHeight = 844;
+  if (g.devicePixelRatio === undefined) g.devicePixelRatio = 1;
+
+  var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
+  if (typeof g.btoa !== "function") {
+    g.btoa = function(input) {
+      var str = String(input), out = "";
+      for (var i = 0; i < str.length; i += 3) {
+        var c1 = str.charCodeAt(i) & 0xff;
+        var c2 = i + 1 < str.length ? str.charCodeAt(i + 1) & 0xff : NaN;
+        var c3 = i + 2 < str.length ? str.charCodeAt(i + 2) & 0xff : NaN;
+        out += B64.charAt(c1 >> 2);
+        out += B64.charAt(((c1 & 3) << 4) | (isNaN(c2) ? 0 : c2 >> 4));
+        out += isNaN(c2) ? "=" : B64.charAt(((c2 & 15) << 2) | (isNaN(c3) ? 0 : c3 >> 6));
+        out += isNaN(c3) ? "=" : B64.charAt(c3 & 63);
+      }
+      return out;
+    };
+  }
+  if (typeof g.atob !== "function") {
+    g.atob = function(input) {
+      var str = String(input).replace(/[\t\n\f\r ]+/g, "").replace(/=+$/, "");
+      var out = "", buf = 0, bits = 0;
+      for (var i = 0; i < str.length; i++) {
+        var idx = B64.indexOf(str.charAt(i));
+        if (idx < 0 || idx === 64) continue;
+        buf = (buf << 6) | idx;
+        bits += 6;
+        if (bits >= 8) {
+          bits -= 8;
+          out += String.fromCharCode((buf >> bits) & 0xff);
+        }
+      }
+      return out;
+    };
+  }
+  if (typeof g.Event !== "function") {
+    g.Event = function(type, opts) {
+      this.type = String(type || "");
+      this.bubbles = !!(opts && opts.bubbles);
+      this.cancelable = !!(opts && opts.cancelable);
+      this.defaultPrevented = false;
+      this.target = null;
+      this.preventDefault = function() { if (this.cancelable) this.defaultPrevented = true; };
+      this.stopPropagation = function() {};
+      this.stopImmediatePropagation = function() {};
+    };
+  }
+  if (typeof g.CustomEvent !== "function") {
+    g.CustomEvent = function(type, opts) {
+      g.Event.call(this, type, opts);
+      this.detail = opts ? opts.detail : null;
+    };
+  }
+  if (typeof g.AbortController !== "function") {
+    g.AbortController = function() {
+      var sig = { aborted: false, reason: undefined, _ls: [], addEventListener: function(t, f) { if (t === "abort" && typeof f === "function") this._ls.push(f); }, removeEventListener: function(t, f) { this._ls = this._ls.filter(function(x) { return x !== f; }); } };
+      this.signal = sig;
+      this.abort = function(r) { if (sig.aborted) return; sig.aborted = true; sig.reason = r; for (var i = 0; i < sig._ls.length; i++) { try { sig._ls[i]({ type: "abort" }); } catch (e) {} } };
+    };
+  }
+  if (typeof g.URLSearchParams !== "function") {
+    g.URLSearchParams = function(init) {
+      this._p = [];
+      if (typeof init === "string") {
+        var s = init.charAt(0) === "?" ? init.slice(1) : init;
+        if (s) {
+          var parts = s.split("&");
+          for (var i = 0; i < parts.length; i++) {
+            var eq = parts[i].indexOf("=");
+            var k = eq >= 0 ? parts[i].slice(0, eq) : parts[i];
+            var v = eq >= 0 ? parts[i].slice(eq + 1) : "";
+            this._p.push([decodeURIComponent(k.replace(/\+/g, " ")), decodeURIComponent(v.replace(/\+/g, " "))]);
+          }
+        }
+      } else if (init && typeof init === "object") {
+        for (var key in init) { if (Object.prototype.hasOwnProperty.call(init, key)) this._p.push([key, String(init[key])]); }
+      }
+    };
+    g.URLSearchParams.prototype.get = function(k) { for (var i = 0; i < this._p.length; i++) if (this._p[i][0] === k) return this._p[i][1]; return null; };
+    g.URLSearchParams.prototype.has = function(k) { return this.get(k) !== null; };
+    g.URLSearchParams.prototype.append = function(k, v) { this._p.push([String(k), String(v)]); };
+    g.URLSearchParams.prototype.set = function(k, v) { this.delete(k); this.append(k, v); };
+    g.URLSearchParams.prototype.delete = function(k) { this._p = this._p.filter(function(p) { return p[0] !== k; }); };
+    g.URLSearchParams.prototype.toString = function() { return this._p.map(function(p) { return encodeURIComponent(p[0]) + "=" + encodeURIComponent(p[1]); }).join("&"); };
+  }
+  if (typeof g.URL !== "function") {
+    g.URL = function(input, base) {
+      var s = String(input || "");
+      if (s.indexOf("://") < 0 && base) {
+        var b = String(base);
+        var parts = b.split("://");
+        var pr = parts[0] + "://";
+        var rest = parts.slice(1).join("://");
+        var si = rest.indexOf("/");
+        var origin = pr + (si >= 0 ? rest.slice(0, si) : rest);
+        if (s.charAt(0) === "/") s = origin + s;
+        else s = b.slice(0, b.lastIndexOf("/") + 1) + s;
+      }
+      var sp = s.split("://");
+      this.protocol = sp.length > 1 ? sp[0] + ":" : "https:";
+      var r = sp.length > 1 ? sp.slice(1).join("://") : s;
+      var slash = r.indexOf("/");
+      this.host = slash >= 0 ? r.slice(0, slash) : r;
+      this.hostname = this.host.split(":")[0];
+      this.port = this.host.indexOf(":") >= 0 ? this.host.split(":")[1] : "";
+      this.origin = this.protocol + "//" + this.host;
+      var tail = slash >= 0 ? r.slice(slash) : "/";
+      var hi = tail.indexOf("#");
+      this.hash = hi >= 0 ? tail.slice(hi) : "";
+      var noHash = hi >= 0 ? tail.slice(0, hi) : tail;
+      var qi = noHash.indexOf("?");
+      this.search = qi >= 0 ? noHash.slice(qi) : "";
+      this.pathname = qi >= 0 ? noHash.slice(0, qi) : noHash;
+      this.href = this.origin + this.pathname + this.search + this.hash;
+      this.searchParams = new g.URLSearchParams(this.search);
+      this.toString = function() { return this.href; };
+    };
+  }
+  if (typeof g.TextEncoder !== "function") {
+    g.TextEncoder = function() {};
+    g.TextEncoder.prototype.encode = function(str) {
+      var s = String(str || ""), out = [];
+      for (var i = 0; i < s.length; i++) {
+        var c = s.charCodeAt(i);
+        if (c < 0x80) out.push(c);
+        else if (c < 0x800) { out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f)); }
+        else { out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f)); }
+      }
+      return new Uint8Array(out);
+    };
+  }
+  if (typeof g.TextDecoder !== "function") {
+    g.TextDecoder = function() {};
+    g.TextDecoder.prototype.decode = function(bytes) {
+      if (!bytes) return "";
+      var out = "";
+      for (var i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]);
+      return out;
+    };
+  }
+  if (!g.history) {
+    g.history = {
+      length: 1,
+      state: null,
+      pushState: function(state, _t, url) { this.state = state; this.length++; if (url && g.location) g.location.href = String(url); },
+      replaceState: function(state, _t, url) { this.state = state; if (url && g.location) g.location.href = String(url); },
+      back: function() {},
+      forward: function() {},
+      go: function() {}
+    };
+  }
+  if (g.document && g.document.cookie === undefined) {
+    var _ck = {};
+    Object.defineProperty(g.document, "cookie", {
+      get: function() { return Object.keys(_ck).map(function(k) { return k + "=" + _ck[k]; }).join("; "); },
+      set: function(v) {
+        var pair = String(v || "").split(";")[0];
+        var eq = pair.indexOf("=");
+        if (eq > 0) _ck[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+      },
+      configurable: true
+    });
+  }
+  var fetches = {};
+  g.__featherResolveFetch = function(id, status, ct, url, body) {
+    var f = fetches[id];
+    if (!f) return;
+    delete fetches[id];
+    var resp = {
+      ok: status >= 200 && status < 300,
+      status: status,
+      statusText: "",
+      url: url,
+      headers: {
+        get: function(k) { return String(k || "").toLowerCase() === "content-type" ? ct : null; }
+      },
+      text: function() { return Promise.resolve(body); },
+      json: function() { return Promise.resolve().then(function() { return JSON.parse(body); }); }
+    };
+    f.resolve(resp);
+  };
+  g.__featherRejectFetch = function(id, msg) {
+    var f = fetches[id];
+    if (!f) return;
+    delete fetches[id];
+    f.reject(new Error(String(msg || "fetch failed")));
+  };
+  if (typeof g.fetch !== "function") {
+    g.fetch = function(input) {
+      var url = (typeof input === "string") ? input : (input && input.url ? String(input.url) : String(input));
+      return new Promise(function(resolve, reject) {
+        var id = g.__featherRawFetch(url);
+        if (!id) { reject(new Error("fetch unavailable")); return; }
+        fetches[id] = { resolve: resolve, reject: reject };
+      });
+    };
+  }
+})(globalThis);
+"##;
 
 /// Max queued page→host invokes before the oldest is dropped (E2).
 /// Page promises for dropped invokes simply never resolve (host
@@ -1388,6 +1856,168 @@ fn doc_query_selector_all(
     ))
 }
 
+fn doc_get_element_by_id(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id_str) = arg_string(args, 0).filter(|s| !s.is_empty()) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            fn walk(d: &Document, id: NodeId, want: &str) -> Option<NodeId> {
+                if d.get_attr(id, "id") == Some(want) {
+                    return Some(id);
+                }
+                d.children_of(id).iter().find_map(|&c| walk(d, c, want))
+            }
+            walk(d, d.document_node(), &id_str)
+        })
+    });
+    match found {
+        Some(Some(id)) => element_value(ctx, id),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn doc_get_elements_by_tag_name(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(tag) = arg_string(args, 0).filter(|s| !s.is_empty()) else {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    };
+    let wildcard = tag == "*";
+    let ids = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let mut out = Vec::new();
+            fn walk(d: &Document, id: NodeId, want: &str, wildcard: bool, out: &mut Vec<NodeId>) {
+                let name = d.tag_name(id);
+                if !name.is_empty() && (wildcard || name.eq_ignore_ascii_case(want)) {
+                    out.push(id);
+                }
+                for &c in d.children_of(id) {
+                    walk(d, c, want, wildcard, out);
+                }
+            }
+            walk(d, d.document_node(), &tag, wildcard, &mut out);
+            out
+        })
+    })
+    .unwrap_or_default();
+    let mut values = Vec::with_capacity(ids.len());
+    for id in ids {
+        values.push(element_value(ctx, id)?);
+    }
+    Ok(JsValue::from(
+        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
+    ))
+}
+
+fn doc_get_elements_by_class_name(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(cls) = arg_string(args, 0).filter(|s| !s.trim().is_empty()) else {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    };
+    let want: Vec<&str> = cls.split_whitespace().collect();
+    let ids = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let mut out = Vec::new();
+            fn walk(d: &Document, id: NodeId, want: &[&str], out: &mut Vec<NodeId>) {
+                if !d.tag_name(id).is_empty() && want.iter().all(|tok| has_class(d, id, tok)) {
+                    out.push(id);
+                }
+                for &c in d.children_of(id) {
+                    walk(d, c, want, out);
+                }
+            }
+            walk(d, d.document_node(), &want, &mut out);
+            out
+        })
+    })
+    .unwrap_or_default();
+    let mut values = Vec::with_capacity(ids.len());
+    for id in ids {
+        values.push(element_value(ctx, id)?);
+    }
+    Ok(JsValue::from(
+        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
+    ))
+}
+
+fn doc_title_get(
+    _this: &JsValue,
+    _args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let title = with_bridge(|bridge| bridge.with_document(|d| d.title().unwrap_or_default()))
+        .unwrap_or_default();
+    Ok(JsValue::from(js_string!(title)))
+}
+
+fn doc_title_set(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let value = arg_dom_string(args, 0, ctx);
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            if let Some(title_id) = d.find_first_by_tag("title") {
+                d.set_text_content(title_id, &value);
+            } else if let Some(head_id) = d.find_first_by_tag("head") {
+                if let Ok(title_id) = d.append_element(head_id, "title", Vec::new()) {
+                    d.set_text_content(title_id, &value);
+                }
+            } else if let Ok(title_id) = d.append_element(d.document_node(), "title", Vec::new()) {
+                d.set_text_content(title_id, &value);
+            }
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn doc_first_tag_value(tag: &str, ctx: &mut boa_engine::Context) -> JsResult<JsValue> {
+    let found = with_bridge(|bridge| bridge.with_document(|d| d.find_first_by_tag(tag)));
+    match found {
+        Some(Some(id)) => element_value(ctx, id),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn doc_head_get(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    doc_first_tag_value("head", ctx)
+}
+
+fn doc_body_get(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    doc_first_tag_value("body", ctx)
+}
+
+fn doc_root_get(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    doc_first_tag_value("html", ctx)
+}
+
 fn doc_create_element(
     _this: &JsValue,
     args: &[JsValue],
@@ -1423,6 +2053,22 @@ fn doc_create_text_node(
         Some(Ok(id)) => element_value(ctx, id),
         _ => Ok(JsValue::null()),
     }
+}
+
+fn global_raw_fetch(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(url) = arg_string(args, 0).filter(|s| !s.trim().is_empty()) else {
+        return Ok(JsValue::from(0));
+    };
+    let id = with_bridge(|bridge| {
+        let id = bridge.next_fetch_id();
+        bridge.push_fetch(id, url);
+        id
+    });
+    Ok(JsValue::from(id.unwrap_or(0) as f64))
 }
 
 fn global_set_timeout(
@@ -1495,6 +2141,15 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         )
         .build();
 
+    let parent_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_parent_get))
+            .name(js_string!("get parentNode"))
+            .build();
+    let children_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_children_get))
+            .name(js_string!("get children"))
+            .build();
+
     let obj = ObjectInitializer::new(ctx)
         .property(
             js_string!("tagName"),
@@ -1513,6 +2168,18 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             Some(text_setter),
             Attribute::CONFIGURABLE,
         )
+        .accessor(
+            js_string!("parentNode"),
+            Some(parent_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("children"),
+            Some(children_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
         .property(
             js_string!("__nodeId"),
             JsValue::from(id),
@@ -1525,9 +2192,64 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         false,
         ctx,
     )?;
+    let style_css_get =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(style_css_text_get))
+            .name(js_string!("get cssText"))
+            .build();
+    let style_css_set =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(style_css_text_set))
+            .name(js_string!("set cssText"))
+            .build();
+    let style_obj = ObjectInitializer::new(ctx)
+        .property(
+            js_string!("__nodeId"),
+            JsValue::from(id),
+            Attribute::READONLY,
+        )
+        .accessor(
+            js_string!("cssText"),
+            Some(style_css_get),
+            Some(style_css_set),
+            Attribute::CONFIGURABLE,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(style_get_property),
+            js_string!("getPropertyValue"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(style_set_property),
+            js_string!("setProperty"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(style_remove_property),
+            js_string!("removeProperty"),
+            1,
+        )
+        .build();
+    obj.set(js_string!("style"), JsValue::from(style_obj), false, ctx)?;
     obj.set(
-        js_string!("style"),
-        JsValue::from(ObjectInitializer::new(ctx).build()),
+        js_string!("getAttribute"),
+        native_fn(ctx, elem_get_attribute, "getAttribute"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("setAttribute"),
+        native_fn(ctx, elem_set_attribute, "setAttribute"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("removeAttribute"),
+        native_fn(ctx, elem_remove_attribute, "removeAttribute"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("hasAttribute"),
+        native_fn(ctx, elem_has_attribute, "hasAttribute"),
         false,
         ctx,
     )?;
@@ -1543,7 +2265,263 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         false,
         ctx,
     )?;
+    obj.set(
+        js_string!("removeEventListener"),
+        native_fn(ctx, elem_remove_event_listener, "removeEventListener"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("dispatchEvent"),
+        native_fn(ctx, elem_dispatch_event, "dispatchEvent"),
+        false,
+        ctx,
+    )?;
     Ok(JsValue::from(obj))
+}
+
+fn elem_get_attribute(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let Some(name) = arg_string(args, 0) else {
+        return Ok(JsValue::null());
+    };
+    let val =
+        with_bridge(|bridge| bridge.with_document(|d| d.get_attr(id, &name).map(str::to_owned)))
+            .flatten();
+    Ok(match val {
+        Some(v) => JsValue::from(js_string!(v)),
+        None => JsValue::null(),
+    })
+}
+
+fn elem_set_attribute(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let Some(name) = arg_string(args, 0) else {
+        return Ok(JsValue::undefined());
+    };
+    let value = arg_dom_string(args, 1, ctx);
+    let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, &name, &value)));
+    Ok(JsValue::undefined())
+}
+
+fn elem_remove_attribute(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let Some(name) = arg_string(args, 0) else {
+        return Ok(JsValue::undefined());
+    };
+    let _ = with_bridge(|bridge| bridge.with_document(|d| d.remove_attr(id, &name)));
+    Ok(JsValue::undefined())
+}
+
+fn elem_has_attribute(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(false));
+    };
+    let Some(name) = arg_string(args, 0) else {
+        return Ok(JsValue::from(false));
+    };
+    let has = with_bridge(|bridge| bridge.with_document(|d| d.get_attr(id, &name).is_some()))
+        .unwrap_or(false);
+    Ok(JsValue::from(has))
+}
+
+fn elem_parent_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let parent = with_bridge(|bridge| bridge.with_document(|d| d.parent_of(id))).flatten();
+    match parent {
+        Some(pid) => element_value(ctx, pid),
+        None => Ok(JsValue::null()),
+    }
+}
+
+fn elem_children_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    };
+    let kids = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.children_of(id)
+                .iter()
+                .copied()
+                .filter(|&c| !d.tag_name(c).is_empty())
+                .collect::<Vec<_>>()
+        })
+    })
+    .unwrap_or_default();
+    let mut vals = Vec::with_capacity(kids.len());
+    for cid in kids {
+        vals.push(element_value(ctx, cid)?);
+    }
+    Ok(JsValue::from(
+        boa_engine::object::builtins::JsArray::from_iter(vals, ctx),
+    ))
+}
+
+fn style_css_text_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let css = with_bridge(|bridge| {
+        bridge.with_document(|d| d.get_attr(id, "style").unwrap_or("").to_owned())
+    })
+    .unwrap_or_default();
+    Ok(JsValue::from(js_string!(css)))
+}
+
+fn style_css_text_set(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let value = arg_dom_string(args, 0, ctx);
+    let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, "style", &value)));
+    Ok(JsValue::undefined())
+}
+
+fn parse_inline_decls(css: &str) -> Vec<(String, String)> {
+    css.split(';')
+        .filter_map(|part| {
+            let (k, v) = part.split_once(':')?;
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_owned();
+            if key.is_empty() {
+                None
+            } else {
+                Some((key, val))
+            }
+        })
+        .collect()
+}
+
+fn style_get_property(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let Some(prop) = arg_string(args, 0).map(|s| s.trim().to_ascii_lowercase()) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let css = with_bridge(|bridge| {
+        bridge.with_document(|d| d.get_attr(id, "style").unwrap_or("").to_owned())
+    })
+    .unwrap_or_default();
+    let val = parse_inline_decls(&css)
+        .into_iter()
+        .rev()
+        .find(|(k, _)| k == &prop)
+        .map(|(_, v)| v)
+        .unwrap_or_default();
+    Ok(JsValue::from(js_string!(val)))
+}
+
+fn style_set_property(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let Some(prop) = arg_string(args, 0).map(|s| s.trim().to_ascii_lowercase()) else {
+        return Ok(JsValue::undefined());
+    };
+    let value = arg_dom_string(args, 1, ctx);
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let current = d.get_attr(id, "style").unwrap_or("");
+            let mut decls = parse_inline_decls(current);
+            decls.retain(|(k, _)| k != &prop);
+            if !value.trim().is_empty() {
+                decls.push((prop, value.trim().to_owned()));
+            }
+            let joined: String = decls
+                .into_iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            d.set_attr(id, "style", &joined);
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn style_remove_property(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let Some(prop) = arg_string(args, 0).map(|s| s.trim().to_ascii_lowercase()) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let removed = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let current = d.get_attr(id, "style").unwrap_or("");
+            let mut decls = parse_inline_decls(current);
+            let old = decls
+                .iter()
+                .rev()
+                .find(|(k, _)| k == &prop)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            decls.retain(|(k, _)| k != &prop);
+            let joined: String = decls
+                .into_iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            d.set_attr(id, "style", &joined);
+            old
+        })
+    })
+    .unwrap_or_default();
+    Ok(JsValue::from(js_string!(removed)))
 }
 
 /// `textContent` getter (B2/D5): live read from the bridged
@@ -1708,30 +2686,84 @@ fn elem_add_event_listener(
         return Ok(JsValue::undefined());
     };
     let kind = arg_string(args, 0).unwrap_or_default();
-    let capture = args.get(2).and_then(JsValue::as_boolean).unwrap_or(false);
-    let handler_src = args
-        .get(1)
-        .and_then(|v| {
-            v.as_string()
-                .map(|s| s.to_std_string_escaped())
-                .or_else(|| v.to_string(ctx).ok().map(|s| s.to_std_string_escaped()))
-        })
-        .unwrap_or_default();
-    let _ = with_bridge(|bridge| {
-        bridge.with_document(|d| {
-            let _ = d.add_event_listener(target, kind.clone(), capture, {
-                let src = handler_src.clone();
-                Box::new(move |event: &mut feather_dom::Event| {
-                    if event.kind == kind {
-                        // Queued as a microtask source; the host loop
-                        // evals it at the next turn (B3/B4 P1 leg).
-                        let _ = &src;
-                    }
-                })
-            });
-        })
-    });
+    let Some(cb) = args.get(1).cloned() else {
+        return Ok(JsValue::undefined());
+    };
+    let key = format!("el:{target}");
+    if let Ok(func_val) = ctx
+        .global_object()
+        .get(js_string!("__featherAddListener"), ctx)
+    {
+        if let Some(func) = func_val.as_object() {
+            let _ = func.call(
+                &JsValue::undefined(),
+                &[
+                    JsValue::from(js_string!(key)),
+                    JsValue::from(js_string!(kind)),
+                    cb,
+                ],
+                ctx,
+            );
+        }
+    }
     Ok(JsValue::undefined())
+}
+
+fn elem_remove_event_listener(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(target) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let kind = arg_string(args, 0).unwrap_or_default();
+    let Some(cb) = args.get(1).cloned() else {
+        return Ok(JsValue::undefined());
+    };
+    let key = format!("el:{target}");
+    if let Ok(func_val) = ctx
+        .global_object()
+        .get(js_string!("__featherRemoveListener"), ctx)
+    {
+        if let Some(func) = func_val.as_object() {
+            let _ = func.call(
+                &JsValue::undefined(),
+                &[
+                    JsValue::from(js_string!(key)),
+                    JsValue::from(js_string!(kind)),
+                    cb,
+                ],
+                ctx,
+            );
+        }
+    }
+    Ok(JsValue::undefined())
+}
+
+fn elem_dispatch_event(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(target) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(true));
+    };
+    let evt = args.first().cloned().unwrap_or_else(JsValue::undefined);
+    let key = format!("el:{target}");
+    if let Ok(func_val) = ctx
+        .global_object()
+        .get(js_string!("__featherDispatchEvent"), ctx)
+    {
+        if let Some(func) = func_val.as_object() {
+            return func.call(
+                &JsValue::undefined(),
+                &[JsValue::from(js_string!(key)), evt],
+                ctx,
+            );
+        }
+    }
+    Ok(JsValue::from(true))
 }
 
 // ---- event dispatch (B3) ----
@@ -1746,72 +2778,196 @@ pub fn dispatch_dom_event(bridge: &Arc<Mutex<DomBridge>>, target: NodeId, kind: 
     event.default_prevented
 }
 
-/// Minimal selector engine for the B2 subset: `tag`, `#id`, `.class`,
-/// `tag.class`, `tag#id` (descendant combinators arrive with the
-/// full selector engine in feather-css; B2 needs the common cases).
-///
-/// Parsed B2-subset selector, split once per query (lane 15 perf):
-/// `tag`, `#id`, `.class`, `tag.class`, `tag#id`, `tag.class#id`.
-/// Parsing per node (trim + find + strip) was repeated for every
-/// arena slot on every `querySelector(All)` call; the parsed parts
-/// are borrowed slices of the caller's selector string.
-struct ParsedSelector<'a> {
+/// Selector engine for DOM queries (B2): supports comma lists
+/// (`a, b`), descendant combinators (`div p`), child combinators
+/// (`ul > li`), compound tag/id/classes (`div.foo.bar#baz`), and
+/// attribute selectors (`[href]`, `input[type="text"]`).
+struct CompoundSelector<'a> {
     tag: &'a str,
-    class: Option<&'a str>,
+    classes: Vec<&'a str>,
     id: Option<&'a str>,
+    attrs: Vec<(&'a str, Option<&'a str>)>,
 }
 
-fn parse_selector(selector: &str) -> Option<ParsedSelector<'_>> {
-    let selector = selector.trim();
-    if selector.is_empty() {
+enum Combinator {
+    Descendant,
+    Child,
+}
+
+fn parse_compound(raw: &str) -> Option<CompoundSelector<'_>> {
+    let s = raw.trim();
+    if s.is_empty() {
         return None;
     }
-    if let Some(id_sel) = selector.strip_prefix('#') {
-        return Some(ParsedSelector {
-            tag: "",
-            class: None,
-            id: Some(id_sel),
-        });
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut tag = "";
+    let mut classes = Vec::new();
+    let mut id = None;
+    let mut attrs = Vec::new();
+    if i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[') {
+        let start = i;
+        while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[') {
+            i += 1;
+        }
+        let t = s[start..i].trim();
+        if !t.is_empty() && t != "*" {
+            tag = t;
+        }
     }
-    if let Some(class_sel) = selector.strip_prefix('.') {
-        return Some(ParsedSelector {
-            tag: "",
-            class: Some(class_sel),
-            id: None,
-        });
+    while i < bytes.len() {
+        match bytes[i] {
+            b'.' => {
+                i += 1;
+                let start = i;
+                while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[') {
+                    i += 1;
+                }
+                if i > start {
+                    classes.push(&s[start..i]);
+                }
+            }
+            b'#' => {
+                i += 1;
+                let start = i;
+                while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[') {
+                    i += 1;
+                }
+                if i > start {
+                    id = Some(&s[start..i]);
+                }
+            }
+            b'[' => {
+                i += 1;
+                let start = i;
+                while i < bytes.len() && bytes[i] != b']' {
+                    i += 1;
+                }
+                let inner = s[start..i].trim();
+                if i < bytes.len() {
+                    i += 1;
+                }
+                if let Some((k, v)) = inner.split_once('=') {
+                    let key = k.trim();
+                    let val = v.trim().trim_matches('"').trim_matches('\'');
+                    if !key.is_empty() {
+                        attrs.push((key, Some(val)));
+                    }
+                } else if !inner.is_empty() {
+                    attrs.push((inner, None));
+                }
+            }
+            _ => i += 1,
+        }
     }
-    // tag[.class][#id]
-    let (tag_part, rest) = match selector.find(['.', '#']) {
-        Some(pos) => (&selector[..pos], &selector[pos..]),
-        None => (selector, ""),
-    };
-    let class = rest.strip_prefix('.').map(|c| {
-        let end = c.find('#').unwrap_or(c.len());
-        &c[..end]
-    });
-    let id = rest.find('#').map(|pos| &rest[pos + 1..]);
-    Some(ParsedSelector {
-        tag: tag_part,
-        class,
+    Some(CompoundSelector {
+        tag,
+        classes,
         id,
+        attrs,
     })
 }
 
-fn matches_parsed(doc: &Document, id: NodeId, sel: &ParsedSelector<'_>) -> bool {
-    if !sel.tag.is_empty() && !doc.tag_name(id).eq_ignore_ascii_case(sel.tag) {
+fn matches_compound(doc: &Document, id: NodeId, sel: &CompoundSelector<'_>) -> bool {
+    let tag = doc.tag_name(id);
+    if tag.is_empty() {
         return false;
     }
-    if let Some(class_sel) = sel.class {
-        if !has_class(doc, id, class_sel) {
-            return false;
-        }
+    if !sel.tag.is_empty() && !tag.eq_ignore_ascii_case(sel.tag) {
+        return false;
     }
     if let Some(id_sel) = sel.id {
         if doc.get_attr(id, "id") != Some(id_sel) {
             return false;
         }
     }
+    for cls in &sel.classes {
+        if !has_class(doc, id, cls) {
+            return false;
+        }
+    }
+    for (k, want) in &sel.attrs {
+        match doc.get_attr(id, k) {
+            Some(actual) => {
+                if let Some(w) = want {
+                    if actual != *w {
+                        return false;
+                    }
+                }
+            }
+            None => return false,
+        }
+    }
     true
+}
+
+fn parse_chain(selector: &str) -> Vec<(Combinator, CompoundSelector<'_>)> {
+    let mut parts = Vec::new();
+    let mut next_comb = Combinator::Descendant;
+    let mut i = 0usize;
+    let bytes = selector.as_bytes();
+    let mut in_bracket = false;
+    let mut start = 0usize;
+    while i <= bytes.len() {
+        let end = i == bytes.len();
+        let ch = if end { 0 } else { bytes[i] };
+        if !end && ch == b'[' {
+            in_bracket = true;
+            i += 1;
+            continue;
+        }
+        if !end && ch == b']' {
+            in_bracket = false;
+            i += 1;
+            continue;
+        }
+        if !in_bracket && (end || ch == b'>' || ch.is_ascii_whitespace()) {
+            let token = selector[start..i].trim();
+            if !token.is_empty() {
+                if let Some(comp) = parse_compound(token) {
+                    parts.push((next_comb, comp));
+                    next_comb = Combinator::Descendant;
+                }
+            }
+            if !end && ch == b'>' {
+                next_comb = Combinator::Child;
+            }
+            i += 1;
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    parts
+}
+
+fn matches_chain(doc: &Document, id: NodeId, chain: &[(Combinator, CompoundSelector<'_>)]) -> bool {
+    let Some((comb, last)) = chain.last() else {
+        return false;
+    };
+    if !matches_compound(doc, id, last) {
+        return false;
+    }
+    let rest = &chain[..chain.len() - 1];
+    if rest.is_empty() {
+        return true;
+    }
+    match comb {
+        Combinator::Child => match doc.parent_of(id) {
+            Some(pid) => matches_chain(doc, pid, rest),
+            None => false,
+        },
+        Combinator::Descendant => {
+            let mut cur = doc.parent_of(id);
+            while let Some(pid) = cur {
+                if matches_chain(doc, pid, rest) {
+                    return true;
+                }
+                cur = doc.parent_of(pid);
+            }
+            false
+        }
+    }
 }
 
 fn has_class(doc: &Document, id: NodeId, token: &str) -> bool {
@@ -1821,32 +2977,53 @@ fn has_class(doc: &Document, id: NodeId, token: &str) -> bool {
 }
 
 fn query_selector(doc: &Document, selector: &str) -> Option<NodeId> {
-    let sel = parse_selector(selector)?;
-    fn walk(doc: &Document, id: NodeId, sel: &ParsedSelector<'_>) -> Option<NodeId> {
-        if matches_parsed(doc, id, sel) {
+    let chains: Vec<_> = selector
+        .split(',')
+        .map(parse_chain)
+        .filter(|c| !c.is_empty())
+        .collect();
+    if chains.is_empty() {
+        return None;
+    }
+    fn walk(
+        doc: &Document,
+        id: NodeId,
+        chains: &[Vec<(Combinator, CompoundSelector<'_>)>],
+    ) -> Option<NodeId> {
+        if chains.iter().any(|c| matches_chain(doc, id, c)) {
             return Some(id);
         }
         doc.children_of(id)
             .iter()
-            .find_map(|&child| walk(doc, child, sel))
+            .find_map(|&child| walk(doc, child, chains))
     }
-    walk(doc, doc.document_node(), &sel)
+    walk(doc, doc.document_node(), &chains)
 }
 
 fn query_selector_all(doc: &Document, selector: &str) -> Vec<NodeId> {
-    let Some(sel) = parse_selector(selector) else {
+    let chains: Vec<_> = selector
+        .split(',')
+        .map(parse_chain)
+        .filter(|c| !c.is_empty())
+        .collect();
+    if chains.is_empty() {
         return Vec::new();
-    };
-    fn walk(doc: &Document, id: NodeId, sel: &ParsedSelector<'_>, out: &mut Vec<NodeId>) {
-        if matches_parsed(doc, id, sel) {
+    }
+    fn walk(
+        doc: &Document,
+        id: NodeId,
+        chains: &[Vec<(Combinator, CompoundSelector<'_>)>],
+        out: &mut Vec<NodeId>,
+    ) {
+        if chains.iter().any(|c| matches_chain(doc, id, c)) {
             out.push(id);
         }
         for &child in doc.children_of(id) {
-            walk(doc, child, sel, out);
+            walk(doc, child, chains, out);
         }
     }
     let mut out = Vec::new();
-    walk(doc, doc.document_node(), &sel, &mut out);
+    walk(doc, doc.document_node(), &chains, &mut out);
     out
 }
 
@@ -2519,5 +3696,119 @@ mod tests {
             .expect("overwrite seeded");
         let mut snap = bridge.storage_snapshot();
         assert_cache_exact(&mut snap, &origins);
+    }
+
+    #[test]
+    fn dom_apis_selectors_style_events_and_timers() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let head = doc.append_element(html, "head", vec![]).expect("head");
+        let title = doc.append_element(head, "title", vec![]).expect("title");
+        doc.set_text_content(title, "Old");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let box_el = doc
+            .append_element(
+                body,
+                "div",
+                vec![
+                    ("id".into(), "box".into()),
+                    ("class".into(), "wrap card".into()),
+                ],
+            )
+            .expect("div");
+        let p = doc
+            .append_element(box_el, "p", vec![("data-x".into(), "1".into())])
+            .expect("p");
+        doc.set_text_content(p, "Hello");
+        engine.bridge().lock().unwrap().set_document(doc);
+
+        assert_eq!(engine.eval("document.title").expect("title"), "\"Old\"");
+        engine.eval("document.title = 'New'").expect("set title");
+        assert_eq!(engine.eval("document.title").expect("title2"), "\"New\"");
+        assert_eq!(
+            engine
+                .eval("document.getElementById('box').getAttribute('id')")
+                .expect("byId"),
+            "\"box\""
+        );
+        assert_eq!(
+            engine
+                .eval("document.getElementsByClassName('wrap card').length")
+                .expect("byClass"),
+            "1"
+        );
+        assert_eq!(
+            engine
+                .eval("document.querySelector('div > p[data-x=\"1\"]').textContent")
+                .expect("qs"),
+            "\"Hello\""
+        );
+        assert_eq!(
+            engine
+                .eval("document.querySelectorAll('head, p').length")
+                .expect("qsa comma"),
+            "2"
+        );
+        engine
+            .eval("var b = document.getElementById('box'); b.setAttribute('data-k', 'v'); b.style.setProperty('color', 'red');")
+            .expect("attrs/style");
+        assert_eq!(
+            engine
+                .eval("document.getElementById('box').style.getPropertyValue('color')")
+                .expect("style get"),
+            "\"red\""
+        );
+        assert_eq!(
+            engine
+                .eval("document.getElementById('box').removeAttribute('data-k'); document.getElementById('box').hasAttribute('data-k')")
+                .expect("removeAttr"),
+            "false"
+        );
+        assert_eq!(
+            engine.eval("atob(btoa('feather'))").expect("b64"),
+            "\"feather\""
+        );
+        engine
+            .eval("globalThis.clicked = 0; var el = document.getElementById('box'); el.addEventListener('click', function(){ globalThis.clicked += 1; }); el.dispatchEvent('click');")
+            .expect("event");
+        assert_eq!(engine.eval("globalThis.clicked").expect("clicked"), "1");
+        engine
+            .eval("globalThis.t = 0; setTimeout(function(){ globalThis.t = 7; }, 0);")
+            .expect("timer");
+        assert!(engine.run_event_loop_turn() >= 1);
+        assert_eq!(engine.eval("globalThis.t").expect("t"), "7");
+        engine
+            .eval("globalThis.fval = null; fetch('https://example.com/a.json').then(function(r){ return r.json(); }).then(function(j){ globalThis.fval = j.x; });")
+            .expect("fetch queue");
+        let queued = engine.bridge().lock().unwrap().drain_fetches();
+        assert_eq!(queued.len(), 1);
+        engine.resolve_fetch(
+            queued[0].0,
+            200,
+            "application/json",
+            "https://example.com/a.json",
+            "{\"x\":42}",
+        );
+        assert_eq!(engine.eval("globalThis.fval").expect("fval"), "42");
+        assert_eq!(
+            engine
+                .eval("new URL('/p?a=1', 'https://example.com/dir/x').searchParams.get('a')")
+                .expect("url"),
+            "\"1\""
+        );
+        assert_eq!(
+            engine
+                .eval("document.cookie = 's=ok'; document.cookie")
+                .expect("cookie"),
+            "\"s=ok\""
+        );
+        assert_eq!(
+            engine
+                .eval("new TextDecoder().decode(new TextEncoder().encode('hi'))")
+                .expect("te"),
+            "\"hi\""
+        );
     }
 }

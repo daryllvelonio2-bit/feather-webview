@@ -13,9 +13,9 @@
 #![cfg_attr(not(target_os = "android"), allow(unused))]
 use std::panic::AssertUnwindSafe;
 
-use feather_webview::{WebView, WebViewBuilder};
+use feather_webview::{ColorScheme, WebView, WebViewBuilder};
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jbyteArray, jint, jlong, jstring};
+use jni::sys::{jbyteArray, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
 
 /// Wrap a [`WebView`] for JNI lifetime. Leaked intentionally: the Activity
@@ -229,6 +229,33 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeTitle(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeLastError(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw;
+        // the host pairs create/destroy 1:1 and nulls its handle after.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let Some(err) = webview.last_error() else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(err) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeRender(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -267,6 +294,455 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
         // reinterpret the byte slice via chunk copy.
         let signed: Vec<i8> = rgba[..len as usize].iter().map(|b| *b as i8).collect();
         let _ = env.set_byte_array_region(&out, 0, &signed);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeLinkAt(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    x: jfloat,
+    y: jfloat,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        // &mut: link_at may populate its retained-layout cache on a
+        // cold tap (single-threaded JNI host, same discipline as guard).
+        let state = unsafe { &mut *(handle as *mut HostState) };
+        let Some(webview) = state.webview.as_mut() else {
+            return std::ptr::null_mut();
+        };
+        match webview.link_at(x, y) {
+            Some(url) => match env.new_string(url) {
+                Ok(s) => s.into_raw(),
+                Err(_) => std::ptr::null_mut(),
+            },
+            None => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetTextScale(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    scale: jfloat,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.set_text_scale(scale);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetZoom(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    scale: jfloat,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.set_zoom(scale);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeGetZoom(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jfloat {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return 1.0;
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return 1.0;
+        };
+        webview.zoom()
+    }));
+    result.unwrap_or(1.0)
+}
+
+fn find_count_string(results: &feather_webview::FindResults) -> String {
+    // Shell contract: "current,total" with 1-based current; "0,0"
+    // when there are no matches (or no live selection).
+    match results.current {
+        Some(index) => format!("{},{}", index + 1, results.matches.len()),
+        None => "0,0".to_owned(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeFind(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    query: jstring,
+) -> jstring {
+    let Some(query) = jstring_to_string(&mut env, query) else {
+        return std::ptr::null_mut();
+    };
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &mut *(handle as *mut HostState) };
+        let Some(webview) = state.webview.as_mut() else {
+            return std::ptr::null_mut();
+        };
+        let text = find_count_string(&webview.find(&query));
+        match env.new_string(text) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeFindStep(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    backward: jint,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &mut *(handle as *mut HostState) };
+        let Some(webview) = state.webview.as_mut() else {
+            return std::ptr::null_mut();
+        };
+        let text = find_count_string(&webview.find_step(backward != 0));
+        match env.new_string(text) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeClearFind(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.clear_find();
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetColorScheme(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    value: jstring,
+) -> jint {
+    let Some(value) = jstring_to_string(&mut env, value) else {
+        return -1;
+    };
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        let scheme = ColorScheme::from_host_value(&value);
+        webview.set_color_scheme(scheme);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeReload(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.reload();
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeScrollOffset(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jfloat {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return 0.0;
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return 0.0;
+        };
+        webview.scroll_offset()
+    }));
+    result.unwrap_or(0.0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetHttpsOnly(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    on: jint,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.set_https_only(on != 0);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeGetHttpsOnly(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jint {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return 0;
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return 0;
+        };
+        i32::from(webview.https_only())
+    }));
+    result.unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetThirdPartyCookies(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    allow: jint,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        let policy = if allow != 0 {
+            feather_webview::ThirdPartyCookiePolicy::Allow
+        } else {
+            feather_webview::ThirdPartyCookiePolicy::Block
+        };
+        webview.set_third_party_cookies(policy);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeFindScroll(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        if webview.find_scroll_to_current() {
+            0
+        } else {
+            -1
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetDownloadsEnabled(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    on: jint,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.set_downloads_enabled(on != 0);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeDownloads(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        // Line format: suggested_name|status|size-or--1|warn(0/1)|url
+        let mut out = String::new();
+        for d in webview.downloads() {
+            let size = d
+                .size_bytes
+                .map_or_else(|| "-1".to_owned(), |s| s.to_string());
+            out.push_str(&format!(
+                "{}|{}|{}|{}|{}\n",
+                d.suggested_name,
+                d.status,
+                size,
+                i32::from(d.executable_warning),
+                d.url
+            ));
+        }
+        match env.new_string(out) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeFindRects(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &mut *(handle as *mut HostState) };
+        let Some(webview) = state.webview.as_mut() else {
+            return std::ptr::null_mut();
+        };
+        // Line format: x,y,w,h,current(0/1); page coords, one per line.
+        let mut out = String::new();
+        for (x, y, w, h, cur) in webview.find_highlight_rects() {
+            out.push_str(&format!("{x},{y},{w},{h},{}\n", i32::from(cur)));
+        }
+        match env.new_string(out) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeFetchBytes(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    url: jstring,
+) -> jbyteArray {
+    let Some(url) = jstring_to_string(&mut env, url) else {
+        return std::ptr::null_mut();
+    };
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw;
+        // &mut because download_bytes may touch loader state.
+        let state = unsafe { &mut *(handle as *mut HostState) };
+        let Some(webview) = state.webview.as_mut() else {
+            return std::ptr::null_mut();
+        };
+        // Bytes ride the engine loader (cookies/TLS/https-only
+        // exactly like page loads). Cap at 32 MiB; larger bodies
+        // return null (host streams via DownloadManager instead).
+        let bytes = match webview.download_bytes(&url) {
+            Ok(b) if b.len() <= 32 * 1024 * 1024 => b,
+            _ => return std::ptr::null_mut(),
+        };
+        let signed: Vec<i8> = bytes.iter().map(|b| *b as i8).collect();
+        match env.new_byte_array(signed.len() as i32) {
+            Ok(arr) => {
+                let _ = env.set_byte_array_region(&arr, 0, &signed);
+                arr.into_raw()
+            }
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetSize(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    width: jint,
+    height: jint,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        let w = u32::try_from(width).unwrap_or(0);
+        let h = u32::try_from(height).unwrap_or(0);
+        webview.set_size(w, h);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetContrast(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    value: jstring,
+) -> jint {
+    let Some(value) = jstring_to_string(&mut env, value) else {
+        return -1;
+    };
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        let pref = feather_webview::ContrastPreference::from_host_value(&value);
+        webview.set_contrast_preference(pref);
         0
     })
 }

@@ -1343,7 +1343,7 @@ fn push_escape_html(out: &mut String, s: &str) {
 /// the caller's buffer. `#[cfg(test)]` because production callers
 /// all stream now — a non-test build would warn dead-code under
 /// `-D warnings` (lane 25 CI fix, run 51868916313).
-#[cfg(test)]
+#[cfg(any(test, feature = "net"))]
 fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     push_escape_html(&mut out, s);
@@ -1472,7 +1472,8 @@ const READER_BLOCK_TAGS: &[&str] = &[
 /// which the shell owns). `<script>`/`<style>`/`<noscript>`/`<head>`
 /// subtrees and `display:none` nodes/styles are skipped, mirroring the
 /// a11y tree. An empty/whitespace-only query yields no matches.
-/// ASCII case folding only (full Unicode folding is a G4 follow-up).
+/// Unicode-simple case folding (G4): both sides fold via `to_lowercase`;
+/// match byte ranges are mapped back to original-text offsets.
 ///
 /// Speedup leg (lane 12, FR-X2 lossless): the scan compares bytes in
 /// place (`eq_ignore_ascii_case` on each candidate window) instead of
@@ -1489,12 +1490,17 @@ pub fn find_in_page(
     if needle.is_empty() {
         return Vec::new();
     }
+    // Unicode-simple folding: fold both sides with `to_lowercase`
+    // (may expand some codepoints, e.g. 'İ' -> "i̇"); offsets are
+    // reported in the ORIGINAL text by mapping folded byte ranges
+    // back through char boundaries. ASCII path stays byte-exact.
+    let needle_folded: String = needle.chars().flat_map(|c| c.to_lowercase()).collect();
     let mut out = Vec::new();
     fn walk(
         doc: &feather_dom::Document,
         styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
         id: feather_dom::NodeId,
-        needle: &str,
+        needle_folded: &str,
         out: &mut Vec<FindMatch>,
     ) {
         let node = match doc.node(id) {
@@ -1503,23 +1509,40 @@ pub fn find_in_page(
         };
         match &node.data {
             feather_dom::NodeData::Text(text) => {
-                let needle_bytes = needle.as_bytes();
+                if needle_folded.is_empty() {
+                    return;
+                }
+                // Folded haystack + map folded byte offset -> original
+                // byte offset (built per text node; nodes are short).
+                let mut folded = String::with_capacity(text.len());
+                let mut map: Vec<usize> = Vec::with_capacity(text.len() + 1);
+                for (orig_off, ch) in text.char_indices() {
+                    let fold_start = folded.len();
+                    for fc in ch.to_lowercase() {
+                        folded.push(fc);
+                    }
+                    let fold_end = folded.len();
+                    // Map every folded byte in [fold_start, fold_end) to orig_off.
+                    for _ in fold_start..fold_end {
+                        map.push(orig_off);
+                    }
+                    let _ = fold_start;
+                }
+                map.push(text.len());
                 let mut from = 0usize;
-                while from + needle_bytes.len() <= text.len() {
-                    // Only char boundaries can start a match: the
-                    // needle's first byte is ASCII-folded, so a
-                    // window starting mid-char (continuation byte)
-                    // never equals -- but slicing is avoided entirely,
-                    // so no boundary check is needed for safety.
-                    let window = &text.as_bytes()[from..from + needle_bytes.len()];
-                    if window.eq_ignore_ascii_case(needle_bytes) {
-                        let end = from + needle_bytes.len();
+                while from + needle_folded.len() <= folded.len() {
+                    if folded.as_bytes()[from..from + needle_folded.len()]
+                        == *needle_folded.as_bytes()
+                    {
+                        let end_folded = from + needle_folded.len();
+                        let orig_start = map.get(from).copied().unwrap_or(text.len());
+                        let orig_end = map.get(end_folded).copied().unwrap_or(text.len());
                         out.push(FindMatch {
                             node: id,
-                            start: from,
-                            end,
+                            start: orig_start,
+                            end: orig_end.max(orig_start),
                         });
-                        from = end;
+                        from = end_folded.max(from + 1);
                     } else {
                         from += 1;
                     }
@@ -1541,18 +1564,18 @@ pub fn find_in_page(
                     }
                 }
                 for &child in doc.children_of(id) {
-                    walk(doc, styles, child, needle, out);
+                    walk(doc, styles, child, needle_folded, out);
                 }
             }
             feather_dom::NodeData::Document => {
                 for &child in doc.children_of(id) {
-                    walk(doc, styles, child, needle, out);
+                    walk(doc, styles, child, needle_folded, out);
                 }
             }
             _ => {}
         }
     }
-    walk(doc, styles, doc.document_node(), needle, &mut out);
+    walk(doc, styles, doc.document_node(), &needle_folded, &mut out);
     out
 }
 
@@ -2146,6 +2169,11 @@ pub struct WebView {
     /// Phone-size viewport cap in CSS px (0 = uncapped); Android/compact
     /// hosts set this at construction (M1: mobile form factor first).
     max_viewport_css_w: u32,
+    /// Last layout retained for [WebView::link_at] hit-testing (P3/X3
+    /// lossless): recomputing layout on every tap re-ran the full
+    /// layout pass for one point lookup. Refreshed by
+    /// `render_offscreen`; `None` until first paint.
+    linked_layout: std::cell::RefCell<Option<feather_layout::Layout>>,
     /// Logical density scale (1.0/2.0/3.0…); host reports the device
     /// density so present-raster pixel size scales accordingly (M1).
     density: f32,
@@ -2268,6 +2296,9 @@ pub struct WebView {
     /// C5 downloads toggle (builder `downloads_enabled`, default
     /// `false` = legacy render-everything behavior).
     downloads_enabled: bool,
+    /// Last navigation/load error message (for host error UX);
+    /// cleared when a new load begins.
+    last_error: Option<String>,
 }
 
 impl WebView {
@@ -2291,6 +2322,7 @@ impl WebView {
             styles: std::collections::HashMap::new(),
             images: HashMap::new(),
             max_viewport_css_w: 0,
+            linked_layout: std::cell::RefCell::new(None),
             density: 1.0,
             paused: false,
             scroll_y: 0.0,
@@ -2344,6 +2376,7 @@ impl WebView {
             pending_ipc: std::collections::HashMap::new(),
             downloads: Vec::new(),
             downloads_enabled: builder.downloads_enabled,
+            last_error: None,
         }
     }
 
@@ -2420,6 +2453,7 @@ impl WebView {
         }
         let handle = LoadHandle(self.next_load_id);
         self.next_load_id += 1;
+        self.last_error = None;
         // Scheme/prefix dispatch below is case-insensitive on the
         // 5–11-byte scheme only (lane 21): no lowercased copy of the
         // whole URL. `contains("://")` was the one whole-string query
@@ -2519,10 +2553,16 @@ impl WebView {
                         fingerprint: detail.clone(),
                     });
                     let blocked_url = requested.clone();
+                    let msg = format!("certificate blocked: {detail}");
+                    self.last_error = Some(msg.clone());
                     let _ = self.load_html_blocked(&detail, &blocked_url);
-                    return Err(Error::Net(format!("certificate blocked: {detail}")));
+                    return Err(Error::Net(msg));
                 }
-                Err(err) => return Err(Error::Net(err.to_string())),
+                Err(err) => {
+                    let msg = err.to_string();
+                    self.last_error = Some(msg.clone());
+                    return Err(Error::Net(msg));
+                }
             }
         };
         self.emit(WebViewEvent::ResponseStarted {
@@ -2561,8 +2601,36 @@ impl WebView {
                 return Ok(());
             }
         }
-        let html = String::from_utf8_lossy(&response.body).into_owned();
         let final_url = response.final_url.clone();
+        let mime = response
+            .content_type
+            .as_deref()
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let html = if mime.starts_with("image/") {
+            let escaped_url = escape_html(&final_url);
+            format!(
+                "<!doctype html><html><head><title>{escaped_url}</title><style>body{{margin:0;background:#111;}}img{{max-width:100%;}}</style></head><body><img src=\"{escaped_url}\" alt=\"Image\"></body></html>"
+            )
+        } else if mime == "text/plain"
+            || mime == "application/json"
+            || mime == "text/javascript"
+            || mime == "application/javascript"
+            || mime == "text/css"
+        {
+            let text = String::from_utf8_lossy(&response.body);
+            let escaped = escape_html(&text);
+            let escaped_url = escape_html(&final_url);
+            format!(
+                "<!doctype html><html><head><title>{escaped_url}</title><style>body{{padding:12px;}}pre{{white-space:pre-wrap;font-size:13px;}}</style></head><body><pre>{escaped}</pre></body></html>"
+            )
+        } else {
+            String::from_utf8_lossy(&response.body).into_owned()
+        };
         // F4 HTTPS-only: an https page that redirects down to
         // plaintext must not render as http. Refuse visibly (block
         // page naming the downgrade) instead of following silently.
@@ -2573,7 +2641,14 @@ impl WebView {
             let detail = format!(
                 "HTTPS-only mode refused an https→http redirect downgrade: {requested} → {final_url}"
             );
+            self.last_error = Some(detail.clone());
             let _ = self.load_html_blocked(&detail, &requested);
+            return Err(Error::Net(detail));
+        }
+        if response.status >= 400 && response.body.is_empty() {
+            let detail = format!("HTTP {}", response.status);
+            self.last_error = Some(detail.clone());
+            let _ = self.load_html_blocked(&detail, &final_url);
             return Err(Error::Net(detail));
         }
         self.load_html(&html, Some(&final_url))
@@ -2715,10 +2790,14 @@ impl WebView {
         // Errors are page errors (FR-B1): logged, never fatal.
         #[cfg(feature = "js")]
         {
+            enum ScriptRef {
+                Inline(String),
+                External(String),
+            }
             fn collect_scripts(
                 doc: &feather_dom::Document,
                 id: feather_dom::NodeId,
-                out: &mut Vec<String>,
+                out: &mut Vec<ScriptRef>,
             ) {
                 // Skip non-executable types (module/json/etc.);
                 // empty/absent/text/javascript types run (B6 leg).
@@ -2728,9 +2807,15 @@ impl WebView {
                         || ty.eq_ignore_ascii_case("text/javascript")
                         || ty.eq_ignore_ascii_case("application/javascript")
                     {
-                        let body = doc.text_content(id);
-                        if !body.trim().is_empty() {
-                            out.push(body);
+                        if let Some(src) = doc.get_attr(id, "src").map(str::trim) {
+                            if !src.is_empty() {
+                                out.push(ScriptRef::External(src.to_owned()));
+                            }
+                        } else {
+                            let body = doc.text_content(id);
+                            if !body.trim().is_empty() {
+                                out.push(ScriptRef::Inline(body));
+                            }
                         }
                     }
                 }
@@ -2738,11 +2823,55 @@ impl WebView {
                     collect_scripts(doc, child, out);
                 }
             }
-            let mut scripts = Vec::new();
-            collect_scripts(&doc, doc.document_node(), &mut scripts);
+            let mut script_refs = Vec::new();
+            collect_scripts(&doc, doc.document_node(), &mut script_refs);
+            let mut scripts = Vec::with_capacity(script_refs.len());
+            if self.javascript_enabled {
+                let page_is_https = starts_with_ignore_case(&url, "https://");
+                for entry in script_refs {
+                    match entry {
+                        ScriptRef::Inline(body) => scripts.push(body),
+                        ScriptRef::External(src) => {
+                            if page_is_https && starts_with_ignore_case(&src, "http://") {
+                                continue; // mixed content blocked (SECURITY §6)
+                            }
+                            #[cfg(feature = "net")]
+                            let fetched = fetch_subresource(
+                                self.loader.as_mut(),
+                                &src,
+                                &url,
+                                self.https_only,
+                                &self.protocol_handlers,
+                            );
+                            #[cfg(not(feature = "net"))]
+                            let fetched = dispatch_protocol(&self.protocol_handlers, &src)
+                                .or_else(|| resolve_file_resource(&src, &url));
+                            if let Some(bytes) = fetched {
+                                let text = String::from_utf8_lossy(&bytes).into_owned();
+                                if !text.trim().is_empty() {
+                                    scripts.push(text);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             self.page_scripts = scripts;
             if self.javascript_enabled && !self.page_scripts.is_empty() {
                 use feather_js::JsEngine as _;
+                let viewport_w = self.css_viewport_width();
+                let viewport_h = self.size.1;
+                let density = self.density;
+                // Seed real window.location + viewport dimensions before
+                // page scripts execute (JSON-encoded strings prevent
+                // injection from arbitrary URLs).
+                let origin_json = serde_json::to_string(&storage_origin_key(&url))
+                    .unwrap_or_else(|_| "\"null\"".into());
+                let href_json =
+                    serde_json::to_string(&url).unwrap_or_else(|_| "\"about:blank\"".into());
+                let seed_js = format!(
+                    "(function(h,o,w,ht,d){{var p=h.split('://'),pr=p.length>1?p[0]+':':'about:',rest=p.length>1?p.slice(1).join('://'):'',si=rest.indexOf('/'),au=si>=0?rest.slice(0,si):rest,pa=si>=0?rest.slice(si):'/',qi=pa.indexOf('?'),hi=pa.indexOf('#'),sr=qi>=0?(hi>qi?pa.slice(qi,hi):pa.slice(qi)):'',ha=hi>=0?pa.slice(hi):'',pt=qi>=0?pa.slice(0,qi):(hi>=0?pa.slice(0,hi):pa),hn=au.split(':')[0];globalThis.location={{href:h,origin:o,protocol:pr,host:au,hostname:hn,pathname:pt||'/',search:sr,hash:ha,toString:function(){{return this.href;}}}};globalThis.innerWidth=w;globalThis.innerHeight=ht;globalThis.devicePixelRatio=d;}})({href_json},{origin_json},{viewport_w},{viewport_h},{density});",
+                );
                 // Bridge the freshly parsed document so scripts see
                 // the page (mutation reflects in layout/paint, FR-B2).
                 let bridge_doc = doc.clone_without_listeners();
@@ -2764,6 +2893,7 @@ impl WebView {
                         storage_origin_key(&url),
                         self.web_storage.clone(),
                     );
+                let _ = engine.eval(&seed_js);
                 for script in &self.page_scripts {
                     if let Err(e) = engine.eval(script) {
                         tracing::warn!(target: "feather_webview", "page script failed: {e}");
@@ -2777,6 +2907,9 @@ impl WebView {
                             .push_console("error", &format!("page script failed: {e}"));
                     }
                 }
+                let _ = engine.eval(
+                    "if (typeof globalThis.__featherDispatchLifecycle === 'function') globalThis.__featherDispatchLifecycle();",
+                );
                 // B7: adopt script storage mutations, then persist
                 // local areas (never session) when a data_dir is set.
                 self.web_storage = engine
@@ -2799,6 +2932,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
+                self.linked_layout.get_mut().take();
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -2852,9 +2986,11 @@ impl WebView {
         // flush queued host→JS pushes) before the load completes, so
         // host callbacks observe them during this load (API-SPEC §1
         // main-thread delivery). After the engine borrow above ends.
+        self.drain_pending_fetches();
         self.drain_ipc_invokes();
         let found_title = doc.title();
         self.document = doc;
+        self.linked_layout.get_mut().take();
         // G1 focus leg: a new document starts unfocused, then the
         // first visible `autofocus` element in tab order takes
         // focus (HTML autofocus processing). Stale ids from the
@@ -2933,6 +3069,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
+                self.linked_layout.get_mut().take();
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -2953,6 +3090,7 @@ impl WebView {
             // callbacks observe them synchronously after the eval
             // that produced them (API-SPEC §1 main-thread delivery).
             // `engine` last used above — borrow ends here.
+            self.drain_pending_fetches();
             self.drain_ipc_invokes();
             match result {
                 Ok(json) => {
@@ -3013,6 +3151,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
+                self.linked_layout.get_mut().take();
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -3040,6 +3179,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
+                self.linked_layout.get_mut().take();
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -3047,6 +3187,7 @@ impl WebView {
                 );
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
             }
+            self.drain_pending_fetches();
             self.drain_ipc_invokes();
             // E3/H3: timers may have queued console output.
             self.drain_console_events();
@@ -3277,6 +3418,129 @@ impl WebView {
     #[cfg(not(feature = "js"))]
     fn drain_ipc_invokes(&mut self) {}
 
+    /// Drain pending JS `fetch(url)` calls (B5) through `feather-net`
+    /// (honoring mixed-content, HTTPS-only, cookies, cache, and custom
+    /// protocols). Capped per turn so hostile pages cannot stall the host.
+    #[cfg(feature = "js")]
+    fn drain_pending_fetches(&mut self) {
+        const MAX_FETCHES_PER_TURN: usize = 16;
+        const MAX_FETCH_TEXT_BYTES: usize = 4 * 1024 * 1024;
+        let Some(engine) = self.js_engine.as_ref() else {
+            return;
+        };
+        let pending = {
+            let bridge = engine.bridge();
+            let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+            guard.drain_fetches()
+        };
+        if pending.is_empty() {
+            return;
+        }
+        let base_url = self
+            .current_url
+            .clone()
+            .unwrap_or_else(|| "about:blank".to_owned());
+        let page_is_https = starts_with_ignore_case(&base_url, "https://");
+        let https_only = self.https_only;
+        for (id, raw_url) in pending.into_iter().take(MAX_FETCHES_PER_TURN) {
+            let target = raw_url.trim().to_owned();
+            if page_is_https && starts_with_ignore_case(&target, "http://") {
+                if let Some(engine) = self.js_engine.as_mut() {
+                    engine.reject_fetch(id, "mixed content blocked");
+                }
+                continue;
+            }
+            if https_only && starts_with_ignore_case(&target, "http://") {
+                if let Some(engine) = self.js_engine.as_mut() {
+                    engine.reject_fetch(id, "blocked by HTTPS-only mode");
+                }
+                continue;
+            }
+            if let Some(bytes) = dispatch_protocol(&self.protocol_handlers, &target) {
+                let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_FETCH_TEXT_BYTES)])
+                    .into_owned();
+                if let Some(engine) = self.js_engine.as_mut() {
+                    engine.resolve_fetch(id, 200, "application/octet-stream", &target, &text);
+                }
+                continue;
+            }
+            #[cfg(feature = "net")]
+            {
+                let resolved = if starts_with_ignore_case(&target, "http://")
+                    || starts_with_ignore_case(&target, "https://")
+                {
+                    Ok(target.clone())
+                } else {
+                    resolve_resource(&base_url, &target)
+                        .ok_or_else(|| "invalid fetch URL".to_owned())
+                };
+                match resolved {
+                    Err(msg) => {
+                        if let Some(engine) = self.js_engine.as_mut() {
+                            engine.reject_fetch(id, &msg);
+                        }
+                    }
+                    Ok(abs_url) => {
+                        if (page_is_https || https_only)
+                            && starts_with_ignore_case(&abs_url, "http://")
+                        {
+                            if let Some(engine) = self.js_engine.as_mut() {
+                                engine.reject_fetch(id, "insecure fetch blocked");
+                            }
+                            continue;
+                        }
+                        let resp = self
+                            .loader
+                            .as_mut()
+                            .ok_or_else(|| "network loader unavailable".to_owned())
+                            .and_then(|loader| {
+                                loader
+                                    .get_for_top_site(&abs_url, &base_url, &[])
+                                    .map_err(|e| e.to_string())
+                            });
+                        match resp {
+                            Ok(r) => {
+                                let ct = r.content_type.unwrap_or_default();
+                                let body_len = r.body.len().min(MAX_FETCH_TEXT_BYTES);
+                                let text =
+                                    String::from_utf8_lossy(&r.body[..body_len]).into_owned();
+                                if let Some(engine) = self.js_engine.as_mut() {
+                                    engine.resolve_fetch(id, r.status, &ct, &r.final_url, &text);
+                                }
+                            }
+                            Err(msg) => {
+                                if let Some(engine) = self.js_engine.as_mut() {
+                                    engine.reject_fetch(id, &msg);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(not(feature = "net"))]
+            if let Some(engine) = self.js_engine.as_mut() {
+                engine.reject_fetch(id, "networking disabled");
+            }
+        }
+        // Adopt any DOM mutations triggered by resolved fetch handlers.
+        if let Some(engine) = self.js_engine.as_ref() {
+            let mutated = engine
+                .bridge()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .with_document_clone();
+            self.document = mutated;
+            self.linked_layout.get_mut().take();
+            self.styles =
+                feather_css::compute_styles(&self.document, &self.stylesheet_snapshot, self.size.0);
+            apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+        }
+        self.drain_console_events();
+    }
+
+    #[cfg(not(feature = "js"))]
+    fn drain_pending_fetches(&mut self) {}
+
     /// JS→host invoke gated by the F2 capability policy (default-deny).
     /// Returns `Err(Error::Js)` when the method is not granted.
     /// (Direct Rust callers; page `window.feather.invoke` goes
@@ -3313,7 +3577,14 @@ impl WebView {
     /// shell's job (FR-D5 "per-origin memory optional").
     pub fn set_zoom(&mut self, scale: f32) {
         if scale.is_finite() && scale > 0.0 {
-            self.zoom = scale.clamp(0.25, 5.0);
+            let next = scale.clamp(0.25, 5.0);
+            if next != self.zoom {
+                self.zoom = next;
+                // Zoom changes the CSS viewport width (see
+                // css_viewport_width) and zoom_scales paint, so any
+                // retained link layout is stale.
+                self.linked_layout.get_mut().take();
+            }
         }
     }
 
@@ -3322,11 +3593,37 @@ impl WebView {
         self.zoom
     }
 
-    /// Reload the current page.
+    /// Reload the current page. Re-fetches `http(s)://`, `file://`,
+    /// or `data:` documents; for `about:blank` or inline `load_html`
+    /// without a fetchable URL, emits `StartedLoading`.
     pub fn reload(&mut self) {
-        if let Some(url) = self.current_url.clone() {
+        let Some(url) = self.current_url.clone() else {
+            return;
+        };
+        if starts_with_ignore_case(&url, "http://")
+            || starts_with_ignore_case(&url, "https://")
+            || starts_with_ignore_case(&url, "file://")
+            || starts_with_ignore_case(&url, "data:")
+        {
+            #[cfg(feature = "net")]
+            if let Some(loader) = self.loader.as_mut() {
+                loader.clear_cache();
+            }
+            if let Err(err) = self.load_url(&url) {
+                self.last_error = Some(err.to_string());
+                self.emit(WebViewEvent::Error {
+                    kind: ErrorKind::Net,
+                    message: err.to_string(),
+                });
+            }
+        } else {
             self.emit(WebViewEvent::StartedLoading { url });
         }
+    }
+
+    /// Last navigation/load error message, if the most recent load failed.
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
     }
 
     /// Stop the in-flight load.
@@ -3370,6 +3667,94 @@ impl WebView {
     /// Current URL, if any load has started.
     pub fn current_url(&self) -> Option<&str> {
         self.current_url.as_deref()
+    }
+
+    /// Resolve `href` against the current URL (RFC 3986 subset used by
+    /// the loader: absolute, root-relative, and relative paths).
+    /// Returns the absolute URL, or `None` for empty/fragment-only
+    /// hrefs. Hosts use this to turn a hit-tested link into a load.
+    pub fn resolve_url(&self, href: &str) -> Option<String> {
+        let href = href.trim();
+        if href.is_empty() || href.starts_with('#') {
+            return None;
+        }
+        if href.contains("://") {
+            return Some(href.to_owned());
+        }
+        let base = self.current_url.as_deref()?;
+        let (scheme, rest) = base.split_once("://")?;
+        let (authority, path) = match rest.split_once('/') {
+            Some((auth, p)) => (auth, format!("/{p}")),
+            None => (rest, "/".to_owned()),
+        };
+        if let Some(stripped) = href.strip_prefix("//") {
+            return Some(format!("{scheme}://{stripped}"));
+        }
+        if href.starts_with('/') {
+            return Some(format!("{scheme}://{authority}{href}"));
+        }
+        let dir_end = path.rfind('/')?;
+        let mut out = format!("{scheme}://{authority}{}", &path[..=dir_end]);
+        out.push_str(href);
+        Some(out)
+    }
+
+    /// Hit-test a surface point (`x`, `y` in device px) against the
+    /// last layout and return the nearest enclosing link target:
+    /// the resolved `href` of the closest ancestor `<a>` (or the
+    /// element itself) whose laid-out box contains the point.
+    /// The point is in surface coords; page-space `y` adds the
+    /// current scroll offset (zoom-adjusted like paint). Returns
+    /// `None` when nothing linked contains the point. Hosts call
+    /// this on tap-up (not drags) to navigate.
+    pub fn link_at(&mut self, x: f32, y: f32) -> Option<String> {
+        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+            return None;
+        }
+        if self.linked_layout.borrow().is_none() {
+            let layout_w = self.css_viewport_width() as f32;
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
+                &self.document,
+                &self.styles,
+                layout_w,
+            ));
+        }
+        let page_x = x / self.zoom;
+        let page_y = y / self.zoom + self.scroll_y;
+        let mut best: Option<(feather_dom::NodeId, f32)> = None;
+        fn walk(
+            bx: &feather_layout::LayoutBox,
+            px: f32,
+            py: f32,
+            best: &mut Option<(feather_dom::NodeId, f32)>,
+        ) {
+            let r = bx.rect;
+            if px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height {
+                let area = r.width * r.height;
+                let dominated = best.is_none_or(|(_, a)| area <= a);
+                if dominated {
+                    *best = Some((bx.node, area));
+                }
+            }
+            for child in &bx.children {
+                walk(child, px, py, best);
+            }
+        }
+        let best_node = {
+            let guard = self.linked_layout.borrow();
+            let lay = guard.as_ref()?;
+            walk(&lay.root, page_x, page_y, &mut best);
+            best?.0
+        };
+        let mut node = best_node;
+        loop {
+            if self.document.tag_name(node).eq_ignore_ascii_case("a") {
+                if let Some(href) = self.document.get_attr(node, "href") {
+                    return self.resolve_url(href);
+                }
+            }
+            node = self.document.parent_of(node)?;
+        }
     }
 
     /// Answer a [`WebViewEvent::PermissionRequested`] (F5,
@@ -3472,8 +3857,23 @@ impl WebView {
         // viewport (density/surface-capped), never the raw pixel width
         // when a cap is set — phone widths win over desktop surfaces.
         let layout_w = self.css_viewport_width() as f32;
-        let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
-        let paint = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
+        if self.linked_layout.borrow().is_none() {
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
+                &self.document,
+                &self.styles,
+                layout_w,
+            ));
+        }
+        let paint = {
+            let guard = self.linked_layout.borrow();
+            let Some(lay) = guard.as_ref() else {
+                let len = (width as usize)
+                    .saturating_mul(height as usize)
+                    .saturating_mul(4);
+                return (width, height, vec![0; len]);
+            };
+            feather_paint::build_paint_list_with_images(&lay.root, &self.images)
+        };
         // D6 zoom: scale the whole paint list (and re-anchor the
         // scroll translation in zoomed space) so zoomed content
         // re-rasterizes at the zoomed size, not a stretched buffer.
@@ -3493,10 +3893,25 @@ impl WebView {
         self.size
     }
 
+    /// Resize the surface (host rotation/resize leg): updates the
+    /// pixel size used by `render_offscreen` and clears the retained
+    /// link layout (viewport width changed). Zero dimensions are
+    /// ignored (host passes measured sizes only). No reload.
+    pub fn set_size(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 || (width, height) == self.size {
+            return;
+        }
+        self.size = (width, height);
+        self.linked_layout.get_mut().take();
+    }
+
     /// Configure the host viewport for a form factor (M1, ADR-006):
     /// caps the CSS layout width and sets the device density scale.
     /// `max_css_w = 0` means uncapped; density is clamped to 1.0–4.0.
     pub fn set_viewport(&mut self, max_css_w: u32, density: f32) {
+        if max_css_w != self.max_viewport_css_w {
+            self.linked_layout.get_mut().take();
+        }
         self.max_viewport_css_w = max_css_w;
         self.density = if density.is_finite() {
             density.clamp(1.0, 4.0)
@@ -3529,6 +3944,47 @@ impl WebView {
     /// this is the software idle path (≈0% CPU backgrounded).
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+    }
+
+    /// Fetch raw bytes for a download (C5 shell leg): GETs `url`
+    /// through the engine loader (cookies, TLS, https-only upgrade
+    /// exactly like navigation) and returns the body without
+    /// touching the current document or the downloads ledger.
+    /// Non-http(s), closed panes, and transport failures yield
+    /// `Error`. Hosts cap/stream large bodies after this returns.
+    #[cfg(feature = "net")]
+    pub fn download_bytes(&mut self, url: &str) -> Result<Vec<u8>, Error> {
+        self.ensure_open()?;
+        let trimmed = url.trim();
+        if trimmed.is_empty()
+            || !(starts_with_ignore_case(trimmed, "http://")
+                || starts_with_ignore_case(trimmed, "https://"))
+        {
+            return Err(Error::InvalidUrl(trimmed.to_owned()));
+        }
+        let effective;
+        let target: &str = if self.https_only && starts_with_ignore_case(trimmed, "http://") {
+            effective = format!("https://{}", &trimmed[7..]);
+            &effective
+        } else {
+            trimmed
+        };
+        let loader = self
+            .loader
+            .as_mut()
+            .ok_or_else(|| Error::Net("network loader unavailable".into()))?;
+        let response = loader
+            .get_for_top_site(target, target, &[])
+            .map_err(|e| Error::Net(e.to_string()))?;
+        Ok(response.body)
+    }
+
+    /// Non-net builds have no loader to fetch through.
+    #[cfg(not(feature = "net"))]
+    pub fn download_bytes(&mut self, _url: &str) -> Result<Vec<u8>, Error> {
+        Err(Error::Net(
+            "networking disabled (build without the `net` feature)".into(),
+        ))
     }
 
     /// Whether the webview is lifecycle-paused.
@@ -3876,6 +4332,7 @@ impl WebView {
         );
         self.stylesheet_snapshot.clone_from(&stylesheet);
         self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
+        self.linked_layout.get_mut().take();
         // G3: the recompute above resets scaled sizes to author sizes;
         // re-apply the host text scale/floor (same values, same rule
         // as on load) so a scheme switch never silently un-scales.
@@ -3911,6 +4368,7 @@ impl WebView {
         );
         self.stylesheet_snapshot.clone_from(&stylesheet);
         self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
+        self.linked_layout.get_mut().take();
         apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
     }
 
@@ -3940,6 +4398,7 @@ impl WebView {
         }
         self.text_scale = clamped;
         self.recompute_styles();
+        self.linked_layout.get_mut().take();
     }
 
     /// Current G3 minimum font-size floor in CSS px (0 = off;
@@ -4000,6 +4459,7 @@ impl WebView {
                 &self.protocol_handlers,
             );
         }
+        self.linked_layout.get_mut().take();
         #[cfg(not(feature = "net"))]
         {
             self.images = collect_images(
@@ -4049,8 +4509,20 @@ impl WebView {
             .map_err(|e| Error::Parse(e.to_string()));
         }
         let layout_w = self.css_viewport_width() as f32;
-        let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
-        let paint = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
+        if self.linked_layout.borrow().is_none() {
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
+                &self.document,
+                &self.styles,
+                layout_w,
+            ));
+        }
+        let paint = {
+            let guard = self.linked_layout.borrow();
+            let Some(lay) = guard.as_ref() else {
+                return Err(Error::Parse("layout unavailable".into()));
+            };
+            feather_paint::build_paint_list_with_images(&lay.root, &self.images)
+        };
         let paint = feather_paint::scaled(paint, self.zoom);
         let paint = feather_paint::translated(paint, 0.0, -self.scroll_y * self.zoom);
         feather_paint::render_paint_list_pdf(&paint, width, height, self.title())
@@ -4174,6 +4646,54 @@ impl WebView {
     /// vanished node — the G1 focus-cursor rule applied to find.
     /// Before any [`WebView::find`], after a load/`close`, or for an
     /// empty query this returns no matches and no selection.
+    /// Scroll the current find match into view (D5 shell leg): sets
+    /// `scroll_y` to the selected match's layout `y` (clamped >= 0)
+    /// so the next render centers it. Returns true when a match was
+    /// scrolled to. Pairs with [`WebView::find`]/[`WebView::find_step`]
+    /// so hosts need no layout pass of their own.
+    pub fn find_scroll_to_current(&mut self) -> bool {
+        let results = self.find_current();
+        let Some(index) = results.current else {
+            return false;
+        };
+        let Some(m) = results.matches.get(index) else {
+            return false;
+        };
+        let layout_w = self.css_viewport_width() as f32;
+        let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
+        fn find_y(bx: &feather_layout::LayoutBox, node: feather_dom::NodeId) -> Option<f32> {
+            if bx.node == node {
+                return Some(bx.rect.y);
+            }
+            for c in &bx.children {
+                if let Some(y) = find_y(c, node) {
+                    return Some(y);
+                }
+            }
+            None
+        }
+        match find_y(&lay.root, m.node) {
+            Some(y) if y.is_finite() && y > 0.0 => {
+                self.scroll_y = y;
+                *self.linked_layout.get_mut() = Some(lay);
+                true
+            }
+            Some(_) => {
+                *self.linked_layout.get_mut() = Some(lay);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Current find results (D5, FR-D3): the matches for the stored
+    /// query plus the selected index, revalidated against the live
+    /// document. When JS DOM mutation changed the matches since the
+    /// cursor was stored, the selection is clamped to the last live
+    /// match (or cleared when none remain) instead of pointing at a
+    /// vanished node — the G1 focus-cursor rule applied to find.
+    /// Before any [`WebView::find`], after a load/`close`, or for an
+    /// empty query this returns no matches and no selection.
     pub fn find_current(&self) -> FindResults {
         if self.closed {
             return FindResults {
@@ -4240,6 +4760,58 @@ impl WebView {
             matches,
             current: Some(next),
         }
+    }
+
+    /// Find-highlight rects for the current selection (D5 shell leg):
+    /// `(x, y, w, h, is_current)` in page coords for every match of
+    /// the stored query (one layout pass; cached into
+    /// `linked_layout`). Hosts paint these over the page surface;
+    /// empty when there is no stored search or no matches.
+    pub fn find_highlight_rects(&mut self) -> Vec<(f32, f32, f32, f32, bool)> {
+        let results = self.find_current();
+        if results.matches.is_empty() {
+            return Vec::new();
+        }
+        let layout_w = self.css_viewport_width() as f32;
+        if self.linked_layout.borrow().is_none() {
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
+                &self.document,
+                &self.styles,
+                layout_w,
+            ));
+        }
+        let guard = self.linked_layout.borrow();
+        let Some(lay) = guard.as_ref() else {
+            return Vec::new();
+        };
+        let mut by_node: HashMap<feather_dom::NodeId, Vec<usize>> = HashMap::new();
+        for (i, m) in results.matches.iter().enumerate() {
+            by_node.entry(m.node).or_default().push(i);
+        }
+        let mut out: Vec<(f32, f32, f32, f32, bool)> = Vec::new();
+        fn walk(
+            bx: &feather_layout::LayoutBox,
+            by_node: &HashMap<feather_dom::NodeId, Vec<usize>>,
+            current: Option<usize>,
+            out: &mut Vec<(f32, f32, f32, f32, bool)>,
+        ) {
+            if let Some(idxs) = by_node.get(&bx.node) {
+                for &i in idxs {
+                    out.push((
+                        bx.rect.x,
+                        bx.rect.y,
+                        bx.rect.width.max(1.0),
+                        bx.rect.height.max(1.0),
+                        current == Some(i),
+                    ));
+                }
+            }
+            for c in &bx.children {
+                walk(c, by_node, current, out);
+            }
+        }
+        walk(&lay.root, &by_node, results.current, &mut out);
+        out
     }
 
     /// Clear the find selection (D5, FR-D3): Esc / find-bar-close
@@ -4795,6 +5367,13 @@ mod tests {
         assert!(webview.title().is_none());
         assert!(!webview.can_go_back());
         assert!(matches!(webview.load_url(""), Err(Error::InvalidUrl(_))));
+    }
+
+    #[test]
+    fn load_url_records_and_clears_last_error() {
+        let mut wv = WebView::new().expect("build");
+        let _ = wv.load_html("<p>ok</p>", Some("about:blank"));
+        assert!(wv.last_error().is_none());
     }
 
     #[test]

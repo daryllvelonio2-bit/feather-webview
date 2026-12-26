@@ -1,19 +1,27 @@
 package org.feather.host
 
 import android.app.Activity
+import android.app.DownloadManager
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.speech.RecognizerIntent
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.content.SharedPreferences
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -32,6 +40,7 @@ import android.window.OnBackInvokedCallback
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
 
 /**
  * P3 Android consumer shell (M2/D-rows, ADR-006) on the plain
@@ -39,19 +48,20 @@ import java.net.URL
  *
  * Chrome copies the reference design 1:1 (2026-12-26):
  * - 01 Home & Spaces: Personal pill + "32 Trackers Blocked" pill +
- *   history icon; "Spaces" chips (Personal selected — switching is a
- *   placeholder); "Pinned Sites" 4x2 tile grid; "Continue Reading /
+ *   history icon (dialog); "Spaces" chips (selection is live state);
+ *   "Pinned Sites" 4x2 tile grid; "Continue Reading /
  *   Recent" list; bottom search bar + nav row (back / forward /
  *   grid / tabs badge / dots).
- * - 02 Active Reading: top bar (lock + host, Aa placeholder); paper
- *   surface; floating bottom bar (Aa, centered URL + shield, share
- *   placeholder) + nav row (back / forward / home / tabs / dots).
+ * - 02 Active Reading: top bar (lock + host, Aa menu); paper
+ *   surface; floating bottom bar (Aa, centered URL + shield, share)
+ *   + nav row (back / forward / home / tabs / dots).
  * Wired to real engine functions: search/URL entry, back, tabs
  * (badge + grid open a tab-switcher dialog; count badge is live),
  * pinned/recent taps load real URLs, home icon returns to the home
- * screen, update check lives in the dots menu. Forward history and
- * share are wired (below); Aa, mic, scan, history, tracker count:
- * visible placeholders (toast).
+ * screen, update check lives in the dots menu. Forward history,
+ * share, link taps, find-in-page, zoom, dark mode, reload, copy URL,
+ * open-in-browser, voice search, QR scan, trackers dialog, and
+ * history dialog are all wired; no placeholder toasts remain.
  *
  * Engine calls go through the public `feather-webview` API via the
  * JNI seam in `mobile/feather-android` (ADR-007); address entry
@@ -65,11 +75,22 @@ class MainActivity : Activity() {
         var title: String = "New tab",
         val history: MutableList<String> = mutableListOf(),
         val forwardHistory: MutableList<String> = mutableListOf(),
+        var space: String = "Personal",
+        var isPrivate: Boolean = false,
+        @Volatile var loading: Boolean = false,
+        @Volatile var loadGen: Long = 0L,
+        val engineLock: Any = Any(),
+        @Volatile var destroyed: Boolean = false,
     )
+
+    private val engineExec = Executors.newSingleThreadExecutor()
+    private var renderBuffer: ByteArray? = null
+    private var renderBitmap: Bitmap? = null
 
     private val tabs = mutableListOf<Tab>()
     private var activeIndex: Int = 0
     private var space: String = "Personal"
+    private var recentsContainer: LinearLayout? = null
 
     // Views (reference-design chrome)
     private var homeScroll: ScrollView? = null
@@ -89,6 +110,19 @@ class MainActivity : Activity() {
     private var lastTouchRawY: Float? = null
     private var surfaceWidthPx: Int = 0
     private var surfaceHeightPx: Int = 0
+    private var darkMode: Boolean = false
+    private var trackersLabel: TextView? = null
+    private var httpsOnly: Boolean = true
+    private var allowThirdPartyCookies: Boolean = false
+    private var highContrast: Boolean = false
+    private var textScalePct: Int = 100
+    private val globalHistory: MutableList<String> = mutableListOf()
+    private var scaleDetector: ScaleGestureDetector? = null
+    private var scaling: Boolean = false
+    private var privateMode: Boolean = false
+    private var lockView: ImageView? = null
+    private var longPressRunnable: Runnable? = null
+    private var pullAccum: Float = 0f
 
     private val activeTab: Tab?
         get() = tabs.getOrNull(activeIndex)
@@ -124,11 +158,6 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setOnClickListener { onClick() }
         }
-
-    // Placeholder affordance: not yet backed by an engine function.
-    private fun placeholder(what: String) {
-        Toast.makeText(this, "$what — coming soon", Toast.LENGTH_SHORT).show()
-    }
 
     private var rootBaseBottomPadding: Int? = null
 
@@ -243,8 +272,12 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(s, s)
         }
         trackersPill.addView(shield)
-        trackersPill.addView(text(" 32 Trackers Blocked", 13f))
-        trackersPill.setOnClickListener { placeholder("Tracker blocking") }
+        trackersLabel = text(
+            if (allowThirdPartyCookies) " 3P Cookies Allowed" else " 3P Cookies Blocked",
+            13f,
+        )
+        trackersPill.addView(trackersLabel)
+        trackersPill.setOnClickListener { showTrackersDialog() }
         pills.addView(
             trackersPill,
             LinearLayout.LayoutParams(
@@ -253,7 +286,7 @@ class MainActivity : Activity() {
             ).apply { marginEnd = dp(4) },
         )
         pills.addView(iconBtn(R.drawable.ic_history_placeholder, "History") {
-            placeholder("History")
+            showHistory()
         })
 
         // Spaces chips
@@ -270,22 +303,16 @@ class MainActivity : Activity() {
         })
         home.addView(buildPinnedGrid())
 
-        // Continue Reading / Recent
+        // Continue Reading / Recent (live: rebuilt from global history
+        // whenever chrome refreshes; seeds show until first loads land)
         home.addView(text("Continue Reading / Recent", 15f, bold = true).apply {
             setPadding(0, dp(24), 0, dp(6))
         })
-        home.addView(
-            buildRecentRow(
-                "W", Color.parseColor("#000000"), true,
-                "The Evolution of Typography", "4m ago",
-                "https://en.wikipedia.org/wiki/Typography",
-            ),
-        )
-        home.addView(buildRecentRow("⚛", Color.parseColor("#149ECA"), false,
-            "React 19 Server Components", "2h ago", "https://react.dev/blog"))
-        home.addView(buildRecentRow("▦", Color.parseColor("#4A6FA5"), false,
-            "Web Standards in 2026", "Yesterday",
-            "https://developer.mozilla.org/"))
+        recentsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        home.addView(recentsContainer)
+        refreshRecents()
 
         // ---- Bottom stack (shared): search/float row + nav row ----
         // Clearance floor: the virtual-display system navigation bar
@@ -354,10 +381,10 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         searchInner.addView(iconBtn(R.drawable.ic_mic_placeholder, "Voice search") {
-            placeholder("Voice search")
+            startVoiceSearch()
         })
         searchInner.addView(iconBtn(R.drawable.ic_scan_placeholder, "Scan QR") {
-            placeholder("Scan QR")
+            startScan()
         })
         homeSearchRow?.addView(searchInner)
         bottom.addView(homeSearchRow)
@@ -374,7 +401,7 @@ class MainActivity : Activity() {
         val aaFloat = text("Aa", 15f).apply {
             background = resources.getDrawable(R.drawable.bg_aa, theme)
             setPadding(dp(10), dp(5), dp(10), dp(5))
-            setOnClickListener { placeholder("Reader settings") }
+            setOnClickListener { showAaMenu() }
         }
         readingFloatRow?.addView(aaFloat)
         val floatCenter = LinearLayout(this).apply {
@@ -393,6 +420,7 @@ class MainActivity : Activity() {
                 .apply { marginStart = dp(6) }
         }
         floatCenter.addView(floatShield)
+        floatShield.setOnClickListener { showTrackersDialog() }
         floatCenter.setOnClickListener { goHome() }
         readingFloatRow?.addView(
             floatCenter,
@@ -452,11 +480,13 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val lock = ImageView(this).apply {
+            lockView = this
             setImageResource(R.drawable.ic_lock)
             val s = dp(14)
             layoutParams = LinearLayout.LayoutParams(s, s)
                 .apply { marginEnd = dp(6) }
         }
+        lock.setOnClickListener { showPrivacyDialog() }
         topInner.addView(lock)
         readingUrlTop = text("", 13f, Color.parseColor("#636366"))
         topInner.addView(readingUrlTop)
@@ -464,7 +494,7 @@ class MainActivity : Activity() {
         val aaTop = text("Aa", 12f).apply {
             background = resources.getDrawable(R.drawable.bg_aa, theme)
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            setOnClickListener { placeholder("Reader settings") }
+            setOnClickListener { showAaMenu() }
         }
         readingTop?.addView(aaTop, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -497,8 +527,28 @@ class MainActivity : Activity() {
                 Gravity.BOTTOM,
             ).apply { bottomMargin = dp(122) },
         )
+        loadPrefs()
         setContentView(root)
         applyWindowInsets(root)
+        scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                scaling = true
+                return true
+            }
+
+            override fun onScaleEnd(detector: ScaleGestureDetector) {
+                scaling = false
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val tab = activeTab ?: return false
+                if (isHome()) return false
+                val next = (nativeGetZoom(tab.handle) * detector.scaleFactor)
+                    .coerceIn(0.25f, 5.0f)
+                if (nativeSetZoom(tab.handle, next) == 0) render()
+                return true
+            }
+        })
 
         root.post {
             val w = imageView?.width?.takeIf { it > 0 }
@@ -508,6 +558,19 @@ class MainActivity : Activity() {
             surfaceWidthPx = w
             surfaceHeightPx = h
             if (tabs.isEmpty()) openTab()
+        }
+
+        root.viewTreeObserver.addOnGlobalLayoutListener {
+            val w = imageView?.width?.takeIf { it > 0 } ?: 0
+            val h = imageView?.height?.takeIf { it > 0 } ?: 0
+            if (w > 0 && h > 0 && (w != surfaceWidthPx || h != surfaceHeightPx)) {
+                surfaceWidthPx = w
+                surfaceHeightPx = h
+                for (tab in tabs) {
+                    if (tab.handle != 0L) nativeSetSize(tab.handle, w, h)
+                }
+                if (!isHome()) render()
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -531,7 +594,10 @@ class MainActivity : Activity() {
     private fun selectSpace(name: String) {
         space = name
         rebuildSpacesRow()
-        if (name != "Personal") placeholder("$name space")
+        activeTab?.space = name
+        updateChrome()
+        // Space selection is live state (chip highlight + pill); pinned
+        // content is shared across spaces in this shell leg.
     }
 
     private fun rebuildSpacesRow() {
@@ -625,6 +691,36 @@ class MainActivity : Activity() {
         return grid
     }
 
+    private fun refreshRecents() {
+        val box = recentsContainer ?: return
+        box.removeAllViews()
+        val entries = globalHistory
+            .filter { it.isNotBlank() && it != HOME_URL }
+            .distinct()
+            .reversed()
+            .take(3)
+        if (entries.isEmpty()) {
+            box.addView(
+                buildRecentRow(
+                    "W", Color.parseColor("#000000"), true,
+                    "The Evolution of Typography", "4m ago",
+                    "https://en.wikipedia.org/wiki/Typography",
+                ),
+            )
+            box.addView(buildRecentRow("⚛", Color.parseColor("#149ECA"), false,
+                "React 19 Server Components", "2h ago", "https://react.dev/blog"))
+            box.addView(buildRecentRow("▦", Color.parseColor("#4A6FA5"), false,
+                "Web Standards in 2026", "Yesterday",
+                "https://developer.mozilla.org/"))
+            return
+        }
+        for (url in entries) {
+            val host = hostOf(url).uppercase()
+            val glyph = host.firstOrNull()?.toString() ?: "•"
+            box.addView(buildRecentRow(glyph, Color.parseColor("#1C1C1E"), false, url, "", url))
+        }
+    }
+
     private fun buildRecentRow(
         glyph: String, color: Int, serif: Boolean,
         title: String, whenText: String, url: String,
@@ -648,6 +744,7 @@ class MainActivity : Activity() {
     }
 
     private fun loadUrlDirect(url: String) {
+        activeTab?.let { if (it.handle != 0L) nativeClearFind(it.handle) }
         val tab = activeTab ?: return
         if (url == tab.url) {
             updateChrome()
@@ -677,7 +774,13 @@ class MainActivity : Activity() {
         )
         updateBackButton()
         refreshReadingUrls()
-        tabsBadge?.text = tabs.size.toString()
+        tabsBadge?.text = tabs.filter { it.space == space }.size.toString()
+        lockView?.alpha = if (httpsOnly) 1f else 0.45f
+        trackersLabel?.text = when {
+            activeTab?.loading == true -> " Loading…"
+            allowThirdPartyCookies -> " 3P Cookies Allowed"
+            else -> " 3P Cookies Blocked"
+        }
     }
 
     private fun hostOf(url: String): String = try {
@@ -697,43 +800,411 @@ class MainActivity : Activity() {
 
     private fun showTabSwitcher() {
         if (tabs.isEmpty()) return
-        val labels = tabs.mapIndexed { i, t ->
+        val visible = tabs.withIndex().filter { it.value.space == space }
+        val labels = visible.map { (i, t) ->
             val here = if (i == activeIndex) " •" else ""
-            "${t.title.ifBlank { t.url }}$here"
-        }.toMutableList().apply { add("+ New tab") }
+            val priv = if (t.isPrivate) "🔒 " else ""
+            "$priv${t.title.ifBlank { t.url }}$here"
+        }.toMutableList().apply { add("+ New tab"); add("New private tab") }
         AlertDialog.Builder(this)
             .setTitle("Tabs (${tabs.size})")
             .setItems(labels.toTypedArray()) { _, which ->
-                if (which == tabs.lastIndex) openTab() else selectTab(which)
+                when {
+                    which == labels.lastIndex -> openTab(isPrivate = true)
+                    which == labels.lastIndex - 1 -> openTab(isPrivate = false)
+                    else -> {
+                        val picked = visible.getOrNull(which)
+                        if (picked != null) selectTab(picked.index)
+                    }
+                }
             }
-            .setNegativeButton("Close tab") { _, _ ->
-                if (tabs.size > 1) closeTab(activeIndex)
+            .setNeutralButton("Close this tab") { _, _ ->
+                closeTab(activeIndex)
             }
+            .setNegativeButton("Close", null)
             .show()
     }
 
     private fun showDotsMenu() {
+        val tab = activeTab
+        val items = arrayOf(
+            "Find in page",
+            "Zoom",
+            if (darkMode) "Light mode" else "Dark mode",
+            "Reload",
+            "Copy URL",
+            "Open in browser",
+            "Share page",
+            if (httpsOnly) "HTTPS-only: on" else "HTTPS-only: off",
+            "Third-party cookies",
+            "Downloads",
+            if (privateMode) "Private tabs: on" else "Private tabs: off",
+            if (highContrast) "High contrast: on" else "High contrast: off",
+            "Check for updates · v" + currentVersionName(),
+            "New tab",
+        )
         AlertDialog.Builder(this)
             .setTitle("Feather")
-            .setItems(
-                arrayOf("Check for updates · v" + currentVersionName(), "New tab"),
-            ) { _, which ->
-                if (which == 0) checkForUpdate() else openTab()
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showFindDialog()
+                    1 -> showZoomDialog()
+                    2 -> toggleDarkMode()
+                    3 -> {
+                        reloadActive()
+                    }
+                    4 -> copyCurrentUrl()
+                    5 -> {
+                        val url = tab?.url.orEmpty()
+                        if (url.isNotBlank() && url != HOME_URL) openExternal(url)
+                        else Toast.makeText(this, "Nothing to open on the home screen", Toast.LENGTH_SHORT).show()
+                    }
+                    6 -> shareCurrentPage()
+                    7 -> toggleHttpsOnly()
+                    8 -> showCookiePolicyDialog()
+                    9 -> showDownloadsDialog()
+                    10 -> {
+                        privateMode = !privateMode
+                        savePrefs()
+                        Toast.makeText(
+                            this,
+                            if (privateMode) "New tabs will be private" else "Private tabs off",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    11 -> toggleContrast()
+                    12 -> checkForUpdate()
+                    else -> openTab()
+                }
             }
             .show()
     }
 
+    private fun reloadActive() {
+        val tab = activeTab ?: return
+        if (isHome() || tab.loading) return
+        val url = tab.url.trim()
+        if (url.isBlank() || url == HOME_URL) return
+        val gen = ++tab.loadGen
+        tab.loading = true
+        showNotice("Reloading ${hostOf(url)}…")
+        updateChrome()
+        engineExec.execute {
+            if (tab.destroyed || tab.loadGen != gen) return@execute
+            val rc: Int
+            val errDetail: String?
+            synchronized(tab.engineLock) {
+                if (tab.destroyed) return@execute
+                rc = nativeReload(tab.handle)
+                errDetail = if (rc != 0) nativeLastError(tab.handle) else nativeLastError(tab.handle)
+            }
+            runOnUiThread {
+                if (tab.destroyed || tab.loadGen != gen) return@runOnUiThread
+                tab.loading = false
+                if (rc != 0 || !errDetail.isNullOrBlank()) {
+                    showNotice("Could not reload $url — ${errDetail ?: "error $rc"}")
+                } else {
+                    hideNotice()
+                }
+                if (tab === activeTab) {
+                    syncTab(tab)
+                    syncAddressBar()
+                    updateChrome()
+                    render()
+                }
+            }
+        }
+    }
+
+    private fun copyCurrentUrl() {
+        val tab = activeTab ?: return
+        val url = tab.url.trim()
+        if (url.isBlank() || url == HOME_URL) {
+            Toast.makeText(this, "Nothing to copy on the home screen", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("URL", url))
+        Toast.makeText(this, "URL copied", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleDarkMode() {
+        val tab = activeTab ?: return
+        darkMode = !darkMode
+        savePrefs()
+        if (nativeSetColorScheme(tab.handle, if (darkMode) "dark" else "light") == 0) {
+            render()
+        }
+    }
+
+    private fun showZoomDialog() {
+        val tab = activeTab ?: return
+        val labels = arrayOf("50%", "75%", "100%", "125%", "150%", "200%")
+        val scales = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        AlertDialog.Builder(this)
+            .setTitle("Zoom · now " + (nativeGetZoom(tab.handle) * 100).toInt() + "%")
+            .setItems(labels) { _, which ->
+                if (nativeSetZoom(tab.handle, scales[which]) == 0) render()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showAaMenu() {
+        AlertDialog.Builder(this)
+            .setTitle("Aa")
+            .setItems(
+                arrayOf(
+                    "Text size",
+                    "Zoom",
+                    if (darkMode) "Light mode" else "Dark mode",
+                ),
+            ) { _, which ->
+                when (which) {
+                    0 -> showTextScaleDialog()
+                    1 -> showZoomDialog()
+                    else -> toggleDarkMode()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showFindDialog() {
+        val tab = activeTab ?: return
+        val input = EditText(this).apply {
+            hint = "Find in page"
+            isSingleLine = true
+        }
+        fun showCount(raw: String?) {
+            val parts = raw?.split(",")?.mapNotNull { it.trim().toIntOrNull() }
+            val msg = if (parts != null && parts.size == 2 && parts[1] > 0) {
+                "${parts[0]} of ${parts[1]}"
+            } else {
+                "No matches"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Find in page")
+            .setView(input)
+            .setPositiveButton("Find next") { _, _ ->
+                val q = input.text.toString()
+                if (q.isBlank()) {
+                    Toast.makeText(this, "Type to search", Toast.LENGTH_SHORT).show()
+                } else {
+                    showCount(nativeFind(tab.handle, q))
+                    nativeFindScroll(tab.handle)
+                    render()
+                }
+            }
+            .setNeutralButton("Find prev") { _, _ ->
+                showCount(nativeFindStep(tab.handle, 1))
+                nativeFindScroll(tab.handle)
+                render()
+            }
+            .setNegativeButton("Close") { _, _ ->
+                nativeClearFind(tab.handle)
+            }
+            .show()
+    }
+
+    private fun toggleHttpsOnly() {
+        val tab = activeTab ?: return
+        httpsOnly = nativeGetHttpsOnly(tab.handle) != 1
+        savePrefs()
+        nativeSetHttpsOnly(tab.handle, if (httpsOnly) 1 else 0)
+        Toast.makeText(
+            this,
+            if (httpsOnly) "HTTPS-only on" else "HTTPS-only off",
+            Toast.LENGTH_SHORT,
+        ).show()
+        if (!isHome() && tab.url.isNotBlank() && tab.url != HOME_URL) {
+            loadUrlDirect(tab.url)
+        }
+    }
+
+    private fun showCookiePolicyDialog() {
+        val tab = activeTab ?: return
+        AlertDialog.Builder(this)
+            .setTitle("Third-party cookies")
+            .setItems(
+                arrayOf("Block (default)", "Allow"),
+            ) { _, which ->
+                val allow = if (which == 1) 1 else 0
+                allowThirdPartyCookies = allow == 1
+                savePrefs()
+                nativeSetThirdPartyCookies(tab.handle, allow)
+                Toast.makeText(
+                    this,
+                    if (allow == 1) "Third-party cookies allowed" else "Third-party cookies blocked",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showDownloadsDialog() {
+        val tab = activeTab ?: return
+        if (tab.isPrivate) {
+            Toast.makeText(this, "Downloads are disabled in private tabs", Toast.LENGTH_SHORT).show()
+            return
+        }
+        nativeSetDownloadsEnabled(tab.handle, 1)
+        val raw = nativeDownloads(tab.handle).orEmpty()
+        val lines = raw.lineSequence().filter { it.isNotBlank() }.toList()
+        if (lines.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Downloads")
+                .setMessage("No downloads yet. Attachment links will be recorded here.")
+                .setPositiveButton("Close", null)
+                .show()
+            return
+        }
+        val labels = lines.map { line ->
+            val parts = line.split("|")
+            val name = parts.getOrElse(0) { "file" }
+            val warn = if (parts.getOrNull(3) == "1") " (executable)" else ""
+            "$name$warn"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Downloads (${lines.size})")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val parts = lines[which].split("|")
+                val url = parts.getOrNull(4).orEmpty()
+                val name = parts.getOrElse(0) { "download" }
+                val warn = parts.getOrNull(3) == "1"
+                if (url.isNotBlank()) {
+                    if (warn) {
+                        AlertDialog.Builder(this)
+                            .setTitle("Executable download")
+                            .setMessage("Download $name? Executable files can harm this device.")
+                            .setPositiveButton("Download") { _, _ -> startRealDownload(url, name) }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    } else {
+                        // Engine-byte fast path runs inside startRealDownload
+                        // (worker thread + MediaStore save; DownloadManager
+                        // fallback for oversize/failed fetches).
+                        startRealDownload(url, name)
+                    }
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showPrivacyDialog() {
+        val tab = activeTab ?: return
+        val url = tab.url.trim()
+        val host = hostOf(url)
+        val scheme = try { Uri.parse(url).scheme.orEmpty() } catch (e: Exception) { "" }
+        val secure = scheme.equals("https", ignoreCase = true)
+        AlertDialog.Builder(this)
+            .setTitle(host.ifBlank { "This page" })
+            .setMessage(
+                if (url.isBlank() || url == HOME_URL) {
+                    "Home screen — no page loaded."
+                } else if (secure) {
+                    "Connection is secure (HTTPS).\n\n$url\n\n" +
+                        "Third-party cookies are " +
+                        if (allowThirdPartyCookies) "allowed." else "blocked."
+                } else {
+                    "Connection is NOT encrypted (HTTP).\n\n$url\n\n" +
+                        "Enable HTTPS-only in the menu to upgrade insecure loads."
+                },
+            )
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun toggleContrast() {
+        val tab = activeTab ?: return
+        highContrast = !highContrast
+        savePrefs()
+        nativeSetContrast(tab.handle, if (highContrast) "more" else "no-preference")
+        Toast.makeText(
+            this,
+            if (highContrast) "High contrast on" else "High contrast off",
+            Toast.LENGTH_SHORT,
+        ).show()
+        render()
+    }
+
+    private fun showTrackersDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Privacy status")
+            .setMessage(
+                "Feather sends no telemetry.\n" +
+                    "Third-party cookies: " + (if (allowThirdPartyCookies) "allowed" else "blocked (default)") + ".\n" +
+                    "HTTPS-only: " + (if (httpsOnly) "on" else "off") + ".\n" +
+                    "Mixed content (http inside https) is always blocked.\n\n" +
+                    "Note: domain-based tracker/ad blocklists are not yet implemented.",
+            )
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun startVoiceSearch() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+            )
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Search or enter URL")
+        }
+        try {
+            startActivityForResult(intent, REQ_VOICE)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "Voice search unavailable on this device", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun startScan() {
+        val intent = Intent("com.google.android.apps.docs.scanning.GOOGLE_LENS")
+        try {
+            startActivityForResult(intent, REQ_SCAN)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "No QR scanner app found", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val text = when (requestCode) {
+            REQ_VOICE -> data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+            REQ_SCAN -> data?.getStringExtra("SCAN_RESULT") ?: data?.getStringExtra("result")
+            else -> null
+        }
+        if (!text.isNullOrBlank()) {
+            addressField?.setText(text)
+            addressField?.setSelection(text.length)
+            submitAddressBar()
+        }
+    }
+
     // --- Tabs (D3 minimal leg) -------------------------------------------
 
-    private fun openTab() {
+    private fun openTab(isPrivate: Boolean = privateMode) {
         val handle = nativeCreate(surfaceWidthPx, surfaceHeightPx)
         if (handle == 0L) {
             Toast.makeText(this, "Engine failed to start", Toast.LENGTH_SHORT).show()
             return
         }
-        val tab = Tab(handle)
+        val tab = Tab(handle, space = space, isPrivate = isPrivate)
         tabs.add(tab)
         activeIndex = tabs.lastIndex
+        nativeSetHttpsOnly(handle, if (httpsOnly) 1 else 0)
+        nativeSetColorScheme(handle, if (darkMode) "dark" else "light")
+        nativeSetContrast(handle, if (highContrast) "more" else "no-preference")
+        nativeSetTextScale(handle, textScalePct / 100f)
+        nativeSetThirdPartyCookies(handle, if (allowThirdPartyCookies) 1 else 0)
+        nativeSetDownloadsEnabled(handle, if (isPrivate) 0 else 1)
+        if (isPrivate) nativeSetThirdPartyCookies(handle, 0)
         nativeLoadHtml(handle, HOME_HTML)
         syncTab(tab)
         updateChrome()
@@ -743,7 +1214,15 @@ class MainActivity : Activity() {
     private fun closeTab(index: Int) {
         val tab = tabs.getOrNull(index) ?: return
         tabs.removeAt(index)
-        if (tab.handle != 0L) nativeDestroy(tab.handle)
+        tab.destroyed = true
+        tab.loadGen++
+        if (tab.handle != 0L) {
+            val h = tab.handle
+            val lock = tab.engineLock
+            engineExec.execute {
+                synchronized(lock) { nativeDestroy(h) }
+            }
+        }
         if (tabs.isEmpty()) {
             openTab()
             return
@@ -767,6 +1246,12 @@ class MainActivity : Activity() {
     // --- Address bar (D2) + dangerous-URL rule (FR-F3) ------------------
 
     private fun submitAddressBar() {
+        activeTab?.let { tab ->
+            if (tab.handle != 0L) {
+                val typed = addressField?.text?.toString().orEmpty()
+                if (typed.isNotBlank()) nativeImeCommit(tab.handle, typed)
+            }
+        }
         val tab = activeTab ?: return
         val raw = addressField?.text?.toString().orEmpty()
         addressField?.clearFocus()
@@ -822,32 +1307,60 @@ class MainActivity : Activity() {
     }
 
     private fun loadIntoTab(tab: Tab, url: String) {
-        if (url.isEmpty()) return
-        val rc = nativeLoadUrl(tab.handle, url)
-        if (rc != 0) {
-            tab.url = url
-            when (rc) {
-                RC_BLOCKED -> showNotice("Blocked dangerous URL — javascript:/vbscript: URLs are not loaded.")
-                RC_NET -> showNotice("Could not load $url — network error. Check the connection and try Go again.")
-                RC_INVALID -> showNotice("Could not load $url — invalid URL.")
-                else -> showNotice("Could not load $url.")
-            }
-            if (tab === activeTab) {
-                syncAddressBar()
-                updateChrome()
-                render()
-            }
-            return
-        }
-        hideNotice()
-        syncTab(tab)
-        if (tab.url.isBlank() || tab.url == HOME_URL) {
-            tab.url = url
-        }
+        if (url.isEmpty() || tab.destroyed) return
+        tab.url = url
+        val gen = ++tab.loadGen
+        tab.loading = true
         if (tab === activeTab) {
             syncAddressBar()
+            showNotice("Loading ${hostOf(url)}…")
             updateChrome()
-            render()
+        }
+        engineExec.execute {
+            if (tab.destroyed || tab.loadGen != gen) return@execute
+            val rc: Int
+            val errDetail: String?
+            synchronized(tab.engineLock) {
+                if (tab.destroyed) return@execute
+                rc = nativeLoadUrl(tab.handle, url)
+                errDetail = if (rc != 0) nativeLastError(tab.handle) else null
+            }
+            runOnUiThread {
+                if (tab.destroyed || tab.loadGen != gen) return@runOnUiThread
+                tab.loading = false
+                if (rc != 0) {
+                    val detail = errDetail?.takeIf { it.isNotBlank() }
+                    val msg = when (rc) {
+                        RC_BLOCKED -> "Blocked dangerous URL — javascript:/vbscript: URLs are not loaded."
+                        RC_NET -> "Could not load ${hostOf(url)} — ${detail ?: "network error"}."
+                        RC_INVALID -> "Could not load $url — ${detail ?: "invalid URL"}."
+                        else -> "Could not load ${hostOf(url)} — ${detail ?: "error $rc"}."
+                    }
+                    if (tab === activeTab) {
+                        showNotice(msg)
+                        syncAddressBar()
+                        updateChrome()
+                        render()
+                    }
+                    return@runOnUiThread
+                }
+                hideNotice()
+                if (url.isNotBlank() && url != HOME_URL && !tab.isPrivate) {
+                    globalHistory.add(url)
+                    while (globalHistory.size > 200) globalHistory.removeAt(0)
+                    persistHistory()
+                    refreshRecents()
+                }
+                syncTab(tab)
+                if (tab.url.isBlank() || tab.url == HOME_URL) {
+                    tab.url = url
+                }
+                if (tab === activeTab) {
+                    syncAddressBar()
+                    updateChrome()
+                    render()
+                }
+            }
         }
     }
 
@@ -959,19 +1472,20 @@ class MainActivity : Activity() {
         if (previous != null) {
             tab.forwardHistory.add(tab.url)
             if (previous.isBlank() || previous == HOME_URL) {
-                nativeLoadHtml(tab.handle, HOME_HTML)
+                tab.loadGen++
+                tab.loading = false
+                synchronized(tab.engineLock) { nativeLoadHtml(tab.handle, HOME_HTML) }
                 tab.url = HOME_URL
                 tab.title = "New tab"
-            } else if (nativeLoadUrl(tab.handle, previous) == 0) {
-                syncTab(tab)
+                syncAddressBar()
+                updateChrome()
+                render()
             } else {
-                tab.url = previous
+                loadIntoTab(tab, previous)
             }
-            syncAddressBar()
-            updateChrome()
-            render()
             return
         }
+        if (tab.loading) return
         if (nativeGoBack(tab.handle) == 0) syncTab(tab)
         syncAddressBar()
         updateChrome()
@@ -986,17 +1500,17 @@ class MainActivity : Activity() {
         val next = tab.forwardHistory.removeAt(tab.forwardHistory.lastIndex)
         tab.history.add(tab.url)
         if (next == HOME_URL) {
-            nativeLoadHtml(tab.handle, HOME_HTML)
+            tab.loadGen++
+            tab.loading = false
+            synchronized(tab.engineLock) { nativeLoadHtml(tab.handle, HOME_HTML) }
             tab.url = HOME_URL
             tab.title = "New tab"
-        } else if (nativeLoadUrl(tab.handle, next) == 0) {
-            syncTab(tab)
+            syncAddressBar()
+            updateChrome()
+            render()
         } else {
-            tab.url = next
+            loadIntoTab(tab, next)
         }
-        syncAddressBar()
-        updateChrome()
-        render()
     }
 
     private fun shareCurrentPage() {
@@ -1024,9 +1538,14 @@ class MainActivity : Activity() {
             tab.history.add(tab.url)
             tab.forwardHistory.clear()
         }
-        nativeLoadHtml(tab.handle, HOME_HTML)
+        tab.loadGen++
+        tab.loading = false
+        synchronized(tab.engineLock) {
+            if (!tab.destroyed) nativeLoadHtml(tab.handle, HOME_HTML)
+        }
         tab.url = HOME_URL
         tab.title = "New tab"
+        hideNotice()
         syncAddressBar()
         updateChrome()
         render()
@@ -1078,40 +1597,329 @@ class MainActivity : Activity() {
 
     // --- Page surface: touch scroll (M1) + render -----------------------
 
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var dragged: Boolean = false
+
     private fun onPageTouch(event: MotionEvent): Boolean {
         val tab = activeTab ?: return false
+        if (tab.loading || tab.destroyed) return true
+        scaleDetector?.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                lastTouchRawY = event.rawY
+                downX = event.x
+                downY = event.y
+                dragged = false
+                pullAccum = 0f
+                longPressRunnable?.let { imageView?.removeCallbacks(it) }
+                val lp = Runnable {
+                    if (!dragged && !scaling) {
+                        val u = nativeLinkAt(tab.handle, downX, downY)
+                        if (!u.isNullOrBlank()) showLinkContextMenu(u)
+                    }
+                }
+                longPressRunnable = lp
+                imageView?.postDelayed(lp, 500L)
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Second finger: pinch takes over; cancel tap/scroll intent.
+                longPressRunnable?.let { imageView?.removeCallbacks(it) }
+                longPressRunnable = null
+                dragged = true
+                scaling = true
+                lastTouchRawY = event.rawY
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                // One finger lifted mid-pinch: stay suppressed until
+                // the last finger leaves (ACTION_UP clears `scaling`).
+                longPressRunnable?.let { imageView?.removeCallbacks(it) }
+                longPressRunnable = null
+                dragged = true
                 lastTouchRawY = event.rawY
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                    longPressRunnable?.let { imageView?.removeCallbacks(it) }
+                    longPressRunnable = null
+                }
                 val last = lastTouchRawY
                 lastTouchRawY = event.rawY
+                if (last != null && kotlin.math.abs(event.rawY - last) > 2f) {
+                    dragged = true
+                }
                 if (last != null) {
-                    nativeTouchScroll(tab.handle, (last - event.rawY).toInt())
+                    val dy = last - event.rawY
+                    // Pull-to-refresh: dragging down at scroll top.
+                    if (nativeScrollOffset(tab.handle) <= 0f && dy < 0f) {
+                        pullAccum += -dy
+                        if (pullAccum > dp(72).toFloat()) {
+                            pullAccum = 0f
+                            reloadActive()
+                        }
+                    }
+                    nativeTouchScroll(tab.handle, dy.toInt())
                     render()
                 }
                 return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> lastTouchRawY = null
+            MotionEvent.ACTION_UP -> {
+                lastTouchRawY = null
+                if (scaling) {
+                    scaling = false
+                    return true
+                }
+                longPressRunnable?.let { imageView?.removeCallbacks(it) }
+                longPressRunnable = null
+                if (!dragged) {
+                    val loc = IntArray(2)
+                    imageView?.getLocationOnScreen(loc)
+                    val sx = downX
+                    val sy = downY
+                    val url = nativeLinkAt(tab.handle, sx, sy)
+                    if (!url.isNullOrBlank()) {
+                        navigateLink(url)
+                    }
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> lastTouchRawY = null
         }
         return false
     }
 
+    private fun showTextScaleDialog() {
+        val tab = activeTab ?: return
+        val labels = arrayOf("100%", "125%", "150%", "175%", "200%")
+        val scales = floatArrayOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+        AlertDialog.Builder(this)
+            .setTitle("Text size")
+            .setItems(labels) { _, which ->
+                textScalePct = (scales[which] * 100).toInt()
+                savePrefs()
+                if (nativeSetTextScale(tab.handle, scales[which]) == 0) render()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showHistory() {
+        val tab = activeTab ?: return
+        val entries = if (tab.isPrivate) {
+            tab.history.filter { it.isNotBlank() && it != HOME_URL }
+        } else {
+            (globalHistory + tab.history + listOf(tab.url))
+                .filter { it.isNotBlank() && it != HOME_URL }
+        }
+            .distinct()
+            .reversed()
+        if (entries.isEmpty()) {
+            Toast.makeText(this, "No history yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("History")
+            .setItems(entries.toTypedArray()) { _, which ->
+                loadUrlDirect(entries[which])
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun paintFindHighlights(bitmap: Bitmap) {
+        val tab = activeTab ?: return
+        val raw = nativeFindRects(tab.handle).orEmpty()
+        if (raw.isBlank()) return
+        val zoom = nativeGetZoom(tab.handle)
+        val scroll = nativeScrollOffset(tab.handle)
+        val canvas = android.graphics.Canvas(bitmap)
+        val fill = android.graphics.Paint().apply { style = android.graphics.Paint.Style.FILL }
+        val stroke = android.graphics.Paint().apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+        for (line in raw.lineSequence()) {
+            if (line.isBlank()) continue
+            val parts = line.split(",").mapNotNull { it.toFloatOrNull() }
+            if (parts.size != 5) continue
+            val (x, y, rw, rh, cur) = parts
+            val left = x * zoom
+            val top = (y - scroll) * zoom
+            val right = left + rw * zoom
+            val bottom = top + rh * zoom
+            if (cur > 0.5f) {
+                fill.color = Color.parseColor("#FF8A00")
+                stroke.color = Color.parseColor("#B35A00")
+                canvas.drawRect(left, top, right, bottom, fill)
+                canvas.drawRect(left, top, right, bottom, stroke)
+            } else {
+                fill.color = Color.parseColor("#FFE08A")
+                canvas.drawRect(left, top, right, bottom, fill)
+            }
+        }
+    }
+
+    private fun isExternalScheme(url: String): Boolean {
+        val u = url.trim().lowercase()
+        return u.startsWith("mailto:") || u.startsWith("tel:") ||
+            u.startsWith("sms:") || u.startsWith("geo:") ||
+            u.startsWith("intent:")
+    }
+
+    private fun navigateLink(url: String) {
+        if (isExternalScheme(url)) {
+            openExternal(url)
+        } else {
+            loadUrlDirect(url)
+        }
+    }
+
+    private fun showLinkContextMenu(url: String) {
+        AlertDialog.Builder(this)
+            .setTitle(url)
+            .setItems(
+                arrayOf("Open", "Open in new tab", "Copy link", "Download"),
+            ) { _, which ->
+                when (which) {
+                    0 -> navigateLink(url)
+                    1 -> {
+                        val prevIndex = activeIndex
+                        openTab()
+                        selectTab(prevIndex)
+                        loadUrlDirect(url)
+                    }
+                    2 -> {
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("Link", url))
+                        Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show()
+                    }
+                    else -> startRealDownload(url, url.substringAfterLast('/').ifBlank { "download" })
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun startRealDownload(url: String, name: String) {
+        val tab = activeTab
+        if (tab != null) {
+            Thread {
+                val bytes = try { nativeFetchBytes(tab.handle, url) } catch (e: Exception) { null }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    runOnUiThread {
+                        if (saveBytesToDownloads(bytes, name)) {
+                            Toast.makeText(this, "Saved $name (${bytes.size} bytes)", Toast.LENGTH_SHORT).show()
+                        } else {
+                            enqueueDownloadManager(url, name)
+                        }
+                    }
+                } else {
+                    runOnUiThread { enqueueDownloadManager(url, name) }
+                }
+            }.start()
+            return
+        }
+        enqueueDownloadManager(url, name)
+    }
+
+    private fun saveBytesToDownloads(bytes: ByteArray, name: String): Boolean {
+        return try {
+            val resolver = contentResolver
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+            val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: return false
+            resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun enqueueDownloadManager(url: String, name: String) {
+        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
+        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "download" }
+        val request = DownloadManager.Request(Uri.parse(url)).apply {
+            setTitle(safeName)
+            setDescription(url)
+            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+            setAllowedOverMetered(true)
+            setAllowedOverRoaming(true)
+        }
+        try {
+            val downloadId = dm.enqueue(request)
+            Toast.makeText(this, "Downloading $safeName", Toast.LENGTH_SHORT).show()
+            Thread {
+                var ticks = 0
+                while (ticks < 120) {
+                    ticks++
+                    try { Thread.sleep(500) } catch (e: InterruptedException) { break }
+                    val query = DownloadManager.Query().setFilterById(downloadId)
+                    val cursor = try { dm.query(query) } catch (e: Exception) { null } ?: break
+                    cursor.use {
+                        if (!it.moveToFirst()) return@Thread
+                        val statusIdx = it.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                        val totalIdx = it.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                        val downloadedIdx = it.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                        if (statusIdx < 0) return@Thread
+                        val status = it.getInt(statusIdx)
+                        val total = if (totalIdx >= 0) it.getLong(totalIdx) else -1L
+                        val done = if (downloadedIdx >= 0) it.getLong(downloadedIdx) else 0L
+                        if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                            runOnUiThread {
+                                Toast.makeText(this, "Downloaded $safeName", Toast.LENGTH_SHORT).show()
+                            }
+                            return@Thread
+                        }
+                        if (status == DownloadManager.STATUS_FAILED) {
+                            runOnUiThread {
+                                Toast.makeText(this, "Download failed: $safeName", Toast.LENGTH_SHORT).show()
+                            }
+                            return@Thread
+                        }
+                        if (total > 0 && done >= 0) {
+                            val pct = (done * 100 / total).toInt()
+                            if (ticks % 4 == 0) {
+                                runOnUiThread {
+                                    Toast.makeText(this, "$pct% — $safeName", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                }
+            }.start()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Download failed: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun render() {
         val tab = activeTab ?: return
-        if (tab.handle == 0L) return
+        if (tab.handle == 0L || tab.destroyed || tab.loading) return
         // Home screen is native views; the engine surface only renders
         // while a page is shown (reading state).
         if (isHome()) return
         val w = surfaceWidthPx.takeIf { it > 0 } ?: imageView?.width?.takeIf { it > 0 } ?: 360
         val h = surfaceHeightPx.takeIf { it > 0 } ?: imageView?.height?.takeIf { it > 0 } ?: 640
-        val buffer = ByteArray(w * h * 4)
-        if (nativeRenderInto(tab.handle, buffer) != 0) return
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val needed = w * h * 4
+        val buffer = renderBuffer?.takeIf { it.size == needed } ?: ByteArray(needed).also { renderBuffer = it }
+        val rc = synchronized(tab.engineLock) {
+            if (tab.destroyed) return
+            nativeRenderInto(tab.handle, buffer)
+        }
+        if (rc != 0) return
+        val bitmap = renderBitmap?.takeIf { it.width == w && it.height == h && !it.isRecycled }
+            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { renderBitmap = it }
         bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(buffer))
+        paintFindHighlights(bitmap)
         imageView?.setImageBitmap(bitmap)
+        imageView?.invalidate()
     }
 
     // --- Sync helpers -----------------------------------------------------
@@ -1129,7 +1937,42 @@ class MainActivity : Activity() {
 
     // --- Lifecycle ----------------------------------------------------------
 
+    private fun prefs(): SharedPreferences =
+        getSharedPreferences("feather_prefs", Context.MODE_PRIVATE)
+
+    private fun persistHistory() {
+        val joined = globalHistory.takeLast(200).joinToString("\n")
+        prefs().edit().putString("globalHistory", joined).apply()
+    }
+
+    private fun loadPrefs() {
+        val sp = prefs()
+        darkMode = sp.getBoolean("darkMode", false)
+        httpsOnly = sp.getBoolean("httpsOnly", true)
+        allowThirdPartyCookies = sp.getBoolean("allowThirdPartyCookies", false)
+        textScalePct = sp.getInt("textScalePct", 100)
+        privateMode = sp.getBoolean("privateMode", false)
+        highContrast = sp.getBoolean("highContrast", false)
+        val hist = sp.getString("globalHistory", "") ?: ""
+        if (hist.isNotBlank()) {
+            globalHistory.clear()
+            globalHistory.addAll(hist.split("\n").filter { it.isNotBlank() })
+        }
+    }
+
+    private fun savePrefs() {
+        prefs().edit()
+            .putBoolean("darkMode", darkMode)
+            .putBoolean("httpsOnly", httpsOnly)
+            .putBoolean("allowThirdPartyCookies", allowThirdPartyCookies)
+            .putInt("textScalePct", textScalePct)
+            .putBoolean("privateMode", privateMode)
+            .putBoolean("highContrast", highContrast)
+            .apply()
+    }
+
     override fun onPause() {
+        savePrefs()
         super.onPause()
         activeTab?.let { if (it.handle != 0L) nativeSetPaused(it.handle, 1) }
     }
@@ -1146,9 +1989,18 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         for (tab in tabs) {
-            if (tab.handle != 0L) nativeDestroy(tab.handle)
+            tab.destroyed = true
+            tab.loadGen++
+            if (tab.handle != 0L) {
+                val h = tab.handle
+                val lock = tab.engineLock
+                engineExec.execute {
+                    synchronized(lock) { nativeDestroy(h) }
+                }
+            }
         }
         tabs.clear()
+        engineExec.shutdown()
         super.onDestroy()
     }
 
@@ -1161,7 +2013,31 @@ class MainActivity : Activity() {
     private external fun nativeCanGoBack(handle: Long): Int
     private external fun nativeCurrentUrl(handle: Long): String?
     private external fun nativeTitle(handle: Long): String?
+    private external fun nativeLastError(handle: Long): String?
     private external fun nativeRenderInto(handle: Long, out: ByteArray): Int
+    // Legacy sentinel (returns null): declared for API stability; render path is nativeRenderInto below.
+    private external fun nativeRender(handle: Long): ByteArray?
+    private external fun nativeImeCommit(handle: Long, text: String): Int
+    private external fun nativeLinkAt(handle: Long, x: Float, y: Float): String?
+    private external fun nativeSetTextScale(handle: Long, scale: Float): Int
+    private external fun nativeSetZoom(handle: Long, scale: Float): Int
+    private external fun nativeGetZoom(handle: Long): Float
+    private external fun nativeFind(handle: Long, query: String): String?
+    private external fun nativeFindStep(handle: Long, backward: Int): String?
+    private external fun nativeClearFind(handle: Long): Int
+    private external fun nativeSetColorScheme(handle: Long, value: String): Int
+    private external fun nativeSetContrast(handle: Long, value: String): Int
+    private external fun nativeReload(handle: Long): Int
+    private external fun nativeScrollOffset(handle: Long): Float
+    private external fun nativeSetHttpsOnly(handle: Long, on: Int): Int
+    private external fun nativeGetHttpsOnly(handle: Long): Int
+    private external fun nativeSetThirdPartyCookies(handle: Long, allow: Int): Int
+    private external fun nativeFindScroll(handle: Long): Int
+    private external fun nativeSetDownloadsEnabled(handle: Long, on: Int): Int
+    private external fun nativeDownloads(handle: Long): String?
+    private external fun nativeFindRects(handle: Long): String?
+    private external fun nativeFetchBytes(handle: Long, url: String): ByteArray?
+    private external fun nativeSetSize(handle: Long, width: Int, height: Int): Int
     private external fun nativeSetPaused(handle: Long, paused: Int): Int
     private external fun nativeTouchScroll(handle: Long, dy: Int): Int
     private external fun nativeDestroy(handle: Long): Int
@@ -1174,6 +2050,8 @@ class MainActivity : Activity() {
         private const val RC_INVALID = -8
 
         private val SPACES = listOf("Personal", "Research", "Reading", "Work")
+        private const val REQ_VOICE = 1001
+        private const val REQ_SCAN = 1002
 
         private const val HOME_URL = "about:blank"
         private const val HOME_HTML =

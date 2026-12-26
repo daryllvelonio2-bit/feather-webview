@@ -178,6 +178,23 @@ pub fn build_paint_list_with_images(
     fn is_pure_translation(m: &feather_css::Affine2) -> bool {
         m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0
     }
+    fn intersect_rect(a: Rect, b: Rect) -> Option<Rect> {
+        let x1 = a.x.max(b.x);
+        let y1 = a.y.max(b.y);
+        let x2 = (a.x + a.width).min(b.x + b.width);
+        let y2 = (a.y + a.height).min(b.y + b.height);
+        if x2 <= x1 || y2 <= y1 {
+            None
+        } else {
+            Some(Rect {
+                x: x1,
+                y: y1,
+                width: x2 - x1,
+                height: y2 - y1,
+            })
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         b: &LayoutBox,
         images: &HashMap<u32, Arc<ImageData>>,
@@ -186,6 +203,7 @@ pub fn build_paint_list_with_images(
         inherited_tx: f32,
         inherited_ty: f32,
         inherited_affine: feather_css::Affine2,
+        clip: Option<Rect>,
     ) {
         let opacity = inherited_opacity * b.opacity.clamp(0.0, 1.0);
         // A9: pure translations keep the historical bounds-translation
@@ -253,7 +271,65 @@ pub fn build_paint_list_with_images(
             if b.background.a > 0 {
                 let color = with_opacity(b.background, opacity);
                 if color.a > 0 {
-                    emit(list, PaintOp::FillRect { rect: orect, color }, orect);
+                    let target = match (subtree_affine, clip) {
+                        (false, Some(c)) => intersect_rect(orect, c),
+                        _ => Some(orect),
+                    };
+                    if let Some(r) = target {
+                        let rad = b.border_radius.min(r.width * 0.5).min(r.height * 0.5);
+                        if rad >= 1.5 {
+                            let bands = rad.ceil() as i32;
+                            // Middle body.
+                            let mid = Rect {
+                                x: r.x,
+                                y: r.y + rad,
+                                width: r.width,
+                                height: (r.height - rad * 2.0).max(0.0),
+                            };
+                            if mid.height > 0.0 {
+                                emit(list, PaintOp::FillRect { rect: mid, color }, mid);
+                            }
+                            // Top/bottom rounded scanline strips.
+                            for k in 0..bands {
+                                let dy = rad - (k as f32 + 0.5);
+                                let inset = (rad - (rad * rad - dy * dy).max(0.0).sqrt()).max(0.0);
+                                let w = (r.width - inset * 2.0).max(0.0);
+                                if w <= 0.0 {
+                                    continue;
+                                }
+                                let top_strip = Rect {
+                                    x: r.x + inset,
+                                    y: r.y + k as f32,
+                                    width: w,
+                                    height: 1.0,
+                                };
+                                let bot_strip = Rect {
+                                    x: r.x + inset,
+                                    y: r.y + r.height - (k as f32 + 1.0),
+                                    width: w,
+                                    height: 1.0,
+                                };
+                                emit(
+                                    list,
+                                    PaintOp::FillRect {
+                                        rect: top_strip,
+                                        color,
+                                    },
+                                    top_strip,
+                                );
+                                emit(
+                                    list,
+                                    PaintOp::FillRect {
+                                        rect: bot_strip,
+                                        color,
+                                    },
+                                    bot_strip,
+                                );
+                            }
+                        } else {
+                            emit(list, PaintOp::FillRect { rect: r, color }, r);
+                        }
+                    }
                 }
             }
             let any_border =
@@ -289,26 +365,76 @@ pub fn build_paint_list_with_images(
                 }
             }
             if b.kind == BoxKind::Text && !b.text.is_empty() {
-                let color = with_opacity(b.color, opacity);
-                if color.a > 0 {
-                    emit(
-                        list,
-                        PaintOp::TextRun {
-                            x: orect.x,
-                            y: orect.y,
-                            text: b.text.clone(),
-                            color,
-                            font_size: b.font_size,
-                            bold: b.bold,
-                        },
-                        orect,
-                    );
+                let visible_in_clip = match (subtree_affine, clip) {
+                    (false, Some(c)) => intersect_rect(orect, c).is_some(),
+                    _ => true,
+                };
+                if visible_in_clip {
+                    let color = with_opacity(b.color, opacity);
+                    if color.a > 0 {
+                        emit(
+                            list,
+                            PaintOp::TextRun {
+                                x: orect.x,
+                                y: orect.y,
+                                text: b.text.clone(),
+                                color,
+                                font_size: b.font_size,
+                                bold: b.bold,
+                            },
+                            orect,
+                        );
+                        if b.underline {
+                            let ul = Rect {
+                                x: orect.x,
+                                y: orect.y + b.font_size,
+                                width: orect.width,
+                                height: 1.0,
+                            };
+                            emit(list, PaintOp::FillRect { rect: ul, color }, ul);
+                        }
+                        if b.line_through {
+                            let lt = Rect {
+                                x: orect.x,
+                                y: orect.y + b.font_size * 0.55,
+                                width: orect.width,
+                                height: 1.0,
+                            };
+                            emit(list, PaintOp::FillRect { rect: lt, color }, lt);
+                        }
+                    }
                 }
             }
         }
+        let next_clip = if b.overflow_hidden && !subtree_affine {
+            match clip {
+                Some(c) => intersect_rect(c, orect),
+                None => Some(orect),
+            }
+        } else {
+            clip
+        };
         if b.kind != BoxKind::Text {
-            for child in &b.children {
-                walk(child, images, list, opacity, tx, ty, composed);
+            let needs_z_sort = b.children.iter().any(|c| c.z_index.unwrap_or(0) != 0);
+            if needs_z_sort {
+                let mut order: Vec<usize> = (0..b.children.len()).collect();
+                order.sort_by_key(|&i| b.children[i].z_index.unwrap_or(0));
+                for idx in order {
+                    walk(
+                        &b.children[idx],
+                        images,
+                        list,
+                        opacity,
+                        tx,
+                        ty,
+                        composed,
+                        next_clip,
+                    );
+                }
+            } else {
+                for child in &b.children {
+                    walk(child, images, list, opacity, tx, ty, composed, next_clip);
+                }
             }
         }
     }
@@ -320,6 +446,7 @@ pub fn build_paint_list_with_images(
         0.0,
         0.0,
         feather_css::Affine2::IDENTITY,
+        None,
     );
     list
 }
@@ -1350,6 +1477,11 @@ mod tests {
             transform: feather_css::Affine2::translate(5.0, 3.0),
             transform_origin: (0.5, 0.5),
             direction: feather_css::Direction::Ltr,
+            border_radius: 0.0,
+            overflow_hidden: false,
+            underline: false,
+            line_through: false,
+            z_index: None,
         };
         child.kind = BoxKind::Block;
         let root = LayoutBox {
@@ -1388,6 +1520,11 @@ mod tests {
             transform: feather_css::Affine2::IDENTITY,
             transform_origin: (0.5, 0.5),
             direction: feather_css::Direction::Ltr,
+            border_radius: 0.0,
+            overflow_hidden: false,
+            underline: false,
+            line_through: false,
+            z_index: None,
         };
         let list = build_paint_list(&root);
         let rgba = rasterize_with_background(&list, 30, 30, Color::rgb(255, 255, 255));

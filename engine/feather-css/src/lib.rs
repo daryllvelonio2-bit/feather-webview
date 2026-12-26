@@ -297,6 +297,9 @@ pub enum Clear {
 pub enum Position {
     Static,
     Relative,
+    Absolute,
+    Fixed,
+    Sticky,
 }
 
 /// `flex-direction` computed value.
@@ -846,6 +849,12 @@ impl Position {
             Some(Self::Static)
         } else if kw_eq(v, "relative") {
             Some(Self::Relative)
+        } else if kw_eq(v, "absolute") {
+            Some(Self::Absolute)
+        } else if kw_eq(v, "fixed") {
+            Some(Self::Fixed)
+        } else if kw_eq(v, "sticky") {
+            Some(Self::Sticky)
         } else {
             None
         }
@@ -1049,6 +1058,24 @@ pub struct ComputedStyle {
     pub direction: Direction,
     /// `unicode-bidi` raw (G4-lite; stored, bidi-lite only).
     pub unicode_bidi: String,
+    /// `min-width` / `max-width` / `min-height` / `max-height`.
+    pub min_width: Length,
+    pub max_width: Length,
+    pub min_height: Length,
+    pub max_height: Length,
+    /// Flex/grid `row-gap` and `column-gap`.
+    pub row_gap: Length,
+    pub column_gap: Length,
+    /// `border-radius` (uniform px approximation).
+    pub border_radius: f32,
+    /// Whether `overflow` clips descendants (`hidden`/`clip`/`scroll`/`auto`).
+    pub overflow_hidden: bool,
+    /// Visual `text-decoration: underline`.
+    pub underline: bool,
+    /// Visual `text-decoration: line-through`.
+    pub line_through: bool,
+    /// `z-index` stacking order (`None` = auto / 0).
+    pub z_index: Option<i32>,
 }
 
 /// Default UA display per tag (very small P0 table).
@@ -1153,6 +1180,17 @@ impl Default for ComputedStyle {
             animation: None,
             direction: Direction::Ltr,
             unicode_bidi: "normal".to_string(),
+            min_width: Length::Auto,
+            max_width: Length::NoneKw,
+            min_height: Length::Auto,
+            max_height: Length::NoneKw,
+            row_gap: Length::Px(0.0),
+            column_gap: Length::Px(0.0),
+            border_radius: 0.0,
+            overflow_hidden: false,
+            underline: false,
+            line_through: false,
+            z_index: None,
         }
     }
 }
@@ -1328,6 +1366,10 @@ pub fn parse_length(value: &str) -> Option<Length> {
     if kw_eq(v, "none") {
         return Some(Length::NoneKw);
     }
+    if v.len() > 6 && v[..5].eq_ignore_ascii_case("calc(") && v.ends_with(')') {
+        let px = eval_calc_px(&v[5..v.len() - 1], 16.0, 800.0, 1280.0)?;
+        return Some(Length::Px(px));
+    }
     let (num, unit) = split_number_unit(v)?;
     let n: f32 = num.parse().ok()?;
     if unit.eq_ignore_ascii_case("px") || unit.is_empty() {
@@ -1338,10 +1380,147 @@ pub fn parse_length(value: &str) -> Option<Length> {
         Some(Length::Rem(n))
     } else if unit == "%" {
         Some(Length::Percent(n))
-    } else if unit.eq_ignore_ascii_case("vw") {
+    } else if unit.eq_ignore_ascii_case("vw")
+        || unit.eq_ignore_ascii_case("dvw")
+        || unit.eq_ignore_ascii_case("svw")
+        || unit.eq_ignore_ascii_case("lvw")
+    {
         Some(Length::Vw(n))
-    } else if unit.eq_ignore_ascii_case("vh") {
+    } else if unit.eq_ignore_ascii_case("vh")
+        || unit.eq_ignore_ascii_case("dvh")
+        || unit.eq_ignore_ascii_case("svh")
+        || unit.eq_ignore_ascii_case("lvh")
+    {
         Some(Length::Vh(n))
+    } else {
+        None
+    }
+}
+
+/// Minimal recursive-descent CSS `calc()` evaluator resolving to px.
+fn eval_calc_px(expr: &str, font_size: f32, vh: f32, vw: f32) -> Option<f32> {
+    struct P<'a> {
+        b: &'a [u8],
+        s: &'a str,
+        i: usize,
+        fs: f32,
+        vh: f32,
+        vw: f32,
+        depth: u8,
+    }
+    impl<'a> P<'a> {
+        fn ws(&mut self) {
+            while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
+                self.i += 1;
+            }
+        }
+        fn parse_expr(&mut self) -> Option<f32> {
+            let mut val = self.parse_term()?;
+            loop {
+                self.ws();
+                let op = self.b.get(self.i).copied();
+                match op {
+                    Some(b'+') => {
+                        self.i += 1;
+                        val += self.parse_term()?;
+                    }
+                    Some(b'-') => {
+                        self.i += 1;
+                        val -= self.parse_term()?;
+                    }
+                    _ => break,
+                }
+            }
+            if val.is_finite() {
+                Some(val)
+            } else {
+                None
+            }
+        }
+        fn parse_term(&mut self) -> Option<f32> {
+            let mut val = self.parse_factor()?;
+            loop {
+                self.ws();
+                match self.b.get(self.i).copied() {
+                    Some(b'*') => {
+                        self.i += 1;
+                        val *= self.parse_factor()?;
+                    }
+                    Some(b'/') => {
+                        self.i += 1;
+                        let d = self.parse_factor()?;
+                        if d == 0.0 {
+                            return None;
+                        }
+                        val /= d;
+                    }
+                    _ => break,
+                }
+            }
+            Some(val)
+        }
+        fn parse_factor(&mut self) -> Option<f32> {
+            self.ws();
+            if self.depth > 12 {
+                return None;
+            }
+            if self.b.get(self.i) == Some(&b'(') {
+                self.i += 1;
+                self.depth += 1;
+                let v = self.parse_expr()?;
+                self.depth -= 1;
+                self.ws();
+                if self.b.get(self.i) == Some(&b')') {
+                    self.i += 1;
+                }
+                return Some(v);
+            }
+            let start = self.i;
+            if self.b.get(self.i).is_some_and(|c| *c == b'-' || *c == b'+') {
+                self.i += 1;
+            }
+            while self
+                .b
+                .get(self.i)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'%')
+            {
+                self.i += 1;
+            }
+            if self.i == start {
+                return None;
+            }
+            let tok = &self.s[start..self.i];
+            let (num, unit) = split_number_unit(tok)?;
+            let n: f32 = num.parse().ok()?;
+            let px = if unit.is_empty() || unit.eq_ignore_ascii_case("px") {
+                n
+            } else if unit.eq_ignore_ascii_case("em") {
+                n * self.fs
+            } else if unit.eq_ignore_ascii_case("rem") {
+                n * 16.0
+            } else if unit.eq_ignore_ascii_case("vw") {
+                n * self.vw / 100.0
+            } else if unit.eq_ignore_ascii_case("vh") {
+                n * self.vh / 100.0
+            } else {
+                return None;
+            };
+            Some(px)
+        }
+    }
+    let mut p = P {
+        b: expr.as_bytes(),
+        s: expr,
+        i: 0,
+        fs: font_size,
+        vh,
+        vw,
+        depth: 0,
+    };
+    let out = p.parse_expr()?;
+    p.ws();
+    if p.i == p.b.len() && out.is_finite() {
+        Some(out)
     } else {
         None
     }
@@ -1639,7 +1818,12 @@ pub fn parse_declarations(block: &str) -> Vec<Declaration> {
         let Some(colon) = piece.find(':') else {
             continue; // drop bad declaration, keep the rule
         };
-        let property = piece[..colon].trim().to_ascii_lowercase();
+        let raw_prop = piece[..colon].trim();
+        let property = if raw_prop.starts_with("--") {
+            raw_prop.to_owned()
+        } else {
+            raw_prop.to_ascii_lowercase()
+        };
         if property.is_empty() {
             continue;
         }
@@ -2418,6 +2602,19 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
                     rules.extend(inner.rules);
                     keyframes.extend(inner.keyframes);
                 }
+            } else if (prelude.len() >= 6 && prelude[..6].eq_ignore_ascii_case("@layer"))
+                || (prelude.len() >= 9 && prelude[..9].eq_ignore_ascii_case("@supports"))
+            {
+                // Unwrap @layer / @supports blocks so modern stylesheets
+                // (GitHub Primer, Tailwind, MDN, Substack) keep their rules.
+                let inner = parse_stylesheet_with_scheme_and_contrast(
+                    block,
+                    viewport_width,
+                    scheme,
+                    contrast,
+                );
+                rules.extend(inner.rules);
+                keyframes.extend(inner.keyframes);
             } else if prelude.len() >= 10 && prelude[..10].eq_ignore_ascii_case("@keyframes") {
                 let stripped = &prelude[10..];
                 let name = stripped
@@ -2730,6 +2927,19 @@ const INHERITED: &[&str] = &[
     "direction",
 ];
 
+fn extract_gradient_color(value: &str) -> Option<Color> {
+    let lower = value.to_ascii_lowercase();
+    let idx = lower.find("gradient(")?;
+    let inner = value[idx + 9..].split(')').next().unwrap_or("");
+    for part in inner.split(',') {
+        let tok = part.split_whitespace().next().unwrap_or("");
+        if let Some(c) = parse_color(tok) {
+            return Some(c);
+        }
+    }
+    None
+}
+
 /// Apply one cascaded declaration to a computed style (typed subset;
 /// unknown properties are ignored by design — layout reads only these).
 fn apply_declaration(
@@ -2756,13 +2966,20 @@ fn apply_declaration(
                 style.color = c;
             }
         }
-        "background-color" | "background" => {
-            if property == "background" {
-                // Simplified: first color token wins.
+        "background-color" | "background" | "background-image" => {
+            if property == "background" || property == "background-image" {
+                // Simplified: first color token wins (including gradient stop fallback).
+                let mut found = false;
                 for token in value.split_whitespace() {
                     if let Some(c) = parse_color(token) {
                         style.background_color = c;
+                        found = true;
                         break;
+                    }
+                }
+                if !found {
+                    if let Some(c) = extract_gradient_color(value) {
+                        style.background_color = c;
                     }
                 }
             } else if let Some(c) = parse_color(value) {
@@ -3014,6 +3231,79 @@ fn apply_declaration(
                     style.unicode_bidi = kw.to_string();
                     break;
                 }
+            }
+        }
+        "min-width" => {
+            if let Some(len) = parse_length(value) {
+                style.min_width = len;
+            }
+        }
+        "max-width" => {
+            if let Some(len) = parse_length(value) {
+                style.max_width = len;
+            }
+        }
+        "min-height" => {
+            if let Some(len) = parse_length(value) {
+                style.min_height = len;
+            }
+        }
+        "max-height" => {
+            if let Some(len) = parse_length(value) {
+                style.max_height = len;
+            }
+        }
+        "gap" => {
+            let mut parts = value.split_whitespace();
+            if let Some(first) = parts.next().and_then(parse_length) {
+                style.row_gap = first;
+                style.column_gap = parts.next().and_then(parse_length).unwrap_or(first);
+            }
+        }
+        "row-gap" => {
+            if let Some(len) = parse_length(value) {
+                style.row_gap = len;
+            }
+        }
+        "column-gap" => {
+            if let Some(len) = parse_length(value) {
+                style.column_gap = len;
+            }
+        }
+        "border-radius" => {
+            if let Some(first) = value.split_whitespace().next().and_then(parse_length) {
+                if let Some(px) = first.value_px(parent_font_size, 800.0, 1280.0) {
+                    if px.is_finite() {
+                        style.border_radius = px.max(0.0);
+                    }
+                }
+            }
+        }
+        "overflow" | "overflow-x" | "overflow-y" => {
+            let v = value.trim();
+            style.overflow_hidden =
+                kw_eq(v, "hidden") || kw_eq(v, "clip") || kw_eq(v, "scroll") || kw_eq(v, "auto");
+        }
+        "text-decoration" | "text-decoration-line" => {
+            let v = value.trim().to_ascii_lowercase();
+            if v.contains("none") {
+                style.underline = false;
+                style.line_through = false;
+            } else {
+                if v.contains("underline") {
+                    style.underline = true;
+                }
+                if v.contains("line-through") {
+                    style.line_through = true;
+                }
+            }
+        }
+        "z-index" => {
+            let v = value.trim();
+            if kw_eq(v, "auto") {
+                style.z_index = None;
+            } else if let Ok(z) = v.parse::<i32>() {
+                style.z_index = Some(z);
             }
         }
         "box-shadow" => {
@@ -3711,9 +4001,18 @@ html { display: block; } \
 body { display: block; margin: 8px; } \
 div, p, h1, h2, h3, h4, h5, h6, ul, ol, li, section, article, header, footer, main, nav, blockquote, pre, table, form, fieldset, figure { display: block; } \
 head, title, meta, link, base, script, style { display: none; } \
-h1 { font-size: 2em; font-weight: bold; } \
-h2 { font-size: 1.5em; font-weight: bold; } \
-b, strong { font-weight: bold; } \
+h1 { font-size: 2em; font-weight: bold; margin-top: 10px; margin-bottom: 10px; } \
+h2 { font-size: 1.5em; font-weight: bold; margin-top: 8px; margin-bottom: 8px; } \
+h3 { font-size: 1.17em; font-weight: bold; margin-top: 6px; margin-bottom: 6px; } \
+h4 { font-weight: bold; } \
+b, strong, th { font-weight: bold; } \
+small { font-size: 0.83em; } \
+p { margin-top: 6px; margin-bottom: 6px; } \
+a { color: #0969da; text-decoration: underline; } \
+hr { border-top-width: 1px; border-top-style: solid; border-top-color: #d0d7de; margin-top: 8px; margin-bottom: 8px; } \
+blockquote { margin-left: 16px; margin-right: 16px; color: #57606a; } \
+pre { background-color: #f6f8fa; padding: 8px; } \
+code { background-color: #f6f8fa; } \
 ";
 
 /// Built-in UA stylesheet, parsed once per process (lane 53).
@@ -3737,6 +4036,69 @@ fn ua_stylesheet() -> &'static Stylesheet {
 /// inline < author `!important` < inline `!important`, then
 /// specificity `(a,b,c)`, then source order. Inherited properties take
 /// the parent's computed value when not cascaded.
+fn resolve_css_vars(
+    input: &str,
+    vars: &std::collections::HashMap<String, String>,
+    depth: u8,
+) -> String {
+    if depth >= 8 || !input.contains("var(") {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("var(") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 4..];
+        // Find matching closing ')' accounting for nested parens.
+        let mut paren = 1usize;
+        let mut close = None;
+        for (idx, ch) in after.char_indices() {
+            match ch {
+                '(' => paren += 1,
+                ')' => {
+                    paren -= 1;
+                    if paren == 0 {
+                        close = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close_idx) = close else {
+            out.push_str(&rest[pos..]);
+            return out;
+        };
+        let inner = after[..close_idx].trim();
+        // Split top-level comma between name and fallback.
+        let mut p_depth = 0usize;
+        let mut comma = None;
+        for (idx, ch) in inner.char_indices() {
+            match ch {
+                '(' => p_depth += 1,
+                ')' => p_depth = p_depth.saturating_sub(1),
+                ',' if p_depth == 0 => {
+                    comma = Some(idx);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (name, fallback) = match comma {
+            Some(c) => (inner[..c].trim(), Some(inner[c + 1..].trim())),
+            None => (inner, None),
+        };
+        if let Some(val) = vars.get(name) {
+            out.push_str(&resolve_css_vars(val, vars, depth + 1));
+        } else if let Some(fb) = fallback {
+            out.push_str(&resolve_css_vars(fb, vars, depth + 1));
+        }
+        rest = &after[close_idx + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn compute_styles(
     doc: &Document,
     author: &Stylesheet,
@@ -3759,6 +4121,10 @@ pub fn compute_styles(
 
     let mut computed: std::collections::HashMap<NodeId, ComputedStyle> =
         std::collections::HashMap::new();
+    let mut custom_vars: std::collections::HashMap<
+        NodeId,
+        std::sync::Arc<std::collections::HashMap<String, String>>,
+    > = std::collections::HashMap::new();
     for &id in &elements {
         // Lane 27: borrow tag (no per-element String) — ua_display
         // already compares case-insensitively via kw_matches.
@@ -3790,6 +4156,8 @@ pub fn compute_styles(
             style.text_align = parent.text_align.clone();
             style.visibility = parent.visibility.clone();
             style.direction = parent.direction;
+            style.underline = parent.underline;
+            style.line_through = parent.line_through;
         }
 
         let mut winners: Vec<Winner<'_>> = Vec::new();
@@ -3842,6 +4210,30 @@ pub fn compute_styles(
             order += 1;
         }
 
+        // Collect CSS custom properties (`--*`) for this element,
+        // inheriting parent scope via Arc (zero copy when an element
+        // declares no custom properties).
+        let parent_scope = parent_id.and_then(|p| custom_vars.get(&p)).cloned();
+        let has_own_vars = winners.iter().any(|w| w.decl.property.starts_with("--"));
+        let var_scope = if has_own_vars {
+            let mut map = parent_scope
+                .as_ref()
+                .map(|m| (**m).clone())
+                .unwrap_or_default();
+            for winner in &winners {
+                if winner.decl.property.starts_with("--") {
+                    map.insert(winner.decl.property.clone(), winner.decl.value.clone());
+                }
+            }
+            std::sync::Arc::new(map)
+        } else {
+            parent_scope.unwrap_or_default()
+        };
+        let has_any_vars = !var_scope.is_empty();
+        if has_any_vars {
+            custom_vars.insert(id, std::sync::Arc::clone(&var_scope));
+        }
+
         // Logical longhands map against the element's final cascaded
         // direction, wherever `direction` sits in source order.
         let eff_direction = winners
@@ -3851,12 +4243,17 @@ pub fn compute_styles(
             .and_then(|w| Direction::parse(&w.decl.value))
             .unwrap_or(style.direction);
         for winner in &winners {
+            if winner.decl.property.starts_with("--") {
+                continue;
+            }
             let (property, value) = mapped_property_value(eff_direction, winner.decl);
-            // Lane 50: pass the borrowed slices straight through —
-            // no per-winner `Declaration` + property/value String
-            // copies (the old code allocated both on every winner,
-            // defeating lane 27's borrowed `Cow` remap).
-            apply_declaration(&mut style, property.as_ref(), value, parent_font_size);
+            // Zero-alloc fast path when no `var(...)` is present.
+            if value.contains("var(") {
+                let resolved = resolve_css_vars(value, &var_scope, 0);
+                apply_declaration(&mut style, property.as_ref(), &resolved, parent_font_size);
+            } else {
+                apply_declaration(&mut style, property.as_ref(), value, parent_font_size);
+            }
         }
         computed.insert(id, style);
     }
@@ -5373,5 +5770,66 @@ mod tests {
         assert_eq!(cs.get(&d1).expect("d1").color, Color::rgb(0, 0, 0));
         assert_eq!(cs.get(&d3).expect("d3").font_weight, 700);
         assert_eq!(cs.get(&d1).expect("d1").font_weight, 400);
+    }
+
+    #[test]
+    fn custom_properties_inherit_and_resolve_fallbacks() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let child = doc.append_element(body, "p", vec![]).expect("p");
+        let css = parse_stylesheet(
+            "html { --fgColor: #112233; } p { color: var(--fgColor); background-color: var(--missing, #aabbcc); }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let p = cs.get(&child).expect("p style");
+        assert_eq!(p.color, Color::rgb(0x11, 0x22, 0x33));
+        assert_eq!(p.background_color, Color::rgb(0xaa, 0xbb, 0xcc));
+    }
+
+    #[test]
+    fn layout_hints_gap_radius_overflow_and_link_defaults() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let a = doc.append_element(body, "a", vec![]).expect("a");
+        let span = doc.append_element(a, "span", vec![]).expect("span");
+        let box_el = doc.append_element(body, "div", vec![]).expect("div");
+        let css = parse_stylesheet(
+            "div { min-width: 20px; max-width: 100px; gap: 6px 12px; border-radius: 8px; overflow: hidden; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        assert!(cs.get(&a).expect("a").underline);
+        assert_eq!(cs.get(&a).expect("a").color, Color::rgb(0x09, 0x69, 0xda));
+        assert!(cs.get(&span).expect("span").underline);
+        let d = cs.get(&box_el).expect("div");
+        assert_eq!(d.min_width, Length::Px(20.0));
+        assert_eq!(d.max_width, Length::Px(100.0));
+        assert_eq!(d.row_gap, Length::Px(6.0));
+        assert_eq!(d.column_gap, Length::Px(12.0));
+        assert_eq!(d.border_radius, 8.0);
+        assert!(d.overflow_hidden);
+    }
+
+    #[test]
+    fn calc_layer_supports_gradient_and_z_index() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let el = doc.append_element(body, "div", vec![]).expect("div");
+        let css = parse_stylesheet(
+            "@layer base { @supports (display: flex) { div { width: calc(10px + 2 * 15px); z-index: 9; background-image: linear-gradient(90deg, #ff0000, #0000ff); } } }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let d = cs.get(&el).expect("div");
+        assert_eq!(d.width, Length::Px(40.0));
+        assert_eq!(d.z_index, Some(9));
+        assert_eq!(d.background_color, Color::rgb(255, 0, 0));
     }
 }

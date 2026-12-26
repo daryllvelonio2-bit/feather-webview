@@ -7,6 +7,26 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- RecognizerIntent / Lens / VIEW / SEND resolution on API30+ (package visibility). -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <intent>
+            <action android:name="com.google.android.apps.docs.scanning.GOOGLE_LENS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/plain" />
+        </intent>
+        <package android:name="com.google.android.apps.bard" />
+        <package android:name="com.google.android.apps.docs.scanning" />
+    </queries>
+
     <application
         android:label="Feather"
         android:theme="@android:style/Theme.Material.NoActionBar"
