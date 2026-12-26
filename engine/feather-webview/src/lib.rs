@@ -2986,6 +2986,7 @@ impl WebView {
         // flush queued host→JS pushes) before the load completes, so
         // host callbacks observe them during this load (API-SPEC §1
         // main-thread delivery). After the engine borrow above ends.
+        self.drain_pending_fetches();
         self.drain_ipc_invokes();
         let found_title = doc.title();
         self.document = doc;
@@ -3089,6 +3090,7 @@ impl WebView {
             // callbacks observe them synchronously after the eval
             // that produced them (API-SPEC §1 main-thread delivery).
             // `engine` last used above — borrow ends here.
+            self.drain_pending_fetches();
             self.drain_ipc_invokes();
             match result {
                 Ok(json) => {
@@ -3185,6 +3187,7 @@ impl WebView {
                 );
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
             }
+            self.drain_pending_fetches();
             self.drain_ipc_invokes();
             // E3/H3: timers may have queued console output.
             self.drain_console_events();
@@ -3414,6 +3417,129 @@ impl WebView {
 
     #[cfg(not(feature = "js"))]
     fn drain_ipc_invokes(&mut self) {}
+
+    /// Drain pending JS `fetch(url)` calls (B5) through `feather-net`
+    /// (honoring mixed-content, HTTPS-only, cookies, cache, and custom
+    /// protocols). Capped per turn so hostile pages cannot stall the host.
+    #[cfg(feature = "js")]
+    fn drain_pending_fetches(&mut self) {
+        const MAX_FETCHES_PER_TURN: usize = 16;
+        const MAX_FETCH_TEXT_BYTES: usize = 4 * 1024 * 1024;
+        let Some(engine) = self.js_engine.as_ref() else {
+            return;
+        };
+        let pending = {
+            let bridge = engine.bridge();
+            let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+            guard.drain_fetches()
+        };
+        if pending.is_empty() {
+            return;
+        }
+        let base_url = self
+            .current_url
+            .clone()
+            .unwrap_or_else(|| "about:blank".to_owned());
+        let page_is_https = starts_with_ignore_case(&base_url, "https://");
+        let https_only = self.https_only;
+        for (id, raw_url) in pending.into_iter().take(MAX_FETCHES_PER_TURN) {
+            let target = raw_url.trim().to_owned();
+            if page_is_https && starts_with_ignore_case(&target, "http://") {
+                if let Some(engine) = self.js_engine.as_mut() {
+                    engine.reject_fetch(id, "mixed content blocked");
+                }
+                continue;
+            }
+            if https_only && starts_with_ignore_case(&target, "http://") {
+                if let Some(engine) = self.js_engine.as_mut() {
+                    engine.reject_fetch(id, "blocked by HTTPS-only mode");
+                }
+                continue;
+            }
+            if let Some(bytes) = dispatch_protocol(&self.protocol_handlers, &target) {
+                let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_FETCH_TEXT_BYTES)])
+                    .into_owned();
+                if let Some(engine) = self.js_engine.as_mut() {
+                    engine.resolve_fetch(id, 200, "application/octet-stream", &target, &text);
+                }
+                continue;
+            }
+            #[cfg(feature = "net")]
+            {
+                let resolved = if starts_with_ignore_case(&target, "http://")
+                    || starts_with_ignore_case(&target, "https://")
+                {
+                    Ok(target.clone())
+                } else {
+                    resolve_resource(&base_url, &target)
+                        .ok_or_else(|| "invalid fetch URL".to_owned())
+                };
+                match resolved {
+                    Err(msg) => {
+                        if let Some(engine) = self.js_engine.as_mut() {
+                            engine.reject_fetch(id, &msg);
+                        }
+                    }
+                    Ok(abs_url) => {
+                        if (page_is_https || https_only)
+                            && starts_with_ignore_case(&abs_url, "http://")
+                        {
+                            if let Some(engine) = self.js_engine.as_mut() {
+                                engine.reject_fetch(id, "insecure fetch blocked");
+                            }
+                            continue;
+                        }
+                        let resp = self
+                            .loader
+                            .as_mut()
+                            .ok_or_else(|| "network loader unavailable".to_owned())
+                            .and_then(|loader| {
+                                loader
+                                    .get_for_top_site(&abs_url, &base_url, &[])
+                                    .map_err(|e| e.to_string())
+                            });
+                        match resp {
+                            Ok(r) => {
+                                let ct = r.content_type.unwrap_or_default();
+                                let body_len = r.body.len().min(MAX_FETCH_TEXT_BYTES);
+                                let text =
+                                    String::from_utf8_lossy(&r.body[..body_len]).into_owned();
+                                if let Some(engine) = self.js_engine.as_mut() {
+                                    engine.resolve_fetch(id, r.status, &ct, &r.final_url, &text);
+                                }
+                            }
+                            Err(msg) => {
+                                if let Some(engine) = self.js_engine.as_mut() {
+                                    engine.reject_fetch(id, &msg);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(not(feature = "net"))]
+            if let Some(engine) = self.js_engine.as_mut() {
+                engine.reject_fetch(id, "networking disabled");
+            }
+        }
+        // Adopt any DOM mutations triggered by resolved fetch handlers.
+        if let Some(engine) = self.js_engine.as_ref() {
+            let mutated = engine
+                .bridge()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .with_document_clone();
+            self.document = mutated;
+            self.linked_layout.get_mut().take();
+            self.styles =
+                feather_css::compute_styles(&self.document, &self.stylesheet_snapshot, self.size.0);
+            apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+        }
+        self.drain_console_events();
+    }
+
+    #[cfg(not(feature = "js"))]
+    fn drain_pending_fetches(&mut self) {}
 
     /// JS→host invoke gated by the F2 capability policy (default-deny).
     /// Returns `Err(Error::Js)` when the method is not granted.

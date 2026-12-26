@@ -367,12 +367,39 @@ pub struct DomBridge {
     /// `log|info|warn|error`. In-memory only, capped so a hostile
     /// page looping `console.log` cannot grow host memory.
     console_messages: Mutex<VecDeque<(String, String)>>,
+    /// Pending JS `fetch(url)` requests (B5): `(id, raw_url)`.
+    /// Drained by `feather-webview` through `feather-net` (honoring
+    /// HTTPS-only, mixed-content, cookies, cache, and custom schemes).
+    fetch_queue: Mutex<VecDeque<(u64, String)>>,
+    fetch_seq: Mutex<u64>,
 }
 
 impl DomBridge {
     /// Create a bridge over a fresh empty document.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Allocate a monotonic id for a JS `fetch(url)` call (B5).
+    pub fn next_fetch_id(&self) -> u64 {
+        let mut seq = self.fetch_seq.lock().unwrap_or_else(|e| e.into_inner());
+        *seq = seq.wrapping_add(1).max(1);
+        *seq
+    }
+
+    /// Queue a JS `fetch(url)` request (bounded at [`MAX_QUEUED_IPC`]).
+    pub fn push_fetch(&self, id: u64, url: String) {
+        let mut q = self.fetch_queue.lock().unwrap_or_else(|e| e.into_inner());
+        if q.len() >= MAX_QUEUED_IPC {
+            q.pop_front();
+        }
+        q.push_back((id, url));
+    }
+
+    /// Drain all queued JS `fetch(url)` requests in FIFO order.
+    pub fn drain_fetches(&self) -> Vec<(u64, String)> {
+        let mut q = self.fetch_queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.drain(..).collect()
     }
 
     /// Replace the bridged document (page load swaps it wholesale).
@@ -782,6 +809,38 @@ impl BoaEngine {
         delivered
     }
 
+    /// Resolve a pending JS `fetch(url)` Promise with a Response object.
+    pub fn resolve_fetch(
+        &mut self,
+        id: u64,
+        status: u16,
+        content_type: &str,
+        url: &str,
+        body: &str,
+    ) {
+        let ct_json = serde_json::to_string(content_type).unwrap_or_else(|_| "\"\"".to_owned());
+        let url_json = serde_json::to_string(url).unwrap_or_else(|_| "\"\"".to_owned());
+        let body_json = serde_json::to_string(body).unwrap_or_else(|_| "\"\"".to_owned());
+        let script = format!(
+            "if (typeof globalThis.__featherResolveFetch === 'function') globalThis.__featherResolveFetch({id}, {status}, {ct_json}, {url_json}, {body_json});"
+        );
+        if self.eval(&script).is_err() {
+            tracing::warn!(target: "feather_js", "fetch resolve delivery failed");
+        }
+    }
+
+    /// Reject a pending JS `fetch(url)` Promise with an Error message.
+    pub fn reject_fetch(&mut self, id: u64, message: &str) {
+        let msg_json =
+            serde_json::to_string(message).unwrap_or_else(|_| "\"fetch failed\"".to_owned());
+        let script = format!(
+            "if (typeof globalThis.__featherRejectFetch === 'function') globalThis.__featherRejectFetch({id}, {msg_json});"
+        );
+        if self.eval(&script).is_err() {
+            tracing::warn!(target: "feather_js", "fetch reject delivery failed");
+        }
+    }
+
     /// Run one event-loop turn: due timers + microtasks (B4).
     /// Returns the number of tasks executed.
     pub fn run_event_loop_turn(&mut self) -> usize {
@@ -985,11 +1044,17 @@ fn install_dom(context: &mut boa_engine::Context) {
         )
         .build();
     let raw_set_timeout = native_fn(context, global_set_timeout, "__featherRawSetTimeout");
+    let raw_fetch = native_fn(context, global_raw_fetch, "__featherRawFetch");
     let set_timeout = native_fn(context, global_set_timeout, "setTimeout");
     let set_interval = native_fn(context, global_set_timeout, "setInterval");
     let _ = context.register_global_property(
         js_string!("__featherRawSetTimeout"),
         raw_set_timeout,
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
+    let _ = context.register_global_property(
+        js_string!("__featherRawFetch"),
+        raw_fetch,
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
     let _ = context.register_global_property(
@@ -1265,6 +1330,40 @@ const WEB_API_SHIM: &str = r#"
         }
       }
       return out;
+    };
+  }
+  var fetches = {};
+  g.__featherResolveFetch = function(id, status, ct, url, body) {
+    var f = fetches[id];
+    if (!f) return;
+    delete fetches[id];
+    var resp = {
+      ok: status >= 200 && status < 300,
+      status: status,
+      statusText: "",
+      url: url,
+      headers: {
+        get: function(k) { return String(k || "").toLowerCase() === "content-type" ? ct : null; }
+      },
+      text: function() { return Promise.resolve(body); },
+      json: function() { return Promise.resolve().then(function() { return JSON.parse(body); }); }
+    };
+    f.resolve(resp);
+  };
+  g.__featherRejectFetch = function(id, msg) {
+    var f = fetches[id];
+    if (!f) return;
+    delete fetches[id];
+    f.reject(new Error(String(msg || "fetch failed")));
+  };
+  if (typeof g.fetch !== "function") {
+    g.fetch = function(input) {
+      var url = (typeof input === "string") ? input : (input && input.url ? String(input.url) : String(input));
+      return new Promise(function(resolve, reject) {
+        var id = g.__featherRawFetch(url);
+        if (!id) { reject(new Error("fetch unavailable")); return; }
+        fetches[id] = { resolve: resolve, reject: reject };
+      });
     };
   }
 })(globalThis);
@@ -1826,6 +1925,22 @@ fn doc_create_text_node(
         Some(Ok(id)) => element_value(ctx, id),
         _ => Ok(JsValue::null()),
     }
+}
+
+fn global_raw_fetch(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(url) = arg_string(args, 0).filter(|s| !s.trim().is_empty()) else {
+        return Ok(JsValue::from(0));
+    };
+    let id = with_bridge(|bridge| {
+        let id = bridge.next_fetch_id();
+        bridge.push_fetch(id, url);
+        id
+    });
+    Ok(JsValue::from(id.unwrap_or(0) as f64))
 }
 
 fn global_set_timeout(
@@ -3536,5 +3651,18 @@ mod tests {
             .expect("timer");
         assert!(engine.run_event_loop_turn() >= 1);
         assert_eq!(engine.eval("globalThis.t").expect("t"), "7");
+        engine
+            .eval("globalThis.fval = null; fetch('https://example.com/a.json').then(function(r){ return r.json(); }).then(function(j){ globalThis.fval = j.x; });")
+            .expect("fetch queue");
+        let queued = engine.bridge().lock().unwrap().drain_fetches();
+        assert_eq!(queued.len(), 1);
+        engine.resolve_fetch(
+            queued[0].0,
+            200,
+            "application/json",
+            "https://example.com/a.json",
+            "{\"x\":42}",
+        );
+        assert_eq!(engine.eval("globalThis.fval").expect("fval"), "42");
     }
 }
