@@ -78,6 +78,31 @@ RELEASE.md.
   verification (no local builds per AGENTS.md §2.2; `cargo fmt`
   only).
   Rebased 2026-12-26 onto `origin/main` d87caa6 (#100 lane-51 + #103 lane-55 merged; TEST-RECORDS dashboard/X3 conflicts unioned keeping lane-51 E-050 + lane-55 E-051, lane-53 renumbered E-050→E-052; feather-css code auto-merged, no code conflict — css code unchanged in substance, feather-paint/feather-net = main #100/#103 untouched). Prior head 22c5172 CI run 51891115510 SUCCESS — NOT cited for this rebased head. Rows A3/X3 stay IN_PROGRESS — no PASS claimed. CI **NOT verified**.
+- **B7/X3 Web Storage usage-cache + borrowed-persist leg (lane 52, lane52-perf-usability, IN_PROGRESS — pending CI, E-055; renumbered E-050→E-054 after main E-050 lane-51/E-051 lane-55/E-052 lane-53/E-053 lane-54, then E-054→E-055 after main E-054 lane-49 #98 (07f0a61)):**
+  `feather-js` `WebStorage` now maintains a private per-origin +
+  local-total char-usage cache, adjusted by every bridge mutation
+  (`storage_set`/`storage_remove`/`storage_clear`) and seeded via
+  the new additive `WebStorage::from_maps` (cache-less struct
+  literals rebuild lazily on first quota read). Quota projections
+  in `storage_set` are O(1) instead of rescanning the whole area —
+  and, for local writes, every origin — on every `setItem` (was
+  O(area)+O(all-local) per write, O(n²) per burst); the overwritten
+  entry's key+value chars are now subtracted symmetrically with
+  the added key+value (legacy subtracted value-only). New additive
+  host views `usage_of`/`local_total_usage`; `local`/`session`
+  fields and `WebStorage::usage` retained. `feather-webview`
+  `persist_local_storage` streams the live map straight to JSON
+  text (`LocalStorageFile::to_text`, borrowed, BTreeMap order,
+  per-string `serde_json` escaping) instead of cloning the whole
+  map and building a second full `Value` tree (was 2× copies of
+  all stored text per persist on every load/eval/close); on-disk
+  bytes identical. Pins `lane52_web_storage_usage_cache_lossless`
+  (cache == rescan after every mutation shape + exact 5M-boundary
+  decisions) and `lane52_persist_text_byte_identical_and_map_survives_persist`
+  (exact legacy bytes incl. escaping, live map intact, reload
+  round-trip). FR-B7/FR-X2 lossless. Rows B7/X3 stay IN_PROGRESS
+  — no PASS claimed. CI-only verification (no local builds per
+  AGENTS.md §2.2; `cargo fmt` only). Re-rebased 2026-12-26 onto `origin/main` 07f0a61 (#98 lane-49 feather-css cascade borrowed-apply merged; TEST-RECORDS.md dashboard+X3 conflicts unioned keeping main lane-49 E-054, lane-52 renumbered E-054→E-055; feather-js/feather-webview storage code auto-merged, feather-css lane-49 code = main #98 untouched — no code conflict). Prior head e243169 CI run 51894302222 SUCCESS — NOT cited for this rebased head; follow-up CI **NOT verified**. Prior rebase onto 4981cd9 (#104 lane-54) unioned keeping lane-54 E-053, lane-52 renumbered E-050→E-054. Rows B7/X3 stay IN_PROGRESS — no PASS claimed.
 - **X3/A3 cascade borrowed-apply leg (lane 50, lane50-perf-usability, IN_PROGRESS — pending CI, E-047):**
   `feather-css` `apply_declaration` now takes borrowed
   `property`/`value` `&str` slices (the logical→physical remapped
