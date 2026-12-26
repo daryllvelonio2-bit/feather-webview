@@ -74,12 +74,12 @@ impl WebStorage {
             .local
             .iter()
             .map(|(origin, area)| (origin.clone(), Self::usage(area)))
-            .sum();
+            .collect();
         let session_usage: BTreeMap<String, usize> = self
             .session
             .iter()
             .map(|(origin, area)| (origin.clone(), Self::usage(area)))
-            .sum();
+            .collect();
         let local_total = local_usage.values().sum();
         self.usage_cache = Some((local_usage, session_usage, local_total));
     }
@@ -97,7 +97,9 @@ impl WebStorage {
     /// fires on a cache-less literal.
     fn area_usage(&mut self, local: bool, origin: &str) -> usize {
         self.ensure_usage_cache();
-        let (local_cache, session_cache, _) = self.usage_cache.as_ref().expect("cache built");
+        let Some((local_cache, session_cache, _)) = self.usage_cache.as_ref() else {
+            return 0;
+        };
         let cache = if local { local_cache } else { session_cache };
         cache.get(origin).copied().unwrap_or(0)
     }
@@ -105,7 +107,7 @@ impl WebStorage {
     /// Cached local-total usage (all local origins).
     fn local_total(&mut self) -> usize {
         self.ensure_usage_cache();
-        self.usage_cache.as_ref().expect("cache built").2
+        self.usage_cache.as_ref().map_or(0, |cache| cache.2)
     }
 
     /// Adjust cached usage after a bridge mutation. `delta` may be
@@ -114,8 +116,9 @@ impl WebStorage {
     /// the pin test asserts exact equality with a rescan.
     fn adjust_usage(&mut self, local: bool, origin: &str, delta: i128) {
         self.ensure_usage_cache();
-        let (local_cache, session_cache, local_total) =
-            self.usage_cache.as_mut().expect("cache built");
+        let Some((local_cache, session_cache, local_total)) = self.usage_cache.as_mut() else {
+            return;
+        };
         let cache = if local { local_cache } else { session_cache };
         let entry = cache.entry(origin.to_owned()).or_insert(0);
         *entry = (*entry as i128 + delta).max(0) as usize;
@@ -127,8 +130,9 @@ impl WebStorage {
     /// Drop `origin`'s cached usage (area cleared / removed wholesale).
     fn drop_usage(&mut self, local: bool, origin: &str) {
         self.ensure_usage_cache();
-        let (local_cache, session_cache, local_total) =
-            self.usage_cache.as_mut().expect("cache built");
+        let Some((local_cache, session_cache, local_total)) = self.usage_cache.as_mut() else {
+            return;
+        };
         let cache = if local { local_cache } else { session_cache };
         if let Some(old) = cache.remove(origin) {
             if local {
