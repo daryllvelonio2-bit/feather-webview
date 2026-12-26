@@ -451,11 +451,17 @@ fn push_collapsed_subtree_text(
                 if t.is_empty() {
                     return;
                 }
-                // Continuation only for a run starting at byte 0 when
-                // the previous text char (possibly in an earlier node)
-                // was non-whitespace. `prev_ws` starts `true`, so the
-                // very first run never continues.
-                let continues = !*prev_ws;
+                // A run beginning at byte 0 continues the previous
+                // text node's trailing run only when that node ended
+                // non-whitespace (`continues`); otherwise it is a new
+                // token and takes the single separator. Within the
+                // node, runs after the first always take the separator
+                // once anything was emitted. `prev_ws` starts `true`,
+                // so the very first run never continues. A node that
+                // starts with whitespace can never continue (`" c"`
+                // after `"...b"` is a new token `"c"`, not `"bc"`).
+                let starts_run_at_zero = t.chars().next().is_some_and(|c| !c.is_whitespace());
+                let continues = starts_run_at_zero && !*prev_ws;
                 let mut run_start: Option<usize> = None;
                 let mut first_run = true;
                 for (i, ch) in t.char_indices() {
