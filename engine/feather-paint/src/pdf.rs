@@ -491,8 +491,8 @@ pub fn render_paint_list_pdf(
             }
             hdr[pos] = b'0' + n as u8;
             pos += 1;
-            hdr[pos..pos + 6].copy_from_slice(b" 0 obj\n");
-            pos += 6;
+            hdr[pos..pos + 7].copy_from_slice(b" 0 obj\n");
+            pos += 7;
             pdf.extend_from_slice(&hdr[..pos]);
             $body;
             pdf.extend_from_slice(b"\nendobj\n");
@@ -825,7 +825,7 @@ mod tests {
         let lines: Vec<&str> = text[xref_start..].lines().collect();
         // lines[0]="xref", lines[1]="0 N", then free + n entries.
         let count: usize = lines[1].split_whitespace().nth(1).unwrap().parse().unwrap();
-        assert_eq!(lines.len() >= count + 2, true);
+        assert!(lines.len() >= count + 2);
         for entry in &lines[3..3 + count - 1] {
             assert_eq!(entry.len(), 18, "xref entry w/o newline: {entry:?}");
             assert!(entry.ends_with(" 00000 n "), "xref entry: {entry:?}");
