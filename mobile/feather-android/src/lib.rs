@@ -284,8 +284,10 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeLinkAt(
             return std::ptr::null_mut();
         }
         // SAFETY: pointer originates from native_create's Box::into_raw.
-        let state = unsafe { &*(handle as *const HostState) };
-        let Some(webview) = state.webview.as_ref() else {
+        // &mut: link_at may populate its retained-layout cache on a
+        // cold tap (single-threaded JNI host, same discipline as guard).
+        let state = unsafe { &mut *(handle as *mut HostState) };
+        let Some(webview) = state.webview.as_mut() else {
             return std::ptr::null_mut();
         };
         match webview.link_at(x, y) {

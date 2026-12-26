@@ -2146,6 +2146,11 @@ pub struct WebView {
     /// Phone-size viewport cap in CSS px (0 = uncapped); Android/compact
     /// hosts set this at construction (M1: mobile form factor first).
     max_viewport_css_w: u32,
+    /// Last layout retained for [WebView::link_at] hit-testing (P3/X3
+    /// lossless): recomputing layout on every tap re-ran the full
+    /// layout pass for one point lookup. Refreshed by
+    /// `render_offscreen`; `None` until first paint.
+    linked_layout: Option<feather_layout::Layout>,
     /// Logical density scale (1.0/2.0/3.0…); host reports the device
     /// density so present-raster pixel size scales accordingly (M1).
     density: f32,
@@ -2291,6 +2296,7 @@ impl WebView {
             styles: std::collections::HashMap::new(),
             images: HashMap::new(),
             max_viewport_css_w: 0,
+            linked_layout: None,
             density: 1.0,
             paused: false,
             scroll_y: 0.0,
@@ -3410,12 +3416,18 @@ impl WebView {
     /// current scroll offset (zoom-adjusted like paint). Returns
     /// `None` when nothing linked contains the point. Hosts call
     /// this on tap-up (not drags) to navigate.
-    pub fn link_at(&self, x: f32, y: f32) -> Option<String> {
+    pub fn link_at(&mut self, x: f32, y: f32) -> Option<String> {
         if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
             return None;
         }
-        let layout_w = self.css_viewport_width() as f32;
-        let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
+        if self.linked_layout.is_none() {
+            let layout_w = self.css_viewport_width() as f32;
+            self.linked_layout = Some(feather_layout::layout(
+                &self.document,
+                &self.styles,
+                layout_w,
+            ));
+        }
         let page_x = x / self.zoom;
         let page_y = y / self.zoom + self.scroll_y;
         let mut best: Option<(feather_dom::NodeId, f32)> = None;
@@ -3427,7 +3439,7 @@ impl WebView {
         ) {
             let r = bx.rect;
             if px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height {
-                let area = r.width.saturating_mul(r.height);
+                let area = r.width * r.height;
                 let dominated = best.is_none_or(|(_, a)| area <= a);
                 if dominated {
                     *best = Some((bx.node, area));
@@ -3437,6 +3449,7 @@ impl WebView {
                 walk(child, px, py, best);
             }
         }
+        let lay = self.linked_layout.as_ref().expect("populated above");
         walk(&lay.root, page_x, page_y, &mut best);
         let mut node = best?.0;
         loop {

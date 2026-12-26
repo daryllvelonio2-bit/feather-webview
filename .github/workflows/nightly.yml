@@ -127,6 +127,10 @@ jobs:
           set -e
           echo "Idle-CPU 60s protocol (PERFORMANCE §3): run headless page, sample CPU."
           echo "RSS budget gate: scripts/check-rss.sh enforces <=3MB engine over empty + <=20MB settled (hard; nightly)."
-          timeout 60 cargo run --release -p headless-render --bin idle-measure | tee x3-idle-nightly.txt || true
+          timeout 60 cargo run --release -p headless-render --bin idle-measure | tee x3-idle-nightly.txt
+          # Hard X3 gate (PERFORMANCE §1/§1.1): no warn-only downgrade
+          # nightly — engine-attributable <=3MB and settled <=20MB are
+          # hard failures here (per-PR heavy-fidelity stays warn-only
+          # for the <=3MB claim on shared runners).
           bash scripts/check-rss.sh < x3-idle-nightly.txt
           echo "idle protocol recorded"

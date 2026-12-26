@@ -334,6 +334,22 @@ jobs:
         with:
           command: check licenses advisories bans
 
+  ios-simulator:
+    name: ios-simulator
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+          targets: aarch64-apple-ios-sim
+      - name: iOS simulator target build (M3 early leg, P5)
+        run: |
+          set -e
+          echo "Mobile-first (ADR-006): Android first; iOS simulator leg proves the engine compiles for aarch64-apple-ios-sim."
+          cargo build -p feather-webview --target aarch64-apple-ios-sim --lib
+          echo "ios-simulator build clean"
+
   docs:
     name: docs
     runs-on: ubuntu-latest
