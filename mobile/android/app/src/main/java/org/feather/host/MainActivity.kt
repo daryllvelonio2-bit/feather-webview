@@ -87,6 +87,8 @@ class MainActivity : Activity() {
     private var tabsBadge: TextView? = null
     private var spacesRowRef: LinearLayout? = null
     private var lastTouchRawY: Float? = null
+    private var surfaceWidthPx: Int = 0
+    private var surfaceHeightPx: Int = 0
 
     private val activeTab: Tab?
         get() = tabs.getOrNull(activeIndex)
@@ -490,6 +492,16 @@ class MainActivity : Activity() {
         setContentView(root)
         applyWindowInsets(root)
 
+        root.post {
+            val w = imageView?.width?.takeIf { it > 0 }
+                ?: metricsSurfaceWidth()
+            val h = imageView?.height?.takeIf { it > 0 }
+                ?: metricsSurfaceHeight()
+            surfaceWidthPx = w
+            surfaceHeightPx = h
+            if (tabs.isEmpty()) openTab()
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -498,8 +510,13 @@ class MainActivity : Activity() {
                 },
             )
         }
-        openTab()
     }
+
+    private fun metricsSurfaceWidth(): Int =
+        resources.displayMetrics.widthPixels.takeIf { it > 0 } ?: 360
+
+    private fun metricsSurfaceHeight(): Int =
+        resources.displayMetrics.heightPixels.takeIf { it > 0 } ?: 640
 
     // --- Home building blocks ------------------------------------------
 
@@ -701,8 +718,7 @@ class MainActivity : Activity() {
     // --- Tabs (D3 minimal leg) -------------------------------------------
 
     private fun openTab() {
-        val metrics = resources.displayMetrics
-        val handle = nativeCreate(metrics.widthPixels, metrics.heightPixels)
+        val handle = nativeCreate(surfaceWidthPx, surfaceHeightPx)
         if (handle == 0L) {
             Toast.makeText(this, "Engine failed to start", Toast.LENGTH_SHORT).show()
             return
@@ -1081,8 +1097,8 @@ class MainActivity : Activity() {
         // Home screen is native views; the engine surface only renders
         // while a page is shown (reading state).
         if (isHome()) return
-        val w = imageView?.width?.takeIf { it > 0 } ?: 360
-        val h = imageView?.height?.takeIf { it > 0 } ?: 640
+        val w = surfaceWidthPx.takeIf { it > 0 } ?: imageView?.width?.takeIf { it > 0 } ?: 360
+        val h = surfaceHeightPx.takeIf { it > 0 } ?: imageView?.height?.takeIf { it > 0 } ?: 640
         val buffer = ByteArray(w * h * 4)
         if (nativeRenderInto(tab.handle, buffer) != 0) return
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
