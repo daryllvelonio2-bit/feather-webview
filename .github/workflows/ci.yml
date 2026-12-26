@@ -346,9 +346,16 @@ jobs:
       - name: iOS simulator target build (M3 early leg, P5)
         run: |
           set -e
-          echo "Mobile-first (ADR-006): Android first; iOS simulator leg proves the engine compiles for aarch64-apple-ios-sim."
-          cargo build -p feather-webview --target aarch64-apple-ios-sim --lib
+          echo "Mobile-first (ADR-006): Android first; iOS simulator leg proves the C-ABI seam (feather-ios) compiles for aarch64-apple-ios-sim."
+          cargo build -p feather-ios --target aarch64-apple-ios-sim --lib
+          ls -lh target/aarch64-apple-ios-sim/debug/libfeather_ios.a
           echo "ios-simulator build clean"
+      - name: Swift host typecheck (M3, P5)
+        run: |
+          set -e
+          echo "Typecheck the SwiftUI host against the C-ABI header shape (no linker needed for syntax)."
+          xcrun swiftc -typecheck -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios17.0-simulator mobile/ios/FeatherHost/FeatherHost.swift
+          echo "swift host typecheck clean"
 
   docs:
     name: docs

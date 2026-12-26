@@ -40,6 +40,7 @@ typealias FeatherHandle = UnsafeMutableRawPointer
 @_silgen_name("feather_set_downloads_enabled") func feather_set_downloads_enabled(_ handle: FeatherHandle?, _ on: Int32) -> Int32
 @_silgen_name("feather_downloads") func feather_downloads(_ handle: FeatherHandle?) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("feather_fetch_bytes") func feather_fetch_bytes(_ handle: FeatherHandle?, _ url: UnsafePointer<CChar>?, _ out: UnsafeMutablePointer<UInt8>?, _ cap: Int) -> Int32
+@_silgen_name("feather_ime_commit") func feather_ime_commit(_ handle: FeatherHandle?, _ text: UnsafePointer<CChar>?) -> Int32
 @_silgen_name("feather_set_paused") func feather_set_paused(_ handle: FeatherHandle?, _ paused: Int32) -> Int32
 @_silgen_name("feather_is_paused") func feather_is_paused(_ handle: FeatherHandle?) -> Int32
 
@@ -380,6 +381,7 @@ struct FeatherHostView: View {
             target = "https://duckduckgo.com/?q=" +
                 (raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? raw)
         }
+        _ = raw.withCString { feather_ime_commit(tab.handle, $0) }
         address = target
         tab.load(target)
         refreshRender()

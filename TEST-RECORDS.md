@@ -988,6 +988,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of Swift/Kotlin/Rust on any target, contrast media flipping on device/simulator, prefs/history restore across restarts, X3 protocol. Phone runs `d15b639`; CI jobs remain the compile proof when builds resume.
 - Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
 
+### E-075 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (iOS CI builds feather-ios + Swift typecheck + IME/render seam completion; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `252f9dd` (E-074) plus this tick. **NOT verified: zero CI/cargo/gradle/xcodebuild runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean; seam counts (Kotlin 32 externals all resolve, JNI 33 defs; iOS C 32 = Swift silgen 32).
+- Result (code landed, unverified): (1) CI `ios-simulator` now builds **feather-ios** (was feather-webview — wrong crate) with artifact listing, plus a Swift `-typecheck` step against the iphonesimulator SDK. (2) IME seam completed both platforms: JNI `nativeImeCommit` + C `feather_ime_commit` (set-composition then commit, same contract); Kotlin declares `nativeRender` (legacy sentinel, documented render path stays `nativeRenderInto`) and `nativeImeCommit`, wired into `submitAddressBar` (commits typed text to the active tab before submit); Swift `@_silgen_name` + call in `submitAddress`. (3) No behavior change to rendering/navigation. All rows **IN_PROGRESS** \u2014 **no PASS claimed**.
+- NOT verified (honest): compilation of feather-ios/Swift/Kotlin/Rust on any target, CI ios-simulator job itself, on-device IME focus behavior, X3 protocol. Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator feather-ios + swift typecheck), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |

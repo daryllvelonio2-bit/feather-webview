@@ -531,6 +531,23 @@ pub extern "C" fn feather_downloads(handle: *mut c_void) -> *mut c_char {
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// Commit IME composition text into the focused page input buffer
+/// (mirrors Android `nativeImeCommit`: set composition then commit).
+#[unsafe(no_mangle)]
+pub extern "C" fn feather_ime_commit(handle: *mut c_void, text: *const c_char) -> c_int {
+    let Some(text) = cstr_to_string(text) else {
+        return -1;
+    };
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.ime_set_composition(&text);
+        let _ = webview.ime_commit();
+        0
+    })
+}
+
 /// Fetch download bytes through the engine loader (cookies/TLS/https-only
 /// honored). Writes up to `out_cap` bytes into `out`; returns byte count,
 /// or -1 on bad handle/URL/transport. Larger bodies truncate — hosts

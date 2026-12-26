@@ -1176,6 +1176,12 @@ class MainActivity : Activity() {
     // --- Address bar (D2) + dangerous-URL rule (FR-F3) ------------------
 
     private fun submitAddressBar() {
+        activeTab?.let { tab ->
+            if (tab.handle != 0L) {
+                val typed = addressField?.text?.toString().orEmpty()
+                if (typed.isNotBlank()) nativeImeCommit(tab.handle, typed)
+            }
+        }
         val tab = activeTab ?: return
         val raw = addressField?.text?.toString().orEmpty()
         addressField?.clearFocus()
@@ -1893,6 +1899,8 @@ class MainActivity : Activity() {
     private external fun nativeCurrentUrl(handle: Long): String?
     private external fun nativeTitle(handle: Long): String?
     private external fun nativeRenderInto(handle: Long, out: ByteArray): Int
+    private external fun nativeRender(handle: Long): ByteArray?
+    private external fun nativeImeCommit(handle: Long, text: String): Int
     private external fun nativeLinkAt(handle: Long, x: Float, y: Float): String?
     private external fun nativeSetTextScale(handle: Long, scale: Float): Int
     private external fun nativeSetZoom(handle: Long, scale: Float): Int
