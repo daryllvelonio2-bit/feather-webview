@@ -2087,40 +2087,55 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
         return None;
     }
     // Tokenize into compound strings and combinator markers.
+    // Lane 35 (perf, lossless): iterate `char_indices` over `text`
+    // and borrow each compound as the trimmed `&str` range since the
+    // last boundary, instead of collecting a `Vec<char>` and pushing
+    // every char into a scratch `String` (plus `trim().to_string()`
+    // per compound). Bracket/paren depth is tracked per char exactly
+    // as before, so compound boundaries (which always sit at depth 0)
+    // and the emitted trimmed slices are identical.
     #[derive(Debug, Clone, PartialEq)]
     enum Piece {
         Compound(String),
         Comb(Combinator),
     }
-    let chars: Vec<char> = text.chars().collect();
     let mut pieces: Vec<Piece> = Vec::new();
-    let mut cur = String::new();
-    let mut i = 0;
+    let mut start: Option<usize> = None;
     let mut bracket = 0i32;
     let mut paren = 0i32;
-    while i < chars.len() {
-        let ch = chars[i];
+    for (idx, ch) in text.char_indices() {
         match ch {
             '[' => {
                 bracket += 1;
-                cur.push(ch);
+                if start.is_none() {
+                    start = Some(idx);
+                }
             }
             ']' => {
                 bracket -= 1;
-                cur.push(ch);
+                if start.is_none() {
+                    start = Some(idx);
+                }
             }
             '(' => {
                 paren += 1;
-                cur.push(ch);
+                if start.is_none() {
+                    start = Some(idx);
+                }
             }
             ')' => {
                 paren -= 1;
-                cur.push(ch);
+                if start.is_none() {
+                    start = Some(idx);
+                }
             }
             '>' | '+' | '~' if bracket == 0 && paren == 0 => {
-                if !cur.trim().is_empty() {
-                    pieces.push(Piece::Compound(cur.trim().to_string()));
-                    cur.clear();
+                if let Some(s) = start {
+                    let part = text[s..idx].trim();
+                    if !part.is_empty() {
+                        pieces.push(Piece::Compound(part.to_string()));
+                    }
+                    start = None;
                 }
                 let comb = match ch {
                     '>' => Combinator::Child,
@@ -2130,21 +2145,30 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
                 pieces.push(Piece::Comb(comb));
             }
             c if c.is_whitespace() && bracket == 0 && paren == 0 => {
-                if !cur.trim().is_empty() {
-                    pieces.push(Piece::Compound(cur.trim().to_string()));
-                    cur.clear();
+                if let Some(s) = start {
+                    let part = text[s..idx].trim();
+                    if !part.is_empty() {
+                        pieces.push(Piece::Compound(part.to_string()));
+                    }
+                    start = None;
                 }
                 // Whitespace may be descendant or padding around `> + ~`.
                 if matches!(pieces.last(), Some(Piece::Compound(_))) {
                     pieces.push(Piece::Comb(Combinator::Descendant));
                 }
             }
-            _ => cur.push(ch),
+            _ => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+            }
         }
-        i += 1;
     }
-    if !cur.trim().is_empty() {
-        pieces.push(Piece::Compound(cur.trim().to_string()));
+    if let Some(s) = start {
+        let part = text[s..].trim();
+        if !part.is_empty() {
+            pieces.push(Piece::Compound(part.to_string()));
+        }
     }
     // Normalize: collapse `Comb(Descendant)` next to explicit combinators.
     let mut norm: Vec<Piece> = Vec::new();
@@ -2197,29 +2221,43 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
 
 /// Parse a selector list (`a, b > c`).
 pub fn parse_selector_list(text: &str) -> Vec<Selector> {
+    // Lane 35 (perf, lossless): borrow each comma-separated chunk as
+    // an `&str` range of `text` instead of pushing every char into a
+    // scratch `String`. `parse_selector` trims internally, so chunk
+    // boundaries (top-level commas only) and results are identical.
     let mut out = Vec::new();
     let mut depth = 0i32;
-    let mut cur = String::new();
-    for ch in text.chars() {
+    let mut start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
         match ch {
             '[' | '(' => {
                 depth += 1;
-                cur.push(ch);
+                if start.is_none() {
+                    start = Some(idx);
+                }
             }
             ']' | ')' => {
                 depth -= 1;
-                cur.push(ch);
+                if start.is_none() {
+                    start = Some(idx);
+                }
             }
             ',' if depth == 0 => {
-                if let Some(sel) = parse_selector(&cur) {
+                let chunk = start.map_or("", |s| &text[s..idx]);
+                if let Some(sel) = parse_selector(chunk) {
                     out.push(sel);
                 }
-                cur.clear();
+                start = None;
             }
-            _ => cur.push(ch),
+            _ => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+            }
         }
     }
-    if let Some(sel) = parse_selector(&cur) {
+    let chunk = start.map_or("", |s| &text[s..]);
+    if let Some(sel) = parse_selector(chunk) {
         out.push(sel);
     }
     out
@@ -2951,56 +2989,95 @@ fn border_side_index(property: &str) -> usize {
 // ---- A9 parse helpers (tolerant; bad input => None/empty, never panic) ----
 
 fn split_top_level_commas(v: &str) -> Vec<String> {
+    // Lane 35 (perf, lossless): borrow `&str` ranges of the input
+    // instead of pushing every char into a scratch `String` and
+    // re-allocating on `trim().to_string()` per part. Output is
+    // identical: each emitted part is the same trimmed slice and the
+    // same non-empty trailing part is kept.
     let mut out = Vec::new();
     let mut depth = 0i32;
-    let mut cur = String::new();
-    for ch in v.chars() {
+    let mut start: Option<usize> = None;
+    for (idx, ch) in v.char_indices() {
         match ch {
             '(' => {
                 depth += 1;
-                cur.push(ch)
+                if start.is_none() {
+                    start = Some(idx);
+                }
             }
             ')' => {
                 depth = (depth - 1).max(0);
-                cur.push(ch)
+                if start.is_none() {
+                    start = Some(idx);
+                }
             }
             ',' if depth == 0 => {
-                out.push(cur.trim().to_string());
-                cur.clear()
+                let part = start.map_or("", |s| &v[s..idx]).trim();
+                if !part.is_empty() || start.is_some() {
+                    // Legacy pushed `cur.trim().to_string()` even when
+                    // the trimmed part is empty at a comma boundary.
+                    out.push(part.to_string());
+                } else {
+                    // Leading comma with no preceding chars: legacy
+                    // pushed "" too (`cur` empty -> `""`).
+                    out.push(String::new());
+                }
+                start = None;
             }
-            _ => cur.push(ch),
+            _ => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+            }
         }
     }
-    if !cur.trim().is_empty() {
-        out.push(cur.trim().to_string())
+    if let Some(s) = start {
+        let part = v[s..].trim();
+        if !part.is_empty() {
+            out.push(part.to_string())
+        }
     }
     out
 }
 
 fn tokenize_ws_paren(v: &str) -> Vec<String> {
+    // Lane 35 (perf, lossless): borrow `&str` ranges instead of
+    // per-char `push` into a scratch `String`. Tokens are the same
+    // contiguous non-whitespace (at depth 0) runs of the input; a
+    // whitespace char at depth 0 ends the current run exactly as the
+    // old `mem::take` did, and parens/whitespace inside parens stay
+    // part of the run.
     let mut out = Vec::new();
     let mut depth = 0i32;
-    let mut cur = String::new();
-    for ch in v.chars() {
+    let mut start: Option<usize> = None;
+    for (idx, ch) in v.char_indices() {
         match ch {
             '(' => {
                 depth += 1;
-                cur.push(ch)
+                if start.is_none() {
+                    start = Some(idx);
+                }
             }
             ')' => {
                 depth = (depth - 1).max(0);
-                cur.push(ch)
-            }
-            c if c.is_whitespace() && depth == 0 => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
+                if start.is_none() {
+                    start = Some(idx);
                 }
             }
-            _ => cur.push(ch),
+            c if c.is_whitespace() && depth == 0 => {
+                if let Some(s) = start.take() {
+                    out.push(v[s..idx].to_string());
+                }
+            }
+            _ => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+            }
         }
     }
-    if !cur.is_empty() {
-        out.push(cur)
+    if let Some(s) = start {
+        out.push(v[s..].to_string())
     }
     out
 }
@@ -4090,6 +4167,74 @@ mod tests {
             expand_logical_box_shorthand("margin-inline", "1px", false).len(),
             2
         );
+    }
+
+    #[test]
+    fn lane35_selector_and_value_tokenizers_lossless() {
+        // Lane 35 (feather-css): `parse_selector`, `parse_selector_list`,
+        // `split_top_level_commas`, and `tokenize_ws_paren` now borrow
+        // `&str` ranges of the input instead of pushing every char into
+        // a scratch `String` (and `parse_selector` no longer collects a
+        // `Vec<char>`). Outputs must stay identical to the old per-char
+        // loops, including trim/empty rules:
+        // - `split_top_level_commas` pushes the trimmed part at EVERY
+        //   top-level comma (even ""), keeps a non-empty trailing part
+        //   (a trailing comma's empty tail is dropped by the legacy
+        //   `!cur.trim().is_empty()` guard), and never splits inside
+        //   parens;
+        // - `tokenize_ws_paren` keeps paren-internal whitespace in the
+        //   token and emits no empty tokens;
+        // - selector/list parsing keeps bracket/paren contents intact
+        //   and descendant-vs-explicit combinator normalization.
+        assert_eq!(split_top_level_commas(""), vec![] as Vec<String>);
+        assert_eq!(split_top_level_commas("a,b"), vec!["a", "b"]);
+        assert_eq!(split_top_level_commas(" a , b "), vec!["a", "b"]);
+        assert_eq!(split_top_level_commas(",a"), vec!["", "a"]);
+        assert_eq!(split_top_level_commas("a,"), vec!["a"]);
+        assert_eq!(split_top_level_commas("f(a,b),c"), vec!["f(a,b)", "c"]);
+        assert_eq!(
+            split_top_level_commas("héllo,wörld"),
+            vec!["héllo", "wörld"]
+        );
+        assert_eq!(tokenize_ws_paren(""), vec![] as Vec<String>);
+        assert_eq!(tokenize_ws_paren("a b  c"), vec!["a", "b", "c"]);
+        assert_eq!(tokenize_ws_paren("f(a b, c) x"), vec!["f(a b, c)", "x"]);
+        assert_eq!(tokenize_ws_paren("  padded  "), vec!["padded"]);
+        assert_eq!(tokenize_ws_paren("héllo wörld"), vec!["héllo", "wörld"]);
+        let sel = parse_selector("div > p span").expect("child+descendant");
+        assert_eq!(sel.parts.len(), 3);
+        assert_eq!(sel.parts[1].1, Some(Combinator::Child));
+        assert_eq!(sel.parts[2].1, Some(Combinator::Descendant));
+        let sel = parse_selector("div p").expect("descendant");
+        assert_eq!(sel.parts.len(), 2);
+        assert_eq!(sel.parts[1].1, Some(Combinator::Descendant));
+        let sel = parse_selector("div  >  p").expect("padded child");
+        assert_eq!(sel.parts.len(), 2);
+        assert_eq!(sel.parts[1].1, Some(Combinator::Child));
+        let sel = parse_selector("[data-x='a > b'] p").expect("attr kept intact");
+        assert_eq!(sel.parts.len(), 2);
+        assert_eq!(parse_selector(""), None);
+        assert_eq!(parse_selector("   "), None);
+        assert_eq!(parse_selector_list("a, b > c").len(), 2);
+        assert_eq!(parse_selector_list("a[x='1,2'], b").len(), 2);
+        assert_eq!(parse_selector_list("").len(), 0);
+        // Downstream consumers of the string tokenizers keep working:
+        // transform args (commas), origin tokens (parens), transition
+        // and animation shorthand tokens.
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let css = parse_stylesheet(
+            "div { transform: translate(10px, 20px) scale(2); transform-origin: left top; transition: opacity 200ms linear; animation: pulse 1s linear infinite; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.transform.0.len(), 2);
+        assert_eq!(st.transitions.len(), 1);
+        assert_eq!(st.transitions[0].property, "opacity");
+        assert_eq!(st.transitions[0].duration_ms, 200.0);
+        let anim = st.animation.clone().expect("animation");
+        assert_eq!(anim.name, "pulse");
+        assert_eq!(anim.duration_ms, 1000.0);
     }
 
     #[test]
