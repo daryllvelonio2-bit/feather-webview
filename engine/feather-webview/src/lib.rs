@@ -5083,8 +5083,10 @@ mod tests {
             .expect("load");
         // Reader: skip tags + heading/quote detection are
         // case-insensitive in place; whitespace collapses identically.
+        // ReaderDocument.title is the raw <title> text (pre-existing
+        // behavior, unchanged here); the a11y document name collapses.
         let reader = webview.reader_text();
-        assert_eq!(reader.title, "Story Title");
+        assert_eq!(reader.title, "Story  Title");
         assert!(reader
             .blocks
             .iter()
