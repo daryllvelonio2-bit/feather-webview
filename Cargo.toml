@@ -12,6 +12,7 @@ members = [
     "engine/feather-webview",
     "browser/feather-browser",
     "mobile/feather-android",
+    "mobile/feather-ios",
     "examples/minimal-webview",
     "examples/headless-render",
     "examples/static-viewer",

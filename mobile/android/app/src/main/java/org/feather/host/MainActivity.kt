@@ -1570,8 +1570,12 @@ class MainActivity : Activity() {
 
     private fun showHistory() {
         val tab = activeTab ?: return
-        val entries = (globalHistory + tab.history + listOf(tab.url))
-            .filter { it.isNotBlank() && it != HOME_URL }
+        val entries = if (tab.isPrivate) {
+            tab.history.filter { it.isNotBlank() && it != HOME_URL }
+        } else {
+            (globalHistory + tab.history + listOf(tab.url))
+                .filter { it.isNotBlank() && it != HOME_URL }
+        }
             .distinct()
             .reversed()
         if (entries.isEmpty()) {

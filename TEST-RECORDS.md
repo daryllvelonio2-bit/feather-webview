@@ -948,6 +948,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of all heads after `7697db5`, intent resolution on Huawei EMUI, prefs restore across restarts, MediaStore writes, X3 protocol, iOS host (no Xcode on this Linux host — simulator job remains CI-only). Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push, one CI run, fix fallout, merge, install, device-verify with screenshots; then X3 quiet-machine + iOS host.
 
+### E-070 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (iOS C-ABI seam + Swift host scaffold + private-history isolation; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `21c06ef` (E-069) plus this tick. **NOT verified: zero CI/cargo/gradle/xcodebuild runs (user: no CI, no builds — implement all; no Xcode on this Linux host).**
+- Command: none run. Textual only: `git diff --check` clean.
+- Result (code landed, unverified): (1) New workspace crate `mobile/feather-ios` (staticlib+rlib, C-ABI mirror of `feather-android`): `feather_create/destroy/free_string/load_url/load_html/render_into/current_url/title/touch_scroll/set_zoom/link_at/find` — all `catch_unwind` + null-checked, `javascript:`/`vbscript:` blocked in the seam, uncapped viewport, `render_into` truncates-not-UBs, find returns `"current,total"`. (2) SwiftUI host scaffold `mobile/ios/FeatherHost/FeatherHost.swift`: `FeatherTab` (per-tab history/forward, meta sync, RGBA render) + host view (address submit w/ dangerous-scheme block, back/forward, find count, zoom slider, drag scroll) over `@_silgen_name` C-ABI bindings. (3) Android private tabs: history dialog shows session-only entries for private tabs (never merged into `globalHistory`/recents). All rows **IN_PROGRESS** — **no PASS claimed**.
+- NOT verified (honest): compilation of `feather-ios` on any Apple target, Swift compile/link, simulator boot, all Android heads after `7697db5`, X3 protocol. CI `ios-simulator` job (from `7697db5`) remains the compile proof when builds resume. Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator building `feather-ios` + Swift host), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |
