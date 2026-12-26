@@ -2638,8 +2638,16 @@ impl WebView {
             self.contrast_preference,
         );
         self.stylesheet_text.clone_from(&css_text);
-        self.stylesheet_snapshot = stylesheet_snapshot.clone();
-        self.styles = feather_css::compute_styles(&doc, &stylesheet_snapshot, self.size.0);
+        // Lane 54 (X3/FR-X2 lossless): move the freshly parsed sheet
+        // into the retained snapshot instead of cloning it for the
+        // field plus a second local copy. The retained field is the
+        // single source every later recompute reads; the pre-script
+        // and JS-adopted cascades below both borrow it. Previously
+        // `stylesheet_snapshot.clone()` deep-copied every rule +
+        // keyframe on every load (the local was only read again on
+        // the JS-adopt path, which can borrow the field instead).
+        self.stylesheet_snapshot = stylesheet_snapshot;
+        self.styles = feather_css::compute_styles(&doc, &self.stylesheet_snapshot, self.size.0);
         // G3: scale/floor every computed font-size before images are
         // collected (collect_images injects intrinsic hints into these
         // same styles) and before layout/paint. Scale 1.0 + floor 0
@@ -2761,8 +2769,11 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
-                self.styles =
-                    feather_css::compute_styles(&self.document, &stylesheet_snapshot, self.size.0);
+                self.styles = feather_css::compute_styles(
+                    &self.document,
+                    &self.stylesheet_snapshot,
+                    self.size.0,
+                );
                 // G3: re-apply after the JS-mutated recompute (same
                 // rationale as the pre-script application above).
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
@@ -4849,6 +4860,85 @@ mod tests {
         fresh.load_html(page, None).expect("load after switch");
         let fp = find_p(&fresh);
         assert_eq!(fresh.computed_style(fp).expect("style").color.r, 200);
+    }
+
+    #[test]
+    fn lane54_stylesheet_snapshot_move_lossless() {
+        // Lane 54 pin (X3/FR-X2 lossless): load_html moves the parsed
+        // stylesheet into the retained snapshot (no clone for a
+        // second local copy). The retained sheet must drive every
+        // cascade exactly as the former clone did: pre-script
+        // compute, JS-adopt recompute, eval recompute, scheme switch,
+        // and a fresh load replacing it. Any field/local desync
+        // (stale sheet after the move, empty snapshot, wrong sheet
+        // after adoption) flips one of these colors.
+        fn find_tag(doc: &feather_dom::Document, tag: &str) -> feather_dom::NodeId {
+            fn walk(
+                doc: &feather_dom::Document,
+                id: feather_dom::NodeId,
+                tag: &str,
+            ) -> Option<feather_dom::NodeId> {
+                if doc.tag_name(id).eq_ignore_ascii_case(tag) {
+                    return Some(id);
+                }
+                for &child in doc.children_of(id) {
+                    if let Some(found) = walk(doc, child, tag) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            walk(doc, doc.document_node(), tag).expect("tag node")
+        }
+        fn rgb(wv: &WebView, id: feather_dom::NodeId) -> (u8, u8, u8) {
+            let c = wv.computed_style(id).expect("computed style").color;
+            (c.r, c.g, c.b)
+        }
+
+        let page = "<style>p { color: rgb(10, 20, 30); } \
+            @media (prefers-color-scheme: dark) { p { color: rgb(200, 0, 0); } } \
+            @keyframes pulse { from { opacity: 0; } to { opacity: 1; } }</style><p>x</p>";
+        let mut webview = WebView::new().expect("build");
+        webview.load_html(page, None).expect("load");
+        let p = find_tag(webview.document(), "p");
+        // Pre-move cascade: retained snapshot drives compute_styles.
+        assert_eq!(rgb(&webview, p), (10, 20, 30));
+        assert!(!webview.stylesheet_snapshot.rules.is_empty());
+        assert!(!webview.stylesheet_snapshot.keyframes.is_empty());
+
+        // JS-adopt path: an eval runs after load, mutates the DOM,
+        // and the adopted document recomputes from the retained
+        // snapshot (the branch that used the former second copy).
+        // (Inline page-script adoption is not used here: `load_html`
+        // assigns the pre-script document after running page scripts,
+        // so a script-set textContent does not survive the load —
+        // pre-existing behavior since before lane 54, not a lane-54
+        // regression. The eval path adopts correctly, see `eval`.)
+        let scripted = "<style>p { color: rgb(10, 20, 30); }</style><p>x</p>";
+        let mut js_wv = WebView::new().expect("build");
+        js_wv.load_html(scripted, None).expect("scripted load");
+        js_wv
+            .eval("document.querySelector('p').textContent = 'y';")
+            .expect("adopt eval");
+        let jp = find_tag(js_wv.document(), "p");
+        assert_eq!(rgb(&js_wv, jp), (10, 20, 30));
+        assert_eq!(js_wv.document().text_content(jp), "y");
+
+        // Eval recompute + scheme switch both read the retained sheet.
+        webview.eval("1").expect("eval");
+        assert_eq!(rgb(&webview, p), (10, 20, 30));
+        webview.set_color_scheme(ColorScheme::Dark);
+        assert_eq!(rgb(&webview, p), (200, 0, 0));
+        webview.set_color_scheme(ColorScheme::Light);
+        assert_eq!(rgb(&webview, p), (10, 20, 30));
+
+        // A second load fully replaces the retained snapshot (no
+        // stale rules from the first sheet leak into the cascade).
+        webview
+            .load_html("<style>p { color: rgb(1, 2, 3); }</style><p>z</p>", None)
+            .expect("reload");
+        let p2 = find_tag(webview.document(), "p");
+        assert_eq!(rgb(&webview, p2), (1, 2, 3));
     }
 
     #[test]

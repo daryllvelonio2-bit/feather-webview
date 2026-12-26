@@ -6,6 +6,25 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3/A3 stylesheet-snapshot move leg (lane 54, lane54-perf-usability, IN_PROGRESS — pending CI, E-053; renumbered E-051→E-053 after main E-051 lane-55/E-052 lane-53):**
+  `feather-webview` `load_html` now moves the freshly parsed
+  `Stylesheet` into the retained `stylesheet_snapshot` field
+  instead of deep-cloning it (`stylesheet_snapshot.clone()`
+  copied every rule + keyframe into a second local copy read only
+  once more, on the JS-adopt recompute). Pre-script, JS-adopted,
+  and eval cascades all borrow the retained field — the single
+  source every later recompute (eval, event-loop turn, scheme/
+  contrast switch, text-scale) already read. Retained `css_text`
+  untouched; no public API change. Cascades are byte-identical
+  (same parsed sheet, FR-A2, FR-X2 lossless; pin test
+  `lane54_stylesheet_snapshot_move_lossless`). Rows A3 stays PASS
+  (follow-up note), X3 stays IN_PROGRESS — no PASS claimed.
+  CI-only verification (no local builds per AGENTS.md §2.2;
+  `cargo fmt` only). Off `origin/main` 9506354 (#100 lane-51 merged); rebased onto
+  `origin/main` 205bac0 (#103 lane-55 + #102 lane-53 merged) — fix
+  commit c93e458 (clippy lifetimes + eval-adoption pin) kept on
+  top. Prior head 18ffc7d CI run 51891599460 FAILED (clippy
+  needless_lifetimes x2 + pin test) — **NOT verified**.
 - **X3/C3-F3 registrable-domain single-allocation fallback leg (lane 55, lane55-perf-usability, IN_PROGRESS — pending CI, E-051):**
   `feather-net` `registrable_domain`'s empty-label fallback (the
   shapes lane 17's borrowed `registrable_range` declines: `a..b`,
@@ -24,8 +43,7 @@ RELEASE.md.
   shapes (FR-C3, FR-X2 lossless; pinned vs the lane-17 oracle
   in the same unit test). No public API change. Rows C3/F3/X3
   stay IN_PROGRESS — no PASS claimed. CI-only verification (no
-  local builds per AGENTS.md §2.2; `cargo fmt` only).
-- **A8/X3 paint in-place translate/scale leg (lane 51, lane51-perf-usability, IN_PROGRESS — pending CI, E-050; renumbered E-048→E-050 after main E-049 lane-48):**
+  local builds per AGENTS.md §2.2; `cargo fmt` only).- **A8/X3 paint in-place translate/scale leg (lane 51, lane51-perf-usability, IN_PROGRESS — pending CI, E-050; renumbered E-048→E-050 after main E-049 lane-48):**
   `feather-paint` `translated`/`scaled` now mutate the owned
   `PaintList` ops in place (scroll shift / D6 zoom) instead of
   allocating a fresh `Vec<PaintOp>` and rebuilding every op on
