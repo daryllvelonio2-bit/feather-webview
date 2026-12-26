@@ -3562,7 +3562,7 @@ fn compound_matches(doc: &Document, id: NodeId, compound: &Compound) -> bool {
         };
         match (want_val, op) {
             (None, _) => {}
-            (Some(want), AttrOp::Exists | AttrOp::Equalsuals) if actual == want.as_str() => {}
+            (Some(want), AttrOp::Exists | AttrOp::Equals) if actual == want.as_str() => {}
             (Some(want), AttrOp::IncludesToken) => {
                 if !actual.split_whitespace().any(|t| t == want.as_str()) {
                     return false;
@@ -3705,7 +3705,7 @@ fn find_attr_operator(inner: &str) -> (AttrOp, Option<usize>) {
     for (idx, &b) in bytes.iter().enumerate() {
         if b == b'=' {
             let op = if idx == 0 {
-                AttrOp::Equalsuals
+                AttrOp::Equals
             } else {
                 match bytes[idx - 1] {
                     b'~' => AttrOp::IncludesToken,
@@ -3713,14 +3713,10 @@ fn find_attr_operator(inner: &str) -> (AttrOp, Option<usize>) {
                     b'^' => AttrOp::Prefix,
                     b'$' => AttrOp::Suffix,
                     b'*' => AttrOp::Substring,
-                    _ => AttrOp::Equalsuals,
+                    _ => AttrOp::Equals,
                 }
             };
-            let pos = if op == AttrOp::Equalsuals {
-                idx
-            } else {
-                idx - 1
-            };
+            let pos = if op == AttrOp::Equals { idx } else { idx - 1 };
             return (op, Some(pos));
         }
     }
