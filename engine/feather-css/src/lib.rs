@@ -2603,6 +2603,9 @@ fn previous_element_sibling(doc: &Document, id: NodeId) -> Option<NodeId> {
 }
 
 /// Inherited properties (CSS2.1 § inheritance subset).
+/// Lane 27: kept as documentation of the inherited set copied
+/// directly in `compute_styles` (no per-element Declaration build).
+#[allow(dead_code)]
 const INHERITED: &[&str] = &[
     "color",
     "font-family",
@@ -3395,20 +3398,24 @@ pub fn transition_progress(style: &ComputedStyle, property: &str, elapsed_ms: f3
 }
 
 /// One winning declaration in the cascade for an element/property.
-#[derive(Debug, Clone)]
-struct Winner {
+/// Lane 27 (X3 lossless): borrows the declaration (`&Declaration`)
+/// instead of cloning it per selector match in `compute_styles`;
+/// inline declarations are owned by the per-element Vec that outlives
+/// the cascade loop, so both UA/author and inline borrow uniformly.
+#[derive(Debug, Clone, Copy)]
+struct Winner<'a> {
     origin: Origin,
     specificity: (u32, u32, u32),
     order: usize,
-    decl: Declaration,
+    decl: &'a Declaration,
 }
 
-fn consider(
-    winners: &mut Vec<Winner>,
+fn consider<'a>(
+    winners: &mut Vec<Winner<'a>>,
     origin: Origin,
     specificity: (u32, u32, u32),
     order: usize,
-    decl: Declaration,
+    decl: &'a Declaration,
 ) {
     let candidate = Winner {
         origin,
@@ -3435,7 +3442,14 @@ fn consider(
 /// physical and all other declarations pass through unchanged. Logical
 /// longhands from shorthands keep their cascade position, so source
 /// order against physical longhands still decides who wins each side.
-fn mapped_declaration(direction: Direction, decl: &Declaration) -> Declaration {
+/// Lane 27: returns borrowed `(property, value)` — existing strings
+/// borrowed, statics for remapped values — so applying a winner
+/// needs no `Declaration` clone/allocation unless the property itself
+/// is remapped (then one small String in `mapped_property`).
+fn mapped_property_value<'a>(
+    direction: Direction,
+    decl: &'a Declaration,
+) -> (std::borrow::Cow<'a, str>, &'a str) {
     // Logical `float`/`clear` values (`inline-start`/`inline-end`,
     // CSS Values 4) are values, not properties, so they cannot ride
     // `logical_physical`; resolve them against the final cascaded
@@ -3455,35 +3469,36 @@ fn mapped_declaration(direction: Direction, decl: &Declaration) -> Declaration {
                 "right"
             }
         } else {
-            return decl.clone();
+            return (std::borrow::Cow::Borrowed(&decl.property), &decl.value);
         };
-        return Declaration {
-            property: decl.property.clone(),
-            value: physical.to_string(),
-            important: decl.important,
-        };
+        return (std::borrow::Cow::Borrowed(&decl.property), physical);
     }
     match logical_physical(&decl.property, direction) {
         Some((prefix, side)) => {
             let property = if prefix == "inset" {
                 // `inset-inline-start` maps to plain `left`/`right`;
                 // `inset-block-start` maps to `top`/`bottom`.
-                side.to_string()
+                std::borrow::Cow::Borrowed(side)
             } else if prefix == "border" {
-                format!("border-{side}")
+                std::borrow::Cow::Owned(format!("border-{side}"))
             } else if let Some(kind) = prefix.strip_prefix("border-") {
                 // `border-width-inline-start` -> `border-{side}-width`
-                format!("border-{side}-{kind}")
+                std::borrow::Cow::Owned(format!("border-{side}-{kind}"))
             } else {
-                format!("{prefix}-{side}")
+                std::borrow::Cow::Owned(format!("{prefix}-{side}"))
             };
-            Declaration {
-                property,
-                value: decl.value.clone(),
-                important: decl.important,
-            }
+            (property, &decl.value)
         }
-        None => decl.clone(),
+        None => (std::borrow::Cow::Borrowed(&decl.property), &decl.value),
+    }
+}
+
+fn mapped_declaration(direction: Direction, decl: &Declaration) -> Declaration {
+    let (property, value) = mapped_property_value(direction, decl);
+    Declaration {
+        property: property.into_owned(),
+        value: value.to_string(),
+        important: decl.important,
     }
 }
 
@@ -3573,16 +3588,39 @@ pub fn compute_styles(
     let mut computed: std::collections::HashMap<NodeId, ComputedStyle> =
         std::collections::HashMap::new();
     for &id in &elements {
-        let tag = doc.tag_name(id).to_string();
+        // Lane 27: borrow tag (no per-element String) — ua_display
+        // already compares case-insensitively via kw_matches.
         let mut style = ComputedStyle {
-            display: ua_display(&tag),
+            display: ua_display(doc.tag_name(id)),
             ..ComputedStyle::default()
         };
 
-        // Inheritance base (parent computed, if any).
-        let parent_style = doc.parent_of(id).and_then(|p| computed.get(&p)).cloned();
+        // Inheritance base: borrow parent computed (no full clone of
+        // its strings/transitions/transform per element). Values are
+        // copied into `style` below only where inherited.
+        let parent_id = doc.parent_of(id);
+        let parent_font_size = parent_id
+            .and_then(|p| computed.get(&p))
+            .map(|p| p.font_size)
+            .unwrap_or(16.0);
+        if let Some(parent) = parent_id.and_then(|p| computed.get(&p)) {
+            // Inherited first, then cascaded winners override.
+            // Scalar/parsed values copied directly — byte-identical
+            // to the former format!-then-reparse through
+            // apply_declaration (rgb/px/f32 formatting round-trips
+            // losslessly for these fields; font-family/text-align/
+            // visibility String clones remain, as apply does).
+            style.color = parent.color;
+            style.font_family = parent.font_family.clone();
+            style.font_size = parent.font_size;
+            style.font_weight = parent.font_weight;
+            style.line_height = parent.line_height;
+            style.text_align = parent.text_align.clone();
+            style.visibility = parent.visibility.clone();
+            style.direction = parent.direction;
+        }
 
-        let mut winners: Vec<Winner> = Vec::new();
+        let mut winners: Vec<Winner<'_>> = Vec::new();
         let mut order = 0usize;
         // UA rules.
         for rule in &ua.rules {
@@ -3594,7 +3632,7 @@ pub fn compute_styles(
                             Origin::UserAgent,
                             sel.specificity,
                             order,
-                            decl.clone(),
+                            decl,
                         );
                         order += 1;
                     }
@@ -3611,84 +3649,27 @@ pub fn compute_styles(
                         } else {
                             Origin::Author
                         };
-                        consider(&mut winners, origin, sel.specificity, order, decl.clone());
+                        consider(&mut winners, origin, sel.specificity, order, decl);
                         order += 1;
                     }
                 }
             }
         }
-        // Inline style attribute.
-        if let Some(inline) = doc.get_attr(id, "style") {
-            for decl in parse_declarations(inline) {
-                let origin = if decl.important {
-                    Origin::InlineImportant
-                } else {
-                    Origin::Inline
-                };
-                consider(&mut winners, origin, (0, 0, 0), order, decl);
-                order += 1;
-            }
+        // Inline style attribute (owned Vec outlives the loop below).
+        let inline_decls: Vec<Declaration> = match doc.get_attr(id, "style") {
+            Some(inline) => parse_declarations(inline),
+            None => Vec::new(),
+        };
+        for decl in &inline_decls {
+            let origin = if decl.important {
+                Origin::InlineImportant
+            } else {
+                Origin::Inline
+            };
+            consider(&mut winners, origin, (0, 0, 0), order, decl);
+            order += 1;
         }
 
-        let parent_font_size = parent_style.as_ref().map(|p| p.font_size).unwrap_or(16.0);
-        // Inherited defaults first, then cascaded winners override.
-        if let Some(parent) = &parent_style {
-            for prop in INHERITED {
-                let inherit_decl = match *prop {
-                    "color" => Some(Declaration {
-                        property: (*prop).to_string(),
-                        value: format!(
-                            "rgb({},{},{})",
-                            parent.color.r, parent.color.g, parent.color.b
-                        ),
-                        important: false,
-                    }),
-                    "font-family" => Some(Declaration {
-                        property: (*prop).to_string(),
-                        value: parent.font_family.clone(),
-                        important: false,
-                    }),
-                    "font-size" => Some(Declaration {
-                        property: (*prop).to_string(),
-                        value: format!("{}px", parent.font_size),
-                        important: false,
-                    }),
-                    "font-weight" => Some(Declaration {
-                        property: (*prop).to_string(),
-                        value: parent.font_weight.to_string(),
-                        important: false,
-                    }),
-                    "line-height" => Some(Declaration {
-                        property: (*prop).to_string(),
-                        value: parent.line_height.to_string(),
-                        important: false,
-                    }),
-                    "text-align" => Some(Declaration {
-                        property: (*prop).to_string(),
-                        value: parent.text_align.clone(),
-                        important: false,
-                    }),
-                    "visibility" => Some(Declaration {
-                        property: (*prop).to_string(),
-                        value: parent.visibility.clone(),
-                        important: false,
-                    }),
-                    "direction" => Some(Declaration {
-                        property: (*prop).to_string(),
-                        value: if parent.direction == Direction::Rtl {
-                            "rtl".to_string()
-                        } else {
-                            "ltr".to_string()
-                        },
-                        important: false,
-                    }),
-                    _ => None,
-                };
-                if let Some(d) = inherit_decl {
-                    apply_declaration(&mut style, &d, parent_font_size);
-                }
-            }
-        }
         // Logical longhands map against the element's final cascaded
         // direction, wherever `direction` sits in source order.
         let eff_direction = winners
@@ -3697,8 +3678,13 @@ pub fn compute_styles(
             .find(|w| w.decl.property == "direction")
             .and_then(|w| Direction::parse(&w.decl.value))
             .unwrap_or(style.direction);
-        for winner in winners {
-            let decl = mapped_declaration(eff_direction, &winner.decl);
+        for winner in &winners {
+            let (property, value) = mapped_property_value(eff_direction, winner.decl);
+            let decl = Declaration {
+                property: property.into_owned(),
+                value: value.to_string(),
+                important: winner.decl.important,
+            };
             apply_declaration(&mut style, &decl, parent_font_size);
         }
         computed.insert(id, style);
@@ -4155,6 +4141,52 @@ mod tests {
         let css2 = parse_stylesheet("", 1280);
         let cs2 = compute_styles(&doc, &css2, 1280);
         assert_eq!(cs2.get(&div).expect("div").direction, Direction::Ltr);
+    }
+
+    #[test]
+    fn lane27_compute_styles_borrowed_cascade_lossless() {
+        // Lane 27 (X3/FR-X2 lossless): compute_styles must keep the
+        // exact cascade/inheritance/logical-mapping results while
+        // borrowing declarations instead of cloning per match. Pins:
+        // specificity+order winner, inheritance, inline-important,
+        // logical longhand mapping under rtl, float inline-start.
+        let (doc, _body, div) = doc_with_div(
+            vec![(
+                "id".into(),
+                "main".into(),
+            ), (
+                "class".into(),
+                "card".into(),
+            ), (
+                "style".into(),
+                "direction: rtl; margin-inline-start: 7px; float: inline-start; color: rgb(1,2,3)".into(),
+            )],
+            "x",
+        );
+        let css = parse_stylesheet(
+            "body { color: rgb(10,20,30); font-size: 20px; visibility: hidden; } \
+             div { color: blue; } .card { color: green; } #main { color: purple; } \
+             div { color: red !important; }",
+            1280,
+        );
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        // Author !important (red) beats #id purple and inline normal.
+        assert_eq!(st.color, parse_color("red").expect("red"));
+        assert_eq!(st.direction, Direction::Rtl);
+        // rtl: margin-inline-start -> margin-right 7px; float inline-start -> right.
+        assert_eq!(st.margin_right, Length::Px(7.0));
+        assert_eq!(st.margin_left, Length::Px(0.0));
+        assert_eq!(st.float, Float::Right);
+        // Inherited from body (font-size 20px, visibility hidden).
+        assert_eq!(st.font_size, 20.0);
+        assert_eq!(st.visibility, "hidden");
+        // Later same-origin rule wins on order without !important.
+        let css2 = parse_stylesheet("div { color: blue; } div { color: green; }", 1280);
+        let cs2 = compute_styles(&doc, &css2, 1280);
+        // Inline normal beats author normal (no !important in css2):
+        // rgb(1,2,3) from the style attribute wins over both div rules.
+        assert_eq!(cs2.get(&div).expect("div").color, Color::rgb(1, 2, 3));
     }
 
     #[test]
