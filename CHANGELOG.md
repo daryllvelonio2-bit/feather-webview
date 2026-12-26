@@ -6,6 +6,21 @@ RELEASE.md.
 
 ## [Unreleased]
 ### Added
+- **X3/C3 cache store-path leg (lane 44, lane44-perf-usability, IN_PROGRESS — pending CI, E-043):**
+  `feather-net` store path clones the retained body exactly once
+  (was twice: `cacheable_copy` clone + `store` clone), and the 304
+  revalidation path drops a full-response clone (was four body copies:
+  peek + merged + storable + stored; now peek + retained = two).
+  `cacheable_response` is a borrowed gate (same RFC 9111 §3 subset:
+  storable statuses, no-store/no-cache/private, `Vary: *`, freshness
+  signal, `Authorization`/`no-store` requests); `Set-Cookie` is
+  stripped in place on the retained copy (`store_for_response` /
+  `store_owned`) instead of on a pre-clone, so the caller-visible
+  response keeps its `Set-Cookie` header. Byte-identical observable
+  behavior (FR-C3, FR-X2 lossless; pin
+  `lane44_cache_store_path_lossless`). No public API change. Row C3
+  stays IN_PROGRESS — no PASS claimed. CI-only verification (no local
+  builds per AGENTS.md §2.2; `cargo fmt` only).
 - **X3 paint/text text-run leg (lane 41, lane41-perf-usability, IN_PROGRESS — pending CI, E-041):**
   `feather-text::advance_width` sums per-char advances without
   rasterizing/caching masks (bit-identical value/order to summing
