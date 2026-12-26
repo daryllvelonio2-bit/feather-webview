@@ -53,9 +53,16 @@ fn to_rgba(color: png::ColorType, data: &[u8], count: usize) -> Result<Vec<u8>, 
             if data.len() < in_len {
                 return Err(Error::Decode("short RGB buffer".into()));
             }
-            let mut rgba = Vec::with_capacity(out_len);
-            for px in data[..in_len].chunks_exact(3) {
-                rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            // Lane 37 perf (A7/FR-A6, X3/FR-X2 lossless): pre-size once
+            // and write pixels directly instead of per-pixel
+            // extend_from_slice (len/cap check per pixel). Bytes are
+            // identical to the legacy expansion.
+            let mut rgba = vec![0u8; out_len];
+            for (px, out) in data[..in_len].chunks_exact(3).zip(rgba.chunks_exact_mut(4)) {
+                out[0] = px[0];
+                out[1] = px[1];
+                out[2] = px[2];
+                out[3] = 255;
             }
             Ok(rgba)
         }
@@ -63,9 +70,12 @@ fn to_rgba(color: png::ColorType, data: &[u8], count: usize) -> Result<Vec<u8>, 
             if data.len() < count {
                 return Err(Error::Decode("short gray buffer".into()));
             }
-            let mut rgba = Vec::with_capacity(out_len);
-            for &v in &data[..count] {
-                rgba.extend_from_slice(&[v, v, v, 255]);
+            let mut rgba = vec![0u8; out_len];
+            for (&v, out) in data[..count].iter().zip(rgba.chunks_exact_mut(4)) {
+                out[0] = v;
+                out[1] = v;
+                out[2] = v;
+                out[3] = 255;
             }
             Ok(rgba)
         }
@@ -74,9 +84,12 @@ fn to_rgba(color: png::ColorType, data: &[u8], count: usize) -> Result<Vec<u8>, 
             if data.len() < in_len {
                 return Err(Error::Decode("short gray-alpha buffer".into()));
             }
-            let mut rgba = Vec::with_capacity(out_len);
-            for px in data[..in_len].chunks_exact(2) {
-                rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            let mut rgba = vec![0u8; out_len];
+            for (px, out) in data[..in_len].chunks_exact(2).zip(rgba.chunks_exact_mut(4)) {
+                out[0] = px[0];
+                out[1] = px[0];
+                out[2] = px[0];
+                out[3] = px[1];
             }
             Ok(rgba)
         }
@@ -139,16 +152,22 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<ImageData, Error> {
     let rgba = match pixels.len() {
         n if n == count4 => pixels,
         n if n == count3 => {
-            let mut out = Vec::with_capacity(count4);
-            for px in pixels.chunks_exact(3) {
-                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            let mut out = vec![0u8; count4];
+            for (px, dst) in pixels.chunks_exact(3).zip(out.chunks_exact_mut(4)) {
+                dst[0] = px[0];
+                dst[1] = px[1];
+                dst[2] = px[2];
+                dst[3] = 255;
             }
             out
         }
         n if n == count => {
-            let mut out = Vec::with_capacity(count4);
-            for v in pixels {
-                out.extend_from_slice(&[v, v, v, 255]);
+            let mut out = vec![0u8; count4];
+            for (&v, dst) in pixels.iter().zip(out.chunks_exact_mut(4)) {
+                dst[0] = v;
+                dst[1] = v;
+                dst[2] = v;
+                dst[3] = 255;
             }
             out
         }
@@ -229,6 +248,33 @@ mod tests {
         }
         let img = decode_image(&rgba_png).expect("decode rgba");
         assert_eq!(img.rgba, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn lane37_channel_expansions_byte_identical() {
+        // Lane 37 (A7/FR-A6, X3/FR-X2): pre-sized direct-write
+        // expansions must equal the legacy per-pixel extend output
+        // for every expanded color type, and short buffers error.
+        let rgb = to_rgba(png::ColorType::Rgb, &[255, 0, 0, 0, 255, 0], 2).expect("rgb");
+        assert_eq!(rgb, vec![255, 0, 0, 255, 0, 255, 0, 255]);
+
+        let gray = to_rgba(png::ColorType::Grayscale, &[7, 9], 2).expect("gray");
+        assert_eq!(gray, vec![7, 7, 7, 255, 9, 9, 9, 255]);
+
+        let ga = to_rgba(png::ColorType::GrayscaleAlpha, &[7, 200, 9, 0], 2).expect("ga");
+        assert_eq!(ga, vec![7, 7, 7, 200, 9, 9, 9, 0]);
+
+        let rgba = to_rgba(png::ColorType::Rgba, &[1, 2, 3, 4], 1).expect("rgba");
+        assert_eq!(rgba, vec![1, 2, 3, 4]);
+
+        assert!(to_rgba(png::ColorType::Rgb, &[1, 2], 1).is_err());
+        assert!(to_rgba(png::ColorType::Grayscale, &[], 1).is_err());
+        assert!(to_rgba(png::ColorType::GrayscaleAlpha, &[1], 1).is_err());
+        assert!(to_rgba(png::ColorType::Rgba, &[1, 2, 3], 1).is_err());
+        assert!(matches!(
+            to_rgba(png::ColorType::Indexed, &[1], 1),
+            Err(Error::Decode(_))
+        ));
     }
 
     #[test]
