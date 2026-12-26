@@ -2197,7 +2197,7 @@ pub struct WebView {
     /// classic `<script>` blocks in document order; executed on
     /// load when JS is enabled, deferred otherwise (FR-B5).
     #[cfg(feature = "js")]
-    page_scripts: Vec<String>,
+    page_scripts: Vec<(String, bool)>,
     reduced_motion: bool,
     devtools_enabled: bool,
     sandbox_policy: SandboxPolicy,
@@ -2947,10 +2947,12 @@ impl WebView {
                 Inline(String),
                 External(String),
             }
+            /// `(script_text, is_module)` execution units in document order.
+            type ScriptUnit = (String, bool);
             fn collect_scripts(
                 doc: &feather_dom::Document,
                 id: feather_dom::NodeId,
-                out: &mut Vec<ScriptRef>,
+                out: &mut Vec<(ScriptRef, bool)>,
             ) {
                 // Skip non-executable types (json/ld+json/etc.);
                 // empty/absent/text|application/javascript types run
@@ -2965,19 +2967,20 @@ impl WebView {
                 // (logged, never fatal) while siblings still run.
                 if doc.tag_name(id) == "script" {
                     let ty = doc.get_attr(id, "type").unwrap_or("").trim();
+                    let is_module = ty.eq_ignore_ascii_case("module");
                     if ty.is_empty()
                         || ty.eq_ignore_ascii_case("text/javascript")
                         || ty.eq_ignore_ascii_case("application/javascript")
-                        || ty.eq_ignore_ascii_case("module")
+                        || is_module
                     {
                         if let Some(src) = doc.get_attr(id, "src").map(str::trim) {
                             if !src.is_empty() {
-                                out.push(ScriptRef::External(src.to_owned()));
+                                out.push((ScriptRef::External(src.to_owned()), is_module));
                             }
                         } else {
                             let body = doc.text_content(id);
                             if !body.trim().is_empty() {
-                                out.push(ScriptRef::Inline(body));
+                                out.push((ScriptRef::Inline(body), is_module));
                             }
                         }
                     }
@@ -2988,14 +2991,14 @@ impl WebView {
             }
             let mut script_refs = Vec::new();
             collect_scripts(&doc, doc.document_node(), &mut script_refs);
-            let mut scripts = Vec::with_capacity(script_refs.len());
+            let mut scripts: Vec<ScriptUnit> = Vec::with_capacity(script_refs.len());
             if self.javascript_enabled {
                 let page_is_https = starts_with_ignore_case(&url, "https://");
                 #[cfg(feature = "net")]
                 let prefetched_scripts: HashMap<String, Vec<u8>> = {
                     let mut batch = Vec::new();
                     for entry in &script_refs {
-                        if let ScriptRef::External(src) = entry {
+                        if let (ScriptRef::External(src), _) = entry {
                             if page_is_https && starts_with_ignore_case(src, "http://") {
                                 continue;
                             }
@@ -3029,7 +3032,7 @@ impl WebView {
                 const MAX_SINGLE_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
                 const MAX_TOTAL_SCRIPT_BYTES: usize = 8 * 1024 * 1024;
                 let mut total_script_bytes = 0usize;
-                for entry in script_refs {
+                for (entry, is_module) in script_refs {
                     if total_script_bytes >= MAX_TOTAL_SCRIPT_BYTES {
                         break;
                     }
@@ -3037,7 +3040,7 @@ impl WebView {
                         ScriptRef::Inline(body) => {
                             if body.len() <= MAX_SINGLE_SCRIPT_BYTES {
                                 total_script_bytes += body.len();
-                                scripts.push(body);
+                                scripts.push((body, is_module));
                             }
                         }
                         ScriptRef::External(src) => {
@@ -3074,7 +3077,7 @@ impl WebView {
                                     total_script_bytes += bytes.len();
                                     let text = String::from_utf8_lossy(&bytes).into_owned();
                                     if !text.trim().is_empty() {
-                                        scripts.push(text);
+                                        scripts.push((text, is_module));
                                     }
                                 }
                             }
@@ -3120,8 +3123,13 @@ impl WebView {
                         self.web_storage.clone(),
                     );
                 let _ = engine.eval(&seed_js);
-                for script in &self.page_scripts {
-                    if let Err(e) = engine.eval(script) {
+                for (script, is_module) in &self.page_scripts {
+                    let outcome = if *is_module {
+                        engine.eval_module(script)
+                    } else {
+                        engine.eval(script)
+                    };
+                    if let Err(e) = outcome {
                         tracing::warn!(target: "feather_webview", "page script failed: {e}");
                         // E3/H3: page script errors are logged, never
                         // fatal (FR-B1); the host additionally gets a
