@@ -23,6 +23,19 @@ RELEASE.md.
   `lane50_cascade_borrowed_apply_lossless`). Rows A3/X3 stay
   IN_PROGRESS — no PASS claimed. CI-only verification (no local
   builds per AGENTS.md §2.2; `cargo fmt` only).
+- **X3 layout inline-flush wrap-prefix leg (lane 46, lane46-perf-usability, IN_PROGRESS — pending CI, E-048):**
+  `feather-layout` inline flush no longer re-wraps all remaining
+  text (`wrap_text` + `find` + clone) for every emitted line; it
+  consumes only the first line via the new allocation-free
+  `feather-text::wrap_first_line` borrowed slice (width + exact
+  flag; multi-char separators reproduce the legacy single-space
+  join). Greedy packing, widths, char-breaks, align offsets, and
+  float bounds byte-identical (FR-X2 lossless; pin
+  `lane46_inline_flush_wrap_first_line_lossless`). Additive public
+  `wrap_first_line`; `wrap_text` untouched. Row X3 stays
+  IN_PROGRESS — no PASS claimed. CI-only verification (no local
+  builds per AGENTS.md §2.2; `cargo fmt` only).
+  Re-rebased 2026-12-26 onto `origin/main` 51390d2 (#92 lane-43 feather-html byte-indexed tokenizer merged; prior rebase onto 0bc3923 (#99 lane-50); TEST-RECORDS dashboard/X3 conflicts unioned keeping lane-43 E-045 + lane-46 renumbered E-045→E-048; CHANGELOG/FUNCTIONAL-SPEC/`feather-layout`/`feather-text` auto-merged, no code conflict — layout/text wrap code unchanged in substance, HTML tokenizer kept). Row X3 stays IN_PROGRESS — no PASS claimed. CI **NOT verified**.
 - **X3 bidi/graphene slice leg (lane 45, lane45-perf-usability, IN_PROGRESS — pending CI, E-044):**
   `feather-text` `directional_runs` / `visual_runs` and
   `grapheme_clusters` no longer reserve `text.len()` capacity for

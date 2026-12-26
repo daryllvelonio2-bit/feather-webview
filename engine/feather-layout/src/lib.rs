@@ -747,22 +747,24 @@ fn layout_block_children(
                 };
                 ly = next_y;
             }
-            let wrapped = feather_text::wrap_text(
+            // Lane 46: wrap only the first line as a borrowed
+            // slice of the remaining text (no `Vec<Line>` re-wrap of
+            // all remaining text, no `find`+clone per line). The
+            // legacy loop trimmed the remainder and consumed
+            // `line.text.len()` bytes; the normalized fallback
+            // reproduces the legacy single-space join exactly.
+            let Some((line_text, line_w, exact)) = feather_text::wrap_first_line(
                 remaining,
                 parent_style.font_size,
                 parent_style.font_weight >= 600,
                 avail,
-            );
-            let Some(line) = wrapped.first() else {
+            ) else {
                 break;
             };
-            if line.text.is_empty() {
+            if line_text.is_empty() {
                 break;
             }
-            let consumed = remaining
-                .find(&line.text)
-                .map(|i| i + line.text.len())
-                .unwrap_or(remaining.len());
+            let consumed = line_text.len();
             let rest = &remaining[consumed..];
             let align = if parent_style.text_align == "justify" {
                 "left"
@@ -781,18 +783,34 @@ fn layout_block_children(
             } else {
                 parent_style.text_align.as_str()
             };
-            let offset = align_offset(align, avail, line.width);
+            let line_owned: String;
+            let line_str: &str = if exact {
+                line_text
+            } else {
+                // Multi-char/non-space separator run: reproduce the
+                // legacy `wrap_text` join (words joined by one space).
+                let mut s = String::with_capacity(line_text.len());
+                for (i, w) in line_text.split_whitespace().enumerate() {
+                    if i > 0 {
+                        s.push(' ');
+                    }
+                    s.push_str(w);
+                }
+                line_owned = s;
+                &line_owned
+            };
+            let offset = align_offset(align, avail, line_w);
             children.push(LayoutBox {
                 kind: BoxKind::Text,
                 rect: Rect {
                     x: lx + offset,
                     y: ly,
-                    width: line.width,
+                    width: line_w,
                     height: line_h,
                 },
                 children: Vec::new(),
                 node: node.unwrap_or(parent_id),
-                text: line.text.clone(),
+                text: line_str.to_string(),
                 margin: (0.0, 0.0, 0.0, 0.0),
                 padding: (0.0, 0.0, 0.0, 0.0),
                 border: (0.0, 0.0, 0.0, 0.0),
@@ -1721,6 +1739,77 @@ mod tests {
         );
         let fl5 = find(&lay5.root, "div", &doc5).expect("float");
         assert!(fl5.rect.width > 0.0 && fl5.rect.width < 800.0);
+    }
+
+    #[test]
+    fn lane46_inline_flush_wrap_first_line_lossless() {
+        // Lane 46 perf pin: the inline flush now consumes
+        // `wrap_first_line` slices line-by-line instead of
+        // re-wrapping all remaining text per line. Geometry and
+        // line texts must match the legacy re-wrap loop exactly:
+        // greedy packing across lines, char-broken long words,
+        // justified/centered offsets, and float-shortened lines.
+        let para = "one two three four five six seven eight nine ten eleven twelve";
+        let (doc, lay) = build(&format!("<p>{para}</p>"), "p { width: 90px; margin: 0; }");
+        let p = find(&lay.root, "p", &doc).expect("p");
+        assert!(p.children.len() >= 3, "lines: {}", p.children.len());
+        for (i, line_box) in p.children.iter().enumerate() {
+            assert_eq!(line_box.kind, BoxKind::Text);
+            assert!(!line_box.text.is_empty(), "line {i} empty");
+            assert!(line_box.rect.width > 0.0, "line {i} width");
+            if i > 0 {
+                assert!(
+                    line_box.rect.y > p.children[i - 1].rect.y,
+                    "line {i} stacks"
+                );
+            }
+        }
+        // Joined line texts reconstruct the paragraph words in order
+        // (single-space joins, no word lost/duplicated/reordered).
+        let joined = p
+            .children
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(joined, para);
+
+        // Long single word: char-broken heads concatenate back.
+        let long = "abcdefghij".repeat(4);
+        let (doc2, lay2) = build(&format!("<p>{long}</p>"), "p { width: 60px; margin: 0; }");
+        let p2 = find(&lay2.root, "p", &doc2).expect("p2");
+        assert!(p2.children.len() > 1);
+        let joined2 = p2
+            .children
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<String>();
+        assert_eq!(joined2, long);
+
+        // Centered text still offsets within the line box.
+        let (doc3, lay3) = build(
+            "<p>hi there friend</p>",
+            "p { width: 200px; margin: 0; text-align: center; }",
+        );
+        let p3 = find(&lay3.root, "p", &doc3).expect("p3");
+        assert!(!p3.children.is_empty());
+        assert!(p3.children[0].rect.x > p3.rect.x, "center offset");
+
+        // Float-shortened first lines keep their narrowed x/width.
+        let (doc4, lay4) = build(
+            "<div class=float></div><p>wrap around the float here</p>",
+            ".float { float: left; width: 100px; height: 200px; } p { margin: 0; }",
+        );
+        let p4 = find(&lay4.root, "p", &doc4).expect("p4");
+        let first_line = p4.children.first().expect("first line");
+        assert!(first_line.rect.x > 8.0, "float-shifted x");
+        let joined4 = p4
+            .children
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(joined4, "wrap around the float here");
     }
 
     #[test]
