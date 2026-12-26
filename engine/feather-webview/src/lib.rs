@@ -3635,6 +3635,47 @@ impl WebView {
         self.paused = paused;
     }
 
+    /// Fetch raw bytes for a download (C5 shell leg): GETs `url`
+    /// through the engine loader (cookies, TLS, https-only upgrade
+    /// exactly like navigation) and returns the body without
+    /// touching the current document or the downloads ledger.
+    /// Non-http(s), closed panes, and transport failures yield
+    /// `Error`. Hosts cap/stream large bodies after this returns.
+    #[cfg(feature = "net")]
+    pub fn download_bytes(&mut self, url: &str) -> Result<Vec<u8>, Error> {
+        self.ensure_open()?;
+        let trimmed = url.trim();
+        if trimmed.is_empty()
+            || !(starts_with_ignore_case(trimmed, "http://")
+                || starts_with_ignore_case(trimmed, "https://"))
+        {
+            return Err(Error::InvalidUrl(trimmed.to_owned()));
+        }
+        let effective;
+        let target: &str = if self.https_only && starts_with_ignore_case(trimmed, "http://") {
+            effective = format!("https://{}", &trimmed[7..]);
+            &effective
+        } else {
+            trimmed
+        };
+        let loader = self
+            .loader
+            .as_mut()
+            .ok_or_else(|| Error::Net("network loader unavailable".into()))?;
+        let response = loader
+            .get_for_top_site(target, target, &[])
+            .map_err(|e| Error::Net(e.to_string()))?;
+        Ok(response.body)
+    }
+
+    /// Non-net builds have no loader to fetch through.
+    #[cfg(not(feature = "net"))]
+    pub fn download_bytes(&mut self, _url: &str) -> Result<Vec<u8>, Error> {
+        Err(Error::Net(
+            "networking disabled (build without the `net` feature)".into(),
+        ))
+    }
+
     /// Whether the webview is lifecycle-paused.
     pub fn is_paused(&self) -> bool {
         self.paused

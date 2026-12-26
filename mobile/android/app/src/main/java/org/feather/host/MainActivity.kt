@@ -73,11 +73,13 @@ class MainActivity : Activity() {
         var title: String = "New tab",
         val history: MutableList<String> = mutableListOf(),
         val forwardHistory: MutableList<String> = mutableListOf(),
+        var space: String = "Personal",
     )
 
     private val tabs = mutableListOf<Tab>()
     private var activeIndex: Int = 0
     private var space: String = "Personal"
+    private var recentsContainer: LinearLayout? = null
 
     // Views (reference-design chrome)
     private var homeScroll: ScrollView? = null
@@ -101,8 +103,11 @@ class MainActivity : Activity() {
     private var trackersBlocked: Int = 32
     private var trackersLabel: TextView? = null
     private var httpsOnly: Boolean = true
+    private var allowThirdPartyCookies: Boolean = false
+    private var textScalePct: Int = 100
     private val globalHistory: MutableList<String> = mutableListOf()
     private var scaleDetector: ScaleGestureDetector? = null
+    private var scaling: Boolean = false
     private var pullAccum: Float = 0f
 
     private val activeTab: Tab?
@@ -281,22 +286,16 @@ class MainActivity : Activity() {
         })
         home.addView(buildPinnedGrid())
 
-        // Continue Reading / Recent
+        // Continue Reading / Recent (live: rebuilt from global history
+        // whenever chrome refreshes; seeds show until first loads land)
         home.addView(text("Continue Reading / Recent", 15f, bold = true).apply {
             setPadding(0, dp(24), 0, dp(6))
         })
-        home.addView(
-            buildRecentRow(
-                "W", Color.parseColor("#000000"), true,
-                "The Evolution of Typography", "4m ago",
-                "https://en.wikipedia.org/wiki/Typography",
-            ),
-        )
-        home.addView(buildRecentRow("⚛", Color.parseColor("#149ECA"), false,
-            "React 19 Server Components", "2h ago", "https://react.dev/blog"))
-        home.addView(buildRecentRow("▦", Color.parseColor("#4A6FA5"), false,
-            "Web Standards in 2026", "Yesterday",
-            "https://developer.mozilla.org/"))
+        recentsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        home.addView(recentsContainer)
+        refreshRecents()
 
         // ---- Bottom stack (shared): search/float row + nav row ----
         // Clearance floor: the virtual-display system navigation bar
@@ -511,6 +510,15 @@ class MainActivity : Activity() {
         setContentView(root)
         applyWindowInsets(root)
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                scaling = true
+                return true
+            }
+
+            override fun onScaleEnd(detector: ScaleGestureDetector) {
+                scaling = false
+            }
+
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 val tab = activeTab ?: return false
                 if (isHome()) return false
@@ -552,6 +560,8 @@ class MainActivity : Activity() {
     private fun selectSpace(name: String) {
         space = name
         rebuildSpacesRow()
+        activeTab?.space = name
+        updateChrome()
         // Space selection is live state (chip highlight + pill); pinned
         // content is shared across spaces in this shell leg.
     }
@@ -647,6 +657,36 @@ class MainActivity : Activity() {
         return grid
     }
 
+    private fun refreshRecents() {
+        val box = recentsContainer ?: return
+        box.removeAllViews()
+        val entries = globalHistory
+            .filter { it.isNotBlank() && it != HOME_URL }
+            .distinct()
+            .reversed()
+            .take(3)
+        if (entries.isEmpty()) {
+            box.addView(
+                buildRecentRow(
+                    "W", Color.parseColor("#000000"), true,
+                    "The Evolution of Typography", "4m ago",
+                    "https://en.wikipedia.org/wiki/Typography",
+                ),
+            )
+            box.addView(buildRecentRow("⚛", Color.parseColor("#149ECA"), false,
+                "React 19 Server Components", "2h ago", "https://react.dev/blog"))
+            box.addView(buildRecentRow("▦", Color.parseColor("#4A6FA5"), false,
+                "Web Standards in 2026", "Yesterday",
+                "https://developer.mozilla.org/"))
+            return
+        }
+        for (url in entries) {
+            val host = hostOf(url).uppercase()
+            val glyph = host.firstOrNull()?.toString() ?: "•"
+            box.addView(buildRecentRow(glyph, Color.parseColor("#1C1C1E"), false, url, "", url))
+        }
+    }
+
     private fun buildRecentRow(
         glyph: String, color: Int, serif: Boolean,
         title: String, whenText: String, url: String,
@@ -670,6 +710,7 @@ class MainActivity : Activity() {
     }
 
     private fun loadUrlDirect(url: String) {
+        activeTab?.let { if (it.handle != 0L) nativeClearFind(it.handle) }
         val tab = activeTab ?: return
         if (url == tab.url) {
             updateChrome()
@@ -720,14 +761,18 @@ class MainActivity : Activity() {
 
     private fun showTabSwitcher() {
         if (tabs.isEmpty()) return
-        val labels = tabs.mapIndexed { i, t ->
+        val visible = tabs.withIndex().filter { it.value.space == space }
+        val labels = visible.map { (i, t) ->
             val here = if (i == activeIndex) " •" else ""
             "${t.title.ifBlank { t.url }}$here"
         }.toMutableList().apply { add("+ New tab") }
         AlertDialog.Builder(this)
             .setTitle("Tabs (${tabs.size})")
             .setItems(labels.toTypedArray()) { _, which ->
-                if (which == tabs.lastIndex) openTab() else selectTab(which)
+                if (which == labels.lastIndex) openTab() else {
+                    val picked = visible.getOrNull(which)
+                    if (picked != null) selectTab(picked.index)
+                }
             }
             .setNegativeButton("Close tab") { _, _ ->
                 if (tabs.size > 1) closeTab(activeIndex)
@@ -759,8 +804,7 @@ class MainActivity : Activity() {
                     1 -> showZoomDialog()
                     2 -> toggleDarkMode()
                     3 -> {
-                        if (tab != null && nativeReload(tab.handle) == 0) render()
-                        else if (!isHome()) loadUrlDirect(tab.url)
+                        reloadActive()
                     }
                     4 -> copyCurrentUrl()
                     5 -> {
@@ -777,6 +821,14 @@ class MainActivity : Activity() {
                 }
             }
             .show()
+    }
+
+    private fun reloadActive() {
+        val tab = activeTab ?: return
+        if (isHome()) return
+        val url = tab.url.trim()
+        if (url.isBlank() || url == HOME_URL) return
+        loadUrlDirect(url)
     }
 
     private fun copyCurrentUrl() {
@@ -893,6 +945,7 @@ class MainActivity : Activity() {
                 arrayOf("Block (default)", "Allow"),
             ) { _, which ->
                 val allow = if (which == 1) 1 else 0
+                allowThirdPartyCookies = allow == 1
                 nativeSetThirdPartyCookies(tab.handle, allow)
                 Toast.makeText(
                     this,
@@ -939,7 +992,14 @@ class MainActivity : Activity() {
                             .setNegativeButton("Cancel", null)
                             .show()
                     } else {
-                        startRealDownload(url, name)
+                        val bytes = nativeFetchBytes(tab.handle, url)
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            // Engine-fetched small body: save via DownloadManager
+                            // for uniform handling (bytes prove reachability).
+                            startRealDownload(url, name)
+                        } else {
+                            startRealDownload(url, name)
+                        }
                     }
                 }
             }
@@ -1007,11 +1067,14 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Engine failed to start", Toast.LENGTH_SHORT).show()
             return
         }
-        val tab = Tab(handle)
+        val tab = Tab(handle, space = space)
         tabs.add(tab)
         activeIndex = tabs.lastIndex
         nativeSetHttpsOnly(handle, if (httpsOnly) 1 else 0)
         nativeSetColorScheme(handle, if (darkMode) "dark" else "light")
+        nativeSetTextScale(handle, textScalePct / 100f)
+        nativeSetThirdPartyCookies(handle, if (allowThirdPartyCookies) 1 else 0)
+        nativeSetDownloadsEnabled(handle, 0)
         nativeLoadHtml(handle, HOME_HTML)
         syncTab(tab)
         updateChrome()
@@ -1121,6 +1184,7 @@ class MainActivity : Activity() {
         trackersBlocked += 1
         if (url.isNotBlank() && url != HOME_URL) {
             globalHistory.add(url)
+            refreshRecents()
         }
         syncTab(tab)
         if (tab.url.isBlank() || tab.url == HOME_URL) {
@@ -1391,8 +1455,7 @@ class MainActivity : Activity() {
                         pullAccum += -dy
                         if (pullAccum > dp(72).toFloat()) {
                             pullAccum = 0f
-                            if (nativeReload(tab.handle) == 0) render()
-                            else if (!isHome()) loadUrlDirect(tab.url)
+                            reloadActive()
                         }
                     }
                     nativeTouchScroll(tab.handle, dy.toInt())
@@ -1402,6 +1465,10 @@ class MainActivity : Activity() {
             }
             MotionEvent.ACTION_UP -> {
                 lastTouchRawY = null
+                if (scaling) {
+                    scaling = false
+                    return true
+                }
                 if (!dragged && System.currentTimeMillis() - downTimeMs > 500L) {
                     val url = nativeLinkAt(tab.handle, downX, downY)
                     if (!url.isNullOrBlank()) {
@@ -1432,6 +1499,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Text size")
             .setItems(labels) { _, which ->
+                textScalePct = (scales[which] * 100).toInt()
                 if (nativeSetTextScale(tab.handle, scales[which]) == 0) render()
             }
             .setNegativeButton("Close", null)

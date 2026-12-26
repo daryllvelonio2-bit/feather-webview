@@ -654,18 +654,27 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeFetchBytes(
         if handle == 0 {
             return std::ptr::null_mut();
         }
-        // SAFETY: pointer originates from native_create's Box::into_raw.
-        let state = unsafe { &*(handle as *const HostState) };
-        let Some(webview) = state.webview.as_ref() else {
+        // SAFETY: pointer originates from native_create's Box::into_raw;
+        // &mut because download_bytes may touch loader state.
+        let state = unsafe { &mut *(handle as *mut HostState) };
+        let Some(webview) = state.webview.as_mut() else {
             return std::ptr::null_mut();
         };
-        let _ = webview;
-        // Download bytes ride the engine loader via a dedicated
-        // load that records the attachment; the recorded URL's body
-        // is re-fetched host-side in Kotlin (DownloadManager). This
-        // sentinel keeps the seam single-purpose: null = use host fetch.
-        let _ = url;
-        std::ptr::null_mut()
+        // Bytes ride the engine loader (cookies/TLS/https-only
+        // exactly like page loads). Cap at 32 MiB; larger bodies
+        // return null (host streams via DownloadManager instead).
+        let bytes = match webview.download_bytes(&url) {
+            Ok(b) if b.len() <= 32 * 1024 * 1024 => b,
+            _ => return std::ptr::null_mut(),
+        };
+        let signed: Vec<i8> = bytes.iter().map(|b| *b as i8).collect();
+        match env.new_byte_array(signed.len() as i32) {
+            Ok(arr) => {
+                let _ = env.set_byte_array_region(&arr, 0, &signed);
+                arr.into_raw()
+            }
+            Err(_) => std::ptr::null_mut(),
+        }
     }));
     result.unwrap_or(std::ptr::null_mut())
 }

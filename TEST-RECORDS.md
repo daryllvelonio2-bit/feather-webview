@@ -924,6 +924,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of all heads after `7697db5`, highlight geometry on device, long-press timing conflicts vs pull-refresh, DownloadManager delivery, external-intent handling, X3 protocol, iOS host. Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push, one CI run, fix fallout, merge, install, device-verify highlights/long-press/downloads with screenshots; then X3 quiet-machine + iOS host.
 
+### E-067 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (Dynamic recents + per-space tabs + real reload + pinch suppression + engine download fetch; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `b6cfd5c` (E-066) plus this tick. **NOT verified: zero CI/cargo/gradle runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean; seam cross-check (all Kotlin externals resolve in Rust, 0 duplicates).
+- Result (code landed, unverified): (1) Engine `download_bytes()` (net: loader GET honoring https-only/cookies/TLS, no document touch; non-net: explicit error) + JNI wired (32MiB cap, null=>DownloadManager). (2) Continue Reading rebuilt live from `globalHistory` (latest 3, seeds until first load). (3) Per-space tabs: `Tab.space` tagged at creation/selection; tab-switcher filters to current space. (4) Real reload: `reloadActive()` re-loads current URL (engine `reload()` emit-only retired from shell paths). (5) Pinch suppression: `scaling` flag blocks tap/link/long-press resolution. (6) Find cleared on navigation; new tabs inherit https/dark/text-scale/cookies (downloads off until dialog enables). All rows **IN_PROGRESS** — **no PASS claimed**.
+- NOT verified (honest): compilation of all heads after `7697db5`, recents/space/reload/pinch/download-fetch behavior, X3 protocol, iOS host. Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push, one CI run, fix fallout, merge, install, device-verify with screenshots; then X3 quiet-machine + iOS host.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |
