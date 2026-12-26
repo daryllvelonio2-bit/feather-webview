@@ -600,8 +600,7 @@ pub fn rasterize_with_background(
             }
         }
     }
-    let mut out: Vec<u8> = Vec::with_capacity(w.saturating_mul(h).saturating_mul(4));
-    out.resize(w.saturating_mul(h).saturating_mul(4), 0);
+    let mut out: Vec<u8> = vec![0; w.saturating_mul(h).saturating_mul(4)];
     for (dst, p) in out.chunks_exact_mut(4).zip(pixels.iter()) {
         dst.copy_from_slice(&p.to_be_bytes());
     }
