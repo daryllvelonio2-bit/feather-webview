@@ -20,6 +20,8 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.os.Handler
+import android.os.Looper
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
@@ -74,6 +76,7 @@ class MainActivity : Activity() {
         val history: MutableList<String> = mutableListOf(),
         val forwardHistory: MutableList<String> = mutableListOf(),
         var space: String = "Personal",
+        var isPrivate: Boolean = false,
     )
 
     private val tabs = mutableListOf<Tab>()
@@ -108,6 +111,9 @@ class MainActivity : Activity() {
     private val globalHistory: MutableList<String> = mutableListOf()
     private var scaleDetector: ScaleGestureDetector? = null
     private var scaling: Boolean = false
+    private var privateMode: Boolean = false
+    private var lockView: ImageView? = null
+    private var longPressRunnable: Runnable? = null
     private var pullAccum: Float = 0f
 
     private val activeTab: Tab?
@@ -403,6 +409,7 @@ class MainActivity : Activity() {
                 .apply { marginStart = dp(6) }
         }
         floatCenter.addView(floatShield)
+        floatShield.setOnClickListener { showTrackersDialog() }
         floatCenter.setOnClickListener { goHome() }
         readingFloatRow?.addView(
             floatCenter,
@@ -462,11 +469,13 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val lock = ImageView(this).apply {
+            lockView = this
             setImageResource(R.drawable.ic_lock)
             val s = dp(14)
             layoutParams = LinearLayout.LayoutParams(s, s)
                 .apply { marginEnd = dp(6) }
         }
+        lock.setOnClickListener { showPrivacyDialog() }
         topInner.addView(lock)
         readingUrlTop = text("", 13f, Color.parseColor("#636366"))
         topInner.addView(readingUrlTop)
@@ -741,6 +750,7 @@ class MainActivity : Activity() {
         updateBackButton()
         refreshReadingUrls()
         tabsBadge?.text = tabs.size.toString()
+        lockView?.alpha = if (httpsOnly) 1f else 0.45f
         trackersLabel?.text = " $trackersBlocked Trackers Blocked"
     }
 
@@ -764,19 +774,25 @@ class MainActivity : Activity() {
         val visible = tabs.withIndex().filter { it.value.space == space }
         val labels = visible.map { (i, t) ->
             val here = if (i == activeIndex) " •" else ""
-            "${t.title.ifBlank { t.url }}$here"
-        }.toMutableList().apply { add("+ New tab") }
+            val priv = if (t.isPrivate) "🔒 " else ""
+            "$priv${t.title.ifBlank { t.url }}$here"
+        }.toMutableList().apply { add("+ New tab"); add("New private tab") }
         AlertDialog.Builder(this)
             .setTitle("Tabs (${tabs.size})")
             .setItems(labels.toTypedArray()) { _, which ->
-                if (which == labels.lastIndex) openTab() else {
-                    val picked = visible.getOrNull(which)
-                    if (picked != null) selectTab(picked.index)
+                when {
+                    which == labels.lastIndex -> openTab(isPrivate = true)
+                    which == labels.lastIndex - 1 -> openTab(isPrivate = false)
+                    else -> {
+                        val picked = visible.getOrNull(which)
+                        if (picked != null) selectTab(picked.index)
+                    }
                 }
             }
-            .setNegativeButton("Close tab") { _, _ ->
-                if (tabs.size > 1) closeTab(activeIndex)
+            .setNeutralButton("Close this tab") { _, _ ->
+                closeTab(activeIndex)
             }
+            .setNegativeButton("Close", null)
             .show()
     }
 
@@ -793,6 +809,7 @@ class MainActivity : Activity() {
             if (httpsOnly) "HTTPS-only: on" else "HTTPS-only: off",
             "Third-party cookies",
             "Downloads",
+            if (privateMode) "Private tabs: on" else "Private tabs: off",
             "Check for updates · v" + currentVersionName(),
             "New tab",
         )
@@ -816,7 +833,15 @@ class MainActivity : Activity() {
                     7 -> toggleHttpsOnly()
                     8 -> showCookiePolicyDialog()
                     9 -> showDownloadsDialog()
-                    10 -> checkForUpdate()
+                    10 -> {
+                        privateMode = !privateMode
+                        Toast.makeText(
+                            this,
+                            if (privateMode) "New tabs will be private" else "Private tabs off",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    11 -> checkForUpdate()
                     else -> openTab()
                 }
             }
@@ -1007,6 +1032,31 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun showPrivacyDialog() {
+        val tab = activeTab ?: return
+        val url = tab.url.trim()
+        val host = hostOf(url)
+        val scheme = try { Uri.parse(url).scheme.orEmpty() } catch (e: Exception) { "" }
+        val secure = scheme.equals("https", ignoreCase = true)
+        AlertDialog.Builder(this)
+            .setTitle(host.ifBlank { "This page" })
+            .setMessage(
+                if (url.isBlank() || url == HOME_URL) {
+                    "Home screen — no page loaded."
+                } else if (secure) {
+                    "Connection is secure (HTTPS).\n\n$url\n\n" +
+                        "$trackersBlocked trackers blocked this session. " +
+                        "Third-party cookies are " +
+                        if (allowThirdPartyCookies) "allowed." else "blocked."
+                } else {
+                    "Connection is NOT encrypted (HTTP).\n\n$url\n\n" +
+                        "Enable HTTPS-only in the menu to upgrade insecure loads."
+                },
+            )
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
     private fun showTrackersDialog() {
         AlertDialog.Builder(this)
             .setTitle("Trackers blocked")
@@ -1061,20 +1111,21 @@ class MainActivity : Activity() {
 
     // --- Tabs (D3 minimal leg) -------------------------------------------
 
-    private fun openTab() {
+    private fun openTab(isPrivate: Boolean = privateMode) {
         val handle = nativeCreate(surfaceWidthPx, surfaceHeightPx)
         if (handle == 0L) {
             Toast.makeText(this, "Engine failed to start", Toast.LENGTH_SHORT).show()
             return
         }
-        val tab = Tab(handle, space = space)
+        val tab = Tab(handle, space = space, isPrivate = isPrivate)
         tabs.add(tab)
         activeIndex = tabs.lastIndex
         nativeSetHttpsOnly(handle, if (httpsOnly) 1 else 0)
         nativeSetColorScheme(handle, if (darkMode) "dark" else "light")
         nativeSetTextScale(handle, textScalePct / 100f)
         nativeSetThirdPartyCookies(handle, if (allowThirdPartyCookies) 1 else 0)
-        nativeSetDownloadsEnabled(handle, 0)
+        nativeSetDownloadsEnabled(handle, if (isPrivate) 0 else 1)
+        if (isPrivate) nativeSetThirdPartyCookies(handle, 0)
         nativeLoadHtml(handle, HOME_HTML)
         syncTab(tab)
         updateChrome()
@@ -1182,7 +1233,7 @@ class MainActivity : Activity() {
         }
         hideNotice()
         trackersBlocked += 1
-        if (url.isNotBlank() && url != HOME_URL) {
+        if (url.isNotBlank() && url != HOME_URL && !tab.isPrivate) {
             globalHistory.add(url)
             refreshRecents()
         }
@@ -1440,9 +1491,22 @@ class MainActivity : Activity() {
                 dragged = false
                 pullAccum = 0f
                 downTimeMs = System.currentTimeMillis()
+                longPressRunnable?.let { imageView?.removeCallbacks(it) }
+                val lp = Runnable {
+                    if (!dragged && !scaling) {
+                        val u = nativeLinkAt(tab.handle, downX, downY)
+                        if (!u.isNullOrBlank()) showLinkContextMenu(u)
+                    }
+                }
+                longPressRunnable = lp
+                imageView?.postDelayed(lp, 500L)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                    longPressRunnable?.let { imageView?.removeCallbacks(it) }
+                    longPressRunnable = null
+                }
                 val last = lastTouchRawY
                 lastTouchRawY = event.rawY
                 if (last != null && kotlin.math.abs(event.rawY - last) > 2f) {
@@ -1469,13 +1533,8 @@ class MainActivity : Activity() {
                     scaling = false
                     return true
                 }
-                if (!dragged && System.currentTimeMillis() - downTimeMs > 500L) {
-                    val url = nativeLinkAt(tab.handle, downX, downY)
-                    if (!url.isNullOrBlank()) {
-                        showLinkContextMenu(url)
-                        return true
-                    }
-                }
+                longPressRunnable?.let { imageView?.removeCallbacks(it) }
+                longPressRunnable = null
                 if (!dragged) {
                     val loc = IntArray(2)
                     imageView?.getLocationOnScreen(loc)

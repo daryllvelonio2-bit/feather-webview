@@ -932,6 +932,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of all heads after `7697db5`, recents/space/reload/pinch/download-fetch behavior, X3 protocol, iOS host. Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push, one CI run, fix fallout, merge, install, device-verify with screenshots; then X3 quiet-machine + iOS host.
 
+### E-068 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (Per-tab close + private tabs + HTTPS lock dialog + real long-press; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `1ae317d` (E-067) plus this tick. **NOT verified: zero CI/cargo/gradle runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean.
+- Result (code landed, unverified): (1) Tab switcher gains per-tab close (`Close this tab` neutral action + `closeTab(activeIndex)`) and `New private tab` entry; private tabs (lock-marked) skip global-history/recents recording, force third-party cookies blocked, downloads disabled. (2) HTTPS lock: top-bar lock and floating shield open a privacy dialog (host, scheme/secure state, URL, tracker count, cookie stance); lock alpha reflects HTTPS-only mode. (3) Long-press is real: `postDelayed` 500ms runnable on DOWN, cancelled on MOVE/UP/CANCEL, suppressed while scaling/dragged (replaces UP-timing hack). (4) Dots menu gains Private-tabs toggle (applies to new tabs). All rows **IN_PROGRESS** — **no PASS claimed**.
+- NOT verified (honest): compilation of all heads after `7697db5`, per-tab close/index math on device, private-tab isolation, lock dialog rendering, long-press vs pull-refresh interplay, X3 protocol, iOS host. Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push, one CI run, fix fallout, merge, install, device-verify with screenshots; then X3 quiet-machine + iOS host.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |
