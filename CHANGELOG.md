@@ -72,6 +72,25 @@ RELEASE.md.
   `lane44_cache_store_path_lossless`). No public API change. Row C3
   stays IN_PROGRESS — no PASS claimed. CI-only verification (no local
   builds per AGENTS.md §2.2; `cargo fmt` only).
+- **A1/X3 byte-tokenizer leg (lane 43, lane43-perf-usability, IN_PROGRESS — pending CI, E-045):**
+  `feather-html` `Tokenizer` no longer stages the whole document
+  as a `Vec<char>` (4 bytes/char + a collect pass per parse): it
+  borrows the caller's `&str` and walks it by byte offset
+  (`peek`/`bump` decode one char, every advance is the peeked
+  char's `len_utf8`, always on a char boundary).
+  `decode_reference` now scans the borrowed input bytes and probes
+  named references on the borrowed name slice (no 7-byte stack
+  copy); `matches_raw_end` compares the raw end-tag name
+  byte-wise. Tokens, DOM mutations, char-ref decoding (incl.
+  overflow-to-U+FFFD), comment/doctype handling, and rawtext/
+  RCDATA splits are byte-identical (FR-A1, FR-X2 lossless; pins
+  `lane43_byte_tokenizer_lossless_multibyte` + updated
+  `lane31_direct_decode_reference_pins`). No public API change
+  (`Parser::parse`/`parse_bytes` signatures unchanged). Rows A1
+  (PASS, unchanged) / X3 stay as-is — X3 IN_PROGRESS, no PASS
+  claimed. Local `cargo test -p feather-html` green (24 passed);
+  full CI pending at writing.
+  Rebased 2026-12-26 onto `origin/main` ee97e70 (#91 lane-42 paint merged; kept E-044 lane-42 + E-043 lane-44 entries, lane-43 renumbered E-044→E-045; HTML auto-merged, no code conflict). Re-rebased 2026-12-26 onto `origin/main` d21be2c (#88 lane-39 CSS compound merged; kept Lane-39 E-044 text in FUNCTIONAL-SPEC FR-A2 + Lane-43 E-045 in FR-A1; feather-html CSS-free since #88, no code conflict). Re-rebased 2026-12-26 onto `origin/main` 1310fdd (#94 lane-45 feather-text slice-build merged; TEST-RECORDS dashboard/X3 unioned keeping lane-45 E-044 + lane-43 E-045; feather-html/feather-text code auto-merged, no code conflict). Row X3 stays IN_PROGRESS — no PASS claimed; follow-up CI NOT verified. Re-rebased 2026-12-26 onto `origin/main` 72d2bf9 (#96 lane-47 feather-net merged; TEST-RECORDS dashboard/X3 unioned keeping lane-47 E-046 + lane-43 E-045; feather-html/feather-net code auto-merged, no code conflict). Row X3 stays IN_PROGRESS — no PASS claimed; follow-up CI NOT verified. Re-rebased 2026-12-26 onto `origin/main` 0bc3923 (#99 lane-50 feather-css cascade borrowed `apply_declaration` merged; TEST-RECORDS dashboard/X3 + FUNCTIONAL-SPEC FR-A1/FR-A2 conflicts unioned keeping lane-50 E-047 + lane-43 E-045; CHANGELOG/feather-html auto-merged, no code conflict). Row X3 stays IN_PROGRESS — no PASS claimed; follow-up CI NOT verified.
 - **X3 paint row-blit leg (lane 42, feat/perf-lane42, IN_PROGRESS — pending CI, E-044):**
   `feather-paint` `draw_image`, `draw_box_shadow`, and the
   `Transformed` device blit slice each visible row-segment once

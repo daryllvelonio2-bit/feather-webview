@@ -190,46 +190,52 @@ fn named_reference(name: &str) -> Option<char> {
     })
 }
 
-/// Decode a character reference starting at `chars[start] == '&'`.
+/// Decode a character reference starting at `input[start] == '&'`
+/// (`start` is a byte index into `input`).
 ///
-/// Returns `(decoded, consumed)` where `consumed` counts input chars
-/// including `&` and the trailing `;` when present. On '"anything else"'
-/// (no valid reference) returns `(None, 0)` so the caller emits `&`
-/// literally. Numeric references map NUL/out-of-range/surrogates to
-/// U+FFFD per spec; missing semicolons still decode for numeric refs.
+/// Returns `(decoded, consumed_bytes)` where `consumed_bytes` counts
+/// input bytes including `&` and the trailing `;` when present. On
+/// '"anything else"' (no valid reference) returns `(None, 0)` so the
+/// caller emits `&` literally. Numeric references map
+/// NUL/out-of-range/surrogates to U+FFFD per spec; missing semicolons
+/// still decode for numeric refs.
 /// Lane 31: returns the decoded `char` directly (no per-reference
 /// `String` allocation) and folds numeric digits into the value in
 /// one pass (no digit `String` collect + re-parse). Overflow folds
 /// above `char::MAX`, never wraps: long hostile digit runs still map
 /// to U+FFFD, exactly as the old `u32::from_str_radix(..).ok()` did.
-fn decode_reference(chars: &[char], start: usize) -> (Option<char>, usize) {
-    debug_assert_eq!(chars.get(start), Some(&'&'));
+/// Lane 43: operates on the borrowed input bytes (no `Vec<char>`
+/// staging); every byte it inspects is ASCII, so byte-exactness
+/// against the old char-wise scan is preserved.
+fn decode_reference(input: &str, start: usize) -> (Option<char>, usize) {
+    debug_assert_eq!(input.as_bytes().get(start), Some(&b'&'));
+    let bytes = input.as_bytes();
     let mut i = start + 1;
-    if i >= chars.len() {
+    if i >= bytes.len() {
         return (None, 0);
     }
-    if chars[i] == '#' {
+    if bytes[i] == b'#' {
         // Numeric reference: &#123; or &#x1F600;
         i += 1;
-        let hex = i < chars.len() && (chars[i] == 'x' || chars[i] == 'X');
+        let hex = i < bytes.len() && (bytes[i] == b'x' || bytes[i] == b'X');
         if hex {
             i += 1;
         }
         let digits_start = i;
         let radix: u64 = if hex { 16 } else { 10 };
         let mut value: u64 = 0;
-        while i < chars.len()
+        while i < bytes.len()
             && if hex {
-                chars[i].is_ascii_hexdigit()
+                bytes[i].is_ascii_hexdigit()
             } else {
-                chars[i].is_ascii_digit()
+                bytes[i].is_ascii_digit()
             }
         {
             // Saturate once past char::MAX: the run still advances
             // (so `consumed` matches), but the value can never wrap
             // back into a valid codepoint.
             if value <= u64::from(char::MAX) {
-                let digit = chars[i].to_digit(radix as u32).unwrap_or(0);
+                let digit = (bytes[i] as char).to_digit(radix as u32).unwrap_or(0);
                 value = value * radix + u64::from(digit);
             }
             i += 1;
@@ -237,7 +243,7 @@ fn decode_reference(chars: &[char], start: usize) -> (Option<char>, usize) {
         if i == digits_start {
             return (None, 0);
         }
-        let consumed = if i < chars.len() && chars[i] == ';' {
+        let consumed = if i < bytes.len() && bytes[i] == b';' {
             i + 1 - start
         } else {
             i - start
@@ -253,28 +259,21 @@ fn decode_reference(chars: &[char], start: usize) -> (Option<char>, usize) {
     // lookup at the longest known name; we accept the run then require
     // the terminating ';' — common corpus form).
     let name_start = i;
-    while i < chars.len() && chars[i].is_ascii_alphanumeric() {
+    while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
         i += 1;
     }
     if i == name_start {
         return (None, 0);
     }
-    if i < chars.len() && chars[i] == ';' {
-        // Probe `named_reference` without allocating: the name is
-        // ASCII alphanumerics only, so copy it into a 7-byte stack
-        // buffer (7 = longest name in the table, "epsilon"). Names
-        // longer than that cannot match, so skip the copy and fall
-        // through to None unchanged.
+    if i < bytes.len() && bytes[i] == b';' {
+        // Probe `named_reference` on the borrowed name slice (ASCII
+        // alphanumerics only, so the slice is a valid `&str` name).
+        // Names longer than the table's longest entry ("epsilon", 7)
+        // cannot match and fall through to None unchanged.
         const MAX_NAME: usize = 7;
         if i - name_start <= MAX_NAME {
-            let mut buf = [0u8; MAX_NAME];
-            for (slot, ch) in buf.iter_mut().zip(&chars[name_start..i]) {
-                *slot = *ch as u8;
-            }
-            if let Ok(name) = core::str::from_utf8(&buf[..i - name_start]) {
-                if let Some(ch) = named_reference(name) {
-                    return (Some(ch), i + 1 - start);
-                }
+            if let Some(ch) = named_reference(&input[name_start..i]) {
+                return (Some(ch), i + 1 - start);
             }
         }
     }
@@ -298,63 +297,54 @@ enum Token {
     Eof,
 }
 
-/// WHATWG tokenizer over a `Vec<char>` (content is UTF-8 text; byte input
-/// is decoded lossily by [`Parser::parse_bytes`]). Never panics: every
-/// index is bounds-checked and unterminated constructs end at EOF.
-struct Tokenizer {
-    chars: Vec<char>,
+/// WHATWG tokenizer over the borrowed input `&str` (content is UTF-8
+/// text; byte input is decoded lossily by [`Parser::parse_bytes`]).
+/// `pos` is a byte index kept on a char boundary at all times. Lane
+/// 43: no `Vec<char>` staging copy of the whole document (was
+/// 4 bytes/char + a collect pass per parse); `peek`/`bump` decode one
+/// char from the remaining slice. Never panics: every advance is by
+/// the peeked char's `len_utf8`, unterminated constructs end at EOF.
+struct Tokenizer<'a> {
+    input: &'a str,
     pos: usize,
 }
 
-impl Tokenizer {
-    fn new(input: &str) -> Self {
-        Self {
-            chars: input.chars().collect(),
-            pos: 0,
-        }
+impl<'a> Tokenizer<'a> {
+    fn new(input: &'a str) -> Self {
+        Self { input, pos: 0 }
     }
 
     fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
+        self.input[self.pos..].chars().next()
     }
 
     fn peek_at(&self, offset: usize) -> Option<char> {
-        self.chars.get(self.pos + offset).copied()
+        // `offset` counts chars (legacy contract), not bytes.
+        self.input[self.pos..].chars().nth(offset)
     }
 
     fn bump(&mut self) -> Option<char> {
         let ch = self.peek()?;
-        self.pos += 1;
+        self.pos += ch.len_utf8();
         Some(ch)
     }
 
     fn starts_with(&self, needle: &str) -> bool {
-        let n = needle.as_bytes();
-        // ASCII needles (`--`, `-->`, `--!>`) compare byte-wise against
-        // the char buffer's ASCII — no per-call `Vec<char>` collect.
-        // A non-ASCII char cannot match an ASCII byte, so this is exact.
-        self.chars
-            .get(self.pos..self.pos + n.len())
-            .map(|window| {
-                window
-                    .iter()
-                    .zip(n.iter())
-                    .all(|(a, b)| a.is_ascii() && *a as u32 == u32::from(*b))
-            })
-            .unwrap_or(false)
+        self.input[self.pos..].starts_with(needle)
     }
 
     fn starts_with_ci(&self, needle: &str) -> bool {
-        // `needle` is ASCII (`doctype`); `eq_ignore_ascii_case` on bytes
-        // preserves the previous char-wise semantics exactly (non-ASCII
-        // input chars never equal an ASCII byte under it).
-        if self.chars.len() - self.pos < needle.len() {
+        // `needle` is ASCII (`doctype`); `eq_ignore_ascii_case` on the
+        // borrowed prefix preserves the previous char-wise semantics
+        // exactly (a non-ASCII char never equals an ASCII byte under it).
+        let rest = &self.input.as_bytes()[self.pos..];
+        if rest.len() < needle.len() {
             return false;
         }
-        self.chars[self.pos..self.pos + needle.len()]
+        rest[..needle.len()]
             .iter()
             .zip(needle.bytes())
-            .all(|(a, b)| a.eq_ignore_ascii_case(&(b as char)))
+            .all(|(a, b)| a.eq_ignore_ascii_case(&b))
     }
 
     /// Next token. Rawtext/RCDATA content is driven by the tree builder
@@ -374,7 +364,7 @@ impl Tokenizer {
             match ch {
                 '<' => break,
                 '&' => {
-                    let (decoded, consumed) = decode_reference(&self.chars, self.pos);
+                    let (decoded, consumed) = decode_reference(self.input, self.pos);
                     match decoded {
                         Some(text) => {
                             out.push(text);
@@ -388,7 +378,7 @@ impl Tokenizer {
                 }
                 _ => {
                     out.push(ch);
-                    self.pos += 1;
+                    self.pos += ch.len_utf8();
                 }
             }
         }
@@ -451,7 +441,7 @@ impl Tokenizer {
                     break;
                 }
                 out.push(ch);
-                self.pos += 1;
+                self.pos += ch.len_utf8();
             }
             if self.peek().is_none() {
                 return Token::Comment(out);
@@ -494,8 +484,8 @@ impl Tokenizer {
     /// Doctype state after `<!doctype`: skip to the name, read it
     /// (lowercased), then skip the rest of the declaration.
     fn doctype(&mut self) -> Token {
-        while matches!(self.peek(), Some(c) if c.is_whitespace()) {
-            self.pos += 1;
+        while let Some(c) = self.peek().filter(|c| c.is_whitespace()) {
+            self.pos += c.len_utf8();
         }
         let mut name = String::new();
         while let Some(ch) = self.peek() {
@@ -503,7 +493,7 @@ impl Tokenizer {
                 break;
             }
             name.push(ch.to_ascii_lowercase());
-            self.pos += 1;
+            self.pos += ch.len_utf8();
         }
         while let Some(ch) = self.bump() {
             if ch == '>' {
@@ -521,14 +511,14 @@ impl Tokenizer {
                 break;
             }
             name.push(ch.to_ascii_lowercase());
-            self.pos += 1;
+            self.pos += ch.len_utf8();
         }
         let mut attrs: Vec<(String, String)> = Vec::new();
         let mut self_closing = false;
         loop {
             // Before-attribute-name: skip whitespace.
-            while matches!(self.peek(), Some(c) if c.is_whitespace()) {
-                self.pos += 1;
+            while let Some(c) = self.peek().filter(|c| c.is_whitespace()) {
+                self.pos += c.len_utf8();
             }
             match self.peek() {
                 None => break,
@@ -566,17 +556,17 @@ impl Tokenizer {
                 break;
             }
             name.push(ch.to_ascii_lowercase());
-            self.pos += 1;
+            self.pos += ch.len_utf8();
         }
         // After attribute name: skip whitespace; value only after `=`.
-        while matches!(self.peek(), Some(c) if c.is_whitespace()) {
-            self.pos += 1;
+        while let Some(c) = self.peek().filter(|c| c.is_whitespace()) {
+            self.pos += c.len_utf8();
         }
         let mut value = String::new();
         if self.peek() == Some('=') {
             self.pos += 1;
-            while matches!(self.peek(), Some(c) if c.is_whitespace()) {
-                self.pos += 1;
+            while let Some(c) = self.peek().filter(|c| c.is_whitespace()) {
+                self.pos += c.len_utf8();
             }
             value = self.attribute_value();
         }
@@ -601,7 +591,7 @@ impl Tokenizer {
                         break;
                     }
                     if ch == '&' {
-                        let (decoded, consumed) = decode_reference(&self.chars, self.pos);
+                        let (decoded, consumed) = decode_reference(self.input, self.pos);
                         match decoded {
                             Some(text) => {
                                 out.push(text);
@@ -616,7 +606,7 @@ impl Tokenizer {
                         }
                     }
                     out.push(ch);
-                    self.pos += 1;
+                    self.pos += ch.len_utf8();
                 }
                 out
             }
@@ -631,7 +621,7 @@ impl Tokenizer {
                 break;
             }
             if ch == '&' {
-                let (decoded, consumed) = decode_reference(&self.chars, self.pos);
+                let (decoded, consumed) = decode_reference(self.input, self.pos);
                 match decoded {
                     Some(text) => {
                         out.push(text);
@@ -646,7 +636,7 @@ impl Tokenizer {
                 }
             }
             out.push(ch);
-            self.pos += 1;
+            self.pos += ch.len_utf8();
         }
         out
     }
@@ -659,7 +649,7 @@ impl Tokenizer {
                 break;
             }
             name.push(ch.to_ascii_lowercase());
-            self.pos += 1;
+            self.pos += ch.len_utf8();
         }
         while let Some(ch) = self.bump() {
             if ch == '>' {
@@ -770,7 +760,7 @@ impl<'a> TreeBuilder<'a> {
         self.stack.last().copied().unwrap_or(0)
     }
 
-    fn run(&mut self, tokenizer: &mut Tokenizer) -> Result<(), Error> {
+    fn run(&mut self, tokenizer: &mut Tokenizer<'_>) -> Result<(), Error> {
         loop {
             // Rawtext/RCDATA: the tree builder drives these tokens
             // directly because only it knows the matching end tag.
@@ -822,7 +812,7 @@ impl<'a> TreeBuilder<'a> {
     /// Consume rawtext/RCDATA content for `tag` until its end tag.
     /// RCDATA decodes references; rawtext does not. The matching end
     /// tag (any attributes skipped) is consumed; EOF ends silently.
-    fn consume_raw(&mut self, tokenizer: &mut Tokenizer, tag: &str) -> String {
+    fn consume_raw(&mut self, tokenizer: &mut Tokenizer<'_>, tag: &str) -> String {
         let rcdata = is_rcdata(tag);
         let mut out = String::new();
         loop {
@@ -842,7 +832,7 @@ impl<'a> TreeBuilder<'a> {
                     tokenizer.pos += 1;
                 }
                 Some('&') if rcdata => {
-                    let (decoded, consumed) = decode_reference(&tokenizer.chars, tokenizer.pos);
+                    let (decoded, consumed) = decode_reference(tokenizer.input, tokenizer.pos);
                     match decoded {
                         Some(text) => {
                             out.push(text);
@@ -856,26 +846,30 @@ impl<'a> TreeBuilder<'a> {
                 }
                 Some(ch) => {
                     out.push(ch);
-                    tokenizer.pos += 1;
+                    tokenizer.pos += ch.len_utf8();
                 }
             }
         }
         out
     }
 
-    fn matches_raw_end(&self, tokenizer: &Tokenizer, tag: &str) -> bool {
+    fn matches_raw_end(&self, tokenizer: &Tokenizer<'_>, tag: &str) -> bool {
         // At `</`: the name must match `tag` case-insensitively and be
-        // followed by whitespace, '/', '>', or EOF.
-        let mut i = tokenizer.pos + 2;
-        for expected in tag.chars() {
-            match tokenizer.chars.get(i) {
-                Some(actual) if actual.eq_ignore_ascii_case(&expected) => i += 1,
-                _ => return false,
-            }
+        // followed by whitespace, '/', '>', or EOF. `tag` is ASCII, so
+        // compare byte-wise against the borrowed input.
+        let rest = &tokenizer.input.as_bytes()[tokenizer.pos + 2..];
+        if rest.len() < tag.len() {
+            return false;
         }
-        match tokenizer.chars.get(i) {
+        if !rest[..tag.len()].eq_ignore_ascii_case(tag.as_bytes()) {
+            return false;
+        }
+        match rest.get(tag.len()) {
             None => true,
-            Some(ch) => ch.is_whitespace() || *ch == '/' || *ch == '>',
+            Some(&b) => {
+                let ch = b as char;
+                ch.is_whitespace() || ch == '/' || ch == '>'
+            }
         }
     }
 
@@ -1349,12 +1343,100 @@ mod tests {
     #[test]
     fn lane31_direct_decode_reference_pins() {
         // Pin the internal contract directly: consumed counts input
-        // chars incl. `&` and `;`; unknown/long names return (None, 0).
-        let chars: Vec<char> = "&epsilon;&#x1F600;&unknown;&".chars().collect();
-        assert_eq!(decode_reference(&chars, 0), (Some('\u{03B5}'), 9));
-        assert_eq!(decode_reference(&chars, 9), (Some('\u{1F600}'), 9));
-        assert_eq!(decode_reference(&chars, 18), (None, 0));
-        assert_eq!(decode_reference(&chars, 27), (None, 0));
+        // bytes incl. `&` and `;`; unknown/long names return (None, 0).
+        // (Lane 43: byte-indexed input — ASCII refs have identical
+        // byte/char counts; a multibyte-lookalike name run still
+        // returns (None, 0).)
+        let input = "&epsilon;&#x1F600;&unknown;&";
+        assert_eq!(decode_reference(input, 0), (Some('\u{03B5}'), 9));
+        assert_eq!(decode_reference(input, 9), (Some('\u{1F600}'), 9));
+        assert_eq!(decode_reference(input, 18), (None, 0));
+        assert_eq!(decode_reference(input, 27), (None, 0));
+        // `&` immediately followed by a multibyte char: the name run
+        // is empty (non-ASCII bytes are not alphanumeric ASCII), so
+        // (None, 0) — the caller emits `&` literally, as before.
+        assert_eq!(decode_reference("&é;x", 0), (None, 0));
+    }
+
+    #[test]
+    fn lane43_byte_tokenizer_lossless_multibyte() {
+        // Lane 43 (A1/FR-A1, X3/FR-X2): the tokenizer walks the
+        // borrowed `&str` by byte offset instead of a staged
+        // `Vec<char>`. Multibyte text/tags/attrs (which the old
+        // char/index pairing handled by construction) must stay
+        // byte-identical through every state:
+        // - multibyte data text and char refs still decode;
+        // - tag/attr names with multibyte chars lower-case ASCII-only
+        //   (to_ascii_lowercase), values keep multibyte verbatim;
+        // - comments/doctype/bogus comments keep multibyte bytes;
+        // - rawtext/RCDATA end-tag matching still splits correctly
+        //   after multibyte content; multibyte whitespace is skipped
+        //   exactly like the char-wise loop did (is_whitespace).
+        let (doc, _) = parse("<p title=\"café 🦀\">日本語 &amp; é</p>");
+        let p = doc.find_first_by_tag("p").expect("p");
+        assert_eq!(doc.get_attr(p, "title"), Some("café 🦀"));
+        assert_eq!(doc.text_content(p), "日本語 & é");
+
+        // Multibyte in tag name/attr name: ASCII folding only.
+        let (doc, _) = parse("<DİV CLÄSS=\"Box\">Hi</DİV>");
+        let div = doc.find_first_by_tag("dİv").expect("multibyte tag");
+        assert_eq!(doc.get_attr(div, "clÄss"), Some("Box"));
+        assert_eq!(doc.text_content(div), "Hi");
+
+        // Unquoted multibyte attr value + quoted ref decode.
+        let (doc, _) = parse("<p title=café data-x=\"café\">x</p>");
+        let p = doc.find_first_by_tag("p").expect("p");
+        assert_eq!(doc.get_attr(p, "title"), Some("café"));
+        assert_eq!(doc.get_attr(p, "data-x"), Some("café"));
+
+        // Comments (incl. dash-run terminator) with multibyte data.
+        let (doc, _) = parse("<!-- café 🦀 --!><p>x</p>");
+        assert!(doc.dump().contains("<!-- café 🦀 -->"), "{}", doc.dump());
+        let (doc, _) = parse("<!--日本語--><p>x</p>");
+        assert!(doc.dump().contains("<!--日本語-->"), "{}", doc.dump());
+
+        // Doctype with multibyte name; whitespace skip incl. NBSP
+        // (U+00A0 is_whitespace, 2-byte) before the name.
+        let (doc, _) = parse("<!doctype\u{A0}html><p>x</p>");
+        assert!(doc.dump().contains("<!doctype html>"), "{}", doc.dump());
+
+        // Bogus comment with multibyte data.
+        let (doc, _) = parse("<!café><p>x</p>");
+        assert!(doc.dump().contains("<!--café-->"), "{}", doc.dump());
+
+        // Rawtext/RCDATA split after multibyte content.
+        let (doc, _) = parse("<script>if (é) { go(\"</p>\"🦀); }</script><p>after</p>");
+        let script = doc.find_first_by_tag("script").expect("script");
+        assert_eq!(doc.text_content(script), "if (é) { go(\"</p>\"🦀); }");
+        let p = doc.find_first_by_tag("p").expect("p");
+        assert_eq!(doc.text_content(p), "after");
+        let (doc, _) = parse("<title>café &amp; 🦀</title><p>x</p>");
+        assert_eq!(doc.title().as_deref(), Some("café & 🦀"));
+
+        // Multibyte whitespace between attrs and before `>`.
+        let (doc, _) = parse("<p\u{A0}id=\"a\"\u{2003}>x</p>");
+        let p = doc.find_first_by_tag("p").expect("p");
+        assert_eq!(doc.get_attr(p, "id"), Some("a"));
+        assert_eq!(doc.text_content(p), "x");
+
+        // Hostile multibyte/truncated inputs never panic and still
+        // yield the skeleton with following content intact.
+        for case in [
+            "<p>é",
+            "<p title=\"é",
+            "<!--é",
+            "<script>é</scr",
+            "<p>🦀🦀</p",
+            "&é;&amp",
+            "é<p>x</p>",
+        ] {
+            let (doc, _) = parse(case);
+            assert!(has_tag(&doc, "html"), "case {case:?}: {}", doc.dump());
+            let _ = doc.dump();
+        }
+        let (doc, _) = parse("é🦀<p>x</p>");
+        let p = doc.find_first_by_tag("p").expect("p");
+        assert_eq!(doc.text_content(p), "x");
     }
 
     #[test]
