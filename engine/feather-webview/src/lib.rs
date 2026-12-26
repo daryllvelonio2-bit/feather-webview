@@ -2805,6 +2805,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
+                self.linked_layout = None;
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -2861,6 +2862,7 @@ impl WebView {
         self.drain_ipc_invokes();
         let found_title = doc.title();
         self.document = doc;
+        self.linked_layout = None;
         // G1 focus leg: a new document starts unfocused, then the
         // first visible `autofocus` element in tab order takes
         // focus (HTML autofocus processing). Stale ids from the
@@ -2939,6 +2941,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
+                self.linked_layout = None;
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -3019,6 +3022,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
+                self.linked_layout = None;
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -3046,6 +3050,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .with_document_clone();
                 self.document = mutated;
+                self.linked_layout = None;
                 self.styles = feather_css::compute_styles(
                     &self.document,
                     &self.stylesheet_snapshot,
@@ -3319,7 +3324,14 @@ impl WebView {
     /// shell's job (FR-D5 "per-origin memory optional").
     pub fn set_zoom(&mut self, scale: f32) {
         if scale.is_finite() && scale > 0.0 {
-            self.zoom = scale.clamp(0.25, 5.0);
+            let next = scale.clamp(0.25, 5.0);
+            if next != self.zoom {
+                self.zoom = next;
+                // Zoom changes the CSS viewport width (see
+                // css_viewport_width) and zoom_scales paint, so any
+                // retained link layout is stale.
+                self.linked_layout = None;
+            }
         }
     }
 
@@ -3968,6 +3980,7 @@ impl WebView {
         );
         self.stylesheet_snapshot.clone_from(&stylesheet);
         self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
+        self.linked_layout = None;
         // G3: the recompute above resets scaled sizes to author sizes;
         // re-apply the host text scale/floor (same values, same rule
         // as on load) so a scheme switch never silently un-scales.
@@ -4032,6 +4045,7 @@ impl WebView {
         }
         self.text_scale = clamped;
         self.recompute_styles();
+        self.linked_layout = None;
     }
 
     /// Current G3 minimum font-size floor in CSS px (0 = off;
@@ -4092,6 +4106,7 @@ impl WebView {
                 &self.protocol_handlers,
             );
         }
+        self.linked_layout = None;
         #[cfg(not(feature = "net"))]
         {
             self.images = collect_images(
@@ -4266,7 +4281,47 @@ impl WebView {
     /// vanished node — the G1 focus-cursor rule applied to find.
     /// Before any [`WebView::find`], after a load/`close`, or for an
     /// empty query this returns no matches and no selection.
-    pub fn find_current(&self) -> FindResults {
+    /// Scroll the current find match into view (D5 shell leg): sets
+    /// `scroll_y` to the selected match's layout `y` (clamped >= 0)
+    /// so the next render centers it. Returns true when a match was
+    /// scrolled to. Pairs with [`WebView::find`]/[`WebView::find_step`]
+    /// so hosts need no layout pass of their own.
+    pub fn find_scroll_to_current(&mut self) -> bool {
+        let results = self.find_current();
+        let Some(index) = results.current else {
+            return false;
+        };
+        let Some(m) = results.matches.get(index) else {
+            return false;
+        };
+        let layout_w = self.css_viewport_width() as f32;
+        let lay = feather_layout::layout(&self.document, &self.styles, layout_w);
+        fn find_y(bx: &feather_layout::LayoutBox, node: feather_dom::NodeId) -> Option<f32> {
+            if bx.node == node {
+                return Some(bx.rect.y);
+            }
+            for c in &bx.children {
+                if let Some(y) = find_y(c, node) {
+                    return Some(y);
+                }
+            }
+            None
+        }
+        match find_y(&lay.root, m.node) {
+            Some(y) if y.is_finite() && y > 0.0 => {
+                self.scroll_y = y;
+                self.linked_layout = Some(lay);
+                true
+            }
+            Some(_) => {
+                self.linked_layout = Some(lay);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Current find results (D5, FR-D3): the matches for the stored
         if self.closed {
             return FindResults {
                 matches: Vec::new(),

@@ -99,6 +99,7 @@ class MainActivity : Activity() {
     private var trackersBlocked: Int = 32
     private var trackersLabel: TextView? = null
     private var httpsOnly: Boolean = true
+    private val globalHistory: MutableList<String> = mutableListOf()
     private var scaleDetector: ScaleGestureDetector? = null
     private var pullAccum: Float = 0f
 
@@ -744,6 +745,7 @@ class MainActivity : Activity() {
             "Share page",
             if (httpsOnly) "HTTPS-only: on" else "HTTPS-only: off",
             "Third-party cookies",
+            "Downloads",
             "Check for updates · v" + currentVersionName(),
             "New tab",
         )
@@ -767,7 +769,8 @@ class MainActivity : Activity() {
                     6 -> shareCurrentPage()
                     7 -> toggleHttpsOnly()
                     8 -> showCookiePolicyDialog()
-                    9 -> checkForUpdate()
+                    9 -> showDownloadsDialog()
+                    10 -> checkForUpdate()
                     else -> openTab()
                 }
             }
@@ -851,11 +854,13 @@ class MainActivity : Activity() {
                     Toast.makeText(this, "Type to search", Toast.LENGTH_SHORT).show()
                 } else {
                     showCount(nativeFind(tab.handle, q))
+                    nativeFindScroll(tab.handle)
                     render()
                 }
             }
             .setNeutralButton("Find prev") { _, _ ->
                 showCount(nativeFindStep(tab.handle, 1))
+                nativeFindScroll(tab.handle)
                 render()
             }
             .setNegativeButton("Close") { _, _ ->
@@ -892,6 +897,35 @@ class MainActivity : Activity() {
                     if (allow == 1) "Third-party cookies allowed" else "Third-party cookies blocked",
                     Toast.LENGTH_SHORT,
                 ).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showDownloadsDialog() {
+        val tab = activeTab ?: return
+        nativeSetDownloadsEnabled(tab.handle, 1)
+        val raw = nativeDownloads(tab.handle).orEmpty()
+        val lines = raw.lineSequence().filter { it.isNotBlank() }.toList()
+        if (lines.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Downloads")
+                .setMessage("No downloads yet. Attachment links will be recorded here.")
+                .setPositiveButton("Close", null)
+                .show()
+            return
+        }
+        val labels = lines.map { line ->
+            val parts = line.split("|")
+            val name = parts.getOrElse(0) { "file" }
+            val warn = if (parts.getOrNull(3) == "1") " (executable)" else ""
+            "$name$warn"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Downloads (${lines.size})")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val url = lines[which].split("|").getOrNull(4).orEmpty()
+                if (url.isNotBlank()) openExternal(url)
             }
             .setNegativeButton("Close", null)
             .show()
@@ -960,6 +994,8 @@ class MainActivity : Activity() {
         val tab = Tab(handle)
         tabs.add(tab)
         activeIndex = tabs.lastIndex
+        nativeSetHttpsOnly(handle, if (httpsOnly) 1 else 0)
+        nativeSetColorScheme(handle, if (darkMode) "dark" else "light")
         nativeLoadHtml(handle, HOME_HTML)
         syncTab(tab)
         updateChrome()
@@ -1067,6 +1103,9 @@ class MainActivity : Activity() {
         }
         hideNotice()
         trackersBlocked += 1
+        if (url.isNotBlank() && url != HOME_URL) {
+            globalHistory.add(url)
+        }
         syncTab(tab)
         if (tab.url.isBlank() || tab.url == HOME_URL) {
             tab.url = url
@@ -1376,7 +1415,7 @@ class MainActivity : Activity() {
 
     private fun showHistory() {
         val tab = activeTab ?: return
-        val entries = (tab.history + listOf(tab.url))
+        val entries = (globalHistory + tab.history + listOf(tab.url))
             .filter { it.isNotBlank() && it != HOME_URL }
             .distinct()
             .reversed()
@@ -1469,6 +1508,9 @@ class MainActivity : Activity() {
     private external fun nativeSetHttpsOnly(handle: Long, on: Int): Int
     private external fun nativeGetHttpsOnly(handle: Long): Int
     private external fun nativeSetThirdPartyCookies(handle: Long, allow: Int): Int
+    private external fun nativeFindScroll(handle: Long): Int
+    private external fun nativeSetDownloadsEnabled(handle: Long, on: Int): Int
+    private external fun nativeDownloads(handle: Long): String?
     private external fun nativeSetPaused(handle: Long, paused: Int): Int
     private external fun nativeTouchScroll(handle: Long, dy: Int): Int
     private external fun nativeDestroy(handle: Long): Int

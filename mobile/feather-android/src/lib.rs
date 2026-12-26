@@ -543,6 +543,76 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetThirdPartyCoo
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeFindScroll(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        if webview.find_scroll_to_current() {
+            0
+        } else {
+            -1
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetDownloadsEnabled(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    on: jint,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        webview.set_downloads_enabled(on != 0);
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeDownloads(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        // Line format: suggested_name|status|size-or--1|warn(0/1)|url
+        let mut out = String::new();
+        for d in webview.downloads() {
+            let size = d.size_bytes.map_or_else(|| "-1".to_owned(), |s| s.to_string());
+            out.push_str(&format!(
+                "{}|{}|{}|{}|{}\n",
+                d.suggested_name,
+                d.status,
+                size,
+                i32::from(d.executable_warning),
+                d.url
+            ));
+        }
+        match env.new_string(out) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetPaused(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,

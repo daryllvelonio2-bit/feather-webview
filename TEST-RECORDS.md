@@ -908,6 +908,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of every head after `7697db5`, JNI resolution, pinch/pull/find/zoom/dark/voice/QR/cookies flows, M1 emulator leg on this head, X3 quiet-machine protocol, iOS host (compile-only), device behavior. Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push (5 ahead), one CI run, fix fallout, merge, install, device-verify with screenshots; then X3 quiet-machine + iOS host.
 
+### E-065 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (Cache invalidation + find-scroll + downloads + global history + pref inheritance; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `7a4ca71` (E-064) plus this tick. **NOT verified: zero CI/cargo/gradle runs (user: no CI, no builds — implement all).** Last CI evidence: run `51924209647` @ `7697db5` (10/11; clippy since fixed, not re-run).
+- Command: none run. Textual only: `git diff --check` clean; invalidation-site grep (9 sites); single-set JNI greps.
+- Result (code landed, unverified): (1) Link-cache correctness: `linked_layout` cleared in `set_zoom` (value-changed only), `set_text_scale`, `set_color_scheme`, `recompute_styles`, `load_html` doc replacement, and all 4 JS-adopt `document = mutated` sites — no stale hit-test geometry. (2) Find: new engine `find_scroll_to_current()` (layout walk to match node, sets `scroll_y`, seeds cache) + JNI `nativeFindScroll`; shell Find/Prev now scroll then render. (3) Downloads: JNI `nativeSetDownloadsEnabled`/`nativeDownloads` (pipe-line format `name|status|size|warn|url`); dots-menu Downloads dialog enables recording and opens picked URL externally with executable warning label. (4) History: shell-global `globalHistory` recorded on every successful top-level load, merged distinct/reversed with per-tab history; new tabs inherit HTTPS-only + dark scheme at creation. All rows **IN_PROGRESS** — **no PASS claimed**.
+- NOT verified (honest): compilation of all heads after `7697db5`, cache-invalidation behavior, find scrolling, downloads recording/opening, global history, pref inheritance, iOS host, X3 protocol, device behavior. Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push, one CI run, fix fallout, merge, install, device-verify with screenshots; then X3 quiet-machine + iOS host legs.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |
