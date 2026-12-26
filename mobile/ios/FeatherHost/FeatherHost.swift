@@ -58,7 +58,7 @@ private func takeString(_ p: UnsafeMutablePointer<CChar>?) -> String? {
 
 /// One browser tab (mirrors Android `Tab`).
 final class FeatherTab: ObservableObject {
-    let handle: FeatherHandle
+    let handle: FeatherHandle?
     @Published var url: String = "about:blank"
     @Published var title: String = "New tab"
     @Published var httpsOnly = true
@@ -175,8 +175,8 @@ final class FeatherTab: ObservableObject {
               let img = CGImage(width: surfaceWidth, height: surfaceHeight, bitsPerComponent: 8,
                                 bitsPerPixel: 32, bytesPerRow: surfaceWidth * 4,
                                 space: CGColorSpaceCreateDeviceRGB(),
-                                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue
-                                    | CGImageAlphaInfo.premultipliedLast.rawValue,
+                                bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Big.rawValue
+                                    | CGImageAlphaInfo.premultipliedLast.rawValue),
                                 provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return nil }
         return UIImage(cgImage: img)
@@ -386,7 +386,7 @@ struct FeatherHostView: View {
         tab.downloadsList().compactMap { line -> (name: String, url: String)? in
             let parts = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             guard parts.count >= 5 else { return nil }
-            return (name: parts.getOrElse(0), url: parts[4])
+            return (name: parts[0], url: parts[4])
         }
     }
 

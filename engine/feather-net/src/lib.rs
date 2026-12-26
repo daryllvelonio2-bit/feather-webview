@@ -740,7 +740,7 @@ impl Loader {
                         return Err(Error::RedirectLoop(key));
                     }
                     visited.push(key);
-                    if matches!(status, 301 | 302 | 303) {
+                    if matches!(status, 301..=303) {
                         use_post = false;
                     }
                     current = next;

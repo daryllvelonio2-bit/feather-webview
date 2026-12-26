@@ -186,7 +186,7 @@ jobs:
         run: |
           set -e
           echo "Typecheck the SwiftUI host against the C-ABI header shape (no linker needed for syntax)."
-          xcrun swiftc -typecheck -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios17.0-simulator mobile/ios/FeatherHost/FeatherHost.swift
+          xcrun swiftc -parse-as-library -typecheck -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios17.0-simulator mobile/ios/FeatherHost/FeatherHost.swift
           echo "swift host typecheck clean"
 
   docs:
