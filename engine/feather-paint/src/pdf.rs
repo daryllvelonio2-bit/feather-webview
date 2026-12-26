@@ -823,9 +823,18 @@ mod tests {
         // space, 5 digits, space, 'n', space, newline.
         let xref_start = text.rfind("\nxref\n").expect("xref") + 1;
         let lines: Vec<&str> = text[xref_start..].lines().collect();
-        // lines[0]="xref", lines[1]="0 N", then free + n entries.
+        // lines[0]="xref", lines[1]="0 N", lines[2]=free entry,
+        // lines[3..3+N-1]='n' entries, then "trailer...".
+        // Count only the xref entries themselves: `lines()` over
+        // the lossy-decoded whole file (binary header included)
+        // must not be assumed to yield a fixed total — the entry
+        // slice below is the invariant that matters.
         let count: usize = lines[1].split_whitespace().nth(1).unwrap().parse().unwrap();
-        assert!(lines.len() >= count + 2);
+        assert!(
+            lines.len() >= 3 + count - 1,
+            "xref lines: got {} lines, count={count}",
+            lines.len()
+        );
         for entry in &lines[3..3 + count - 1] {
             assert_eq!(entry.len(), 18, "xref entry w/o newline: {entry:?}");
             assert!(entry.ends_with(" 00000 n "), "xref entry: {entry:?}");
