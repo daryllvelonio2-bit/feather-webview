@@ -190,6 +190,21 @@ class MainActivity : Activity() {
             ),
         )
 
+        // ---- Reading surface (added BEFORE chrome so top/bottom bars
+        // stay on top in the FrameLayout z-order and receive taps;
+        // adding it after them covered the buttons behind the page) ----
+        imageView = ImageView(this).apply {
+            setOnTouchListener { _, event -> onPageTouch(event) }
+            visibility = View.GONE
+        }
+        root.addView(
+            imageView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
         // Top pills row: Personal ▾ | shield 32 Trackers Blocked | history
         val pills = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         home.addView(pills)
@@ -456,19 +471,6 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP,
-            ),
-        )
-
-        // ---- Reading surface ----
-        imageView = ImageView(this).apply {
-            setOnTouchListener { _, event -> onPageTouch(event) }
-            visibility = View.GONE
-        }
-        root.addView(
-            imageView,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
 
