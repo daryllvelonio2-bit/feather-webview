@@ -21,6 +21,23 @@ RELEASE.md.
   §2.2; `cargo fmt` only). Off `origin/main` 07f0a61 (#98 lane-49
   merged); disjoint from open #101 lane52 (storage) and #105 lane56
   (inline flush).
+- **X3/A7/G3 borrowed recompute/image-recollect leg (lane 60, lane60-perf-usability, IN_PROGRESS — pending CI, E-059):**
+  `feather-webview` `recompute_styles` (runtime `set_text_scale` /
+  `set_min_font_size`) and the JS-adopt image recollect now borrow
+  the retained `document`/`stylesheet_snapshot` in place instead of
+  deep-cloning the stylesheet (`stylesheet_snapshot.clone()` copied
+  every rule + keyframe) and the whole arena
+  (`clone_without_listeners()` per node) just to hand read-only
+  views to `compute_styles`/`collect_images` — two full copies per
+  text-scale change for no mutation of either source. `styles` is a
+  disjoint field, so both borrows are field splits. Computed styles,
+  intrinsic `<img>` size hints, and decoded-image bytes are
+  identical (FR-G3, FR-X2 lossless; pin test
+  `lane60_recompute_styles_borrowed_lossless`). Rows A7 stays PASS
+  (follow-up note), G3/X3 stay IN_PROGRESS — no PASS claimed.
+  CI-only verification (no local builds per AGENTS.md §2.2;
+  `cargo fmt` only). Off `origin/main` ce2eaf8 (#101 lane-52 merged).
+  CI pending at writing — **NOT verified**.
 - **X3/A4 inline-text streaming leg (lane 58, lane58-perf-usability, IN_PROGRESS — pending CI, E-055):**
   `feather-layout` inline runs stream each inline element's subtree
   text straight into the line buffer via `append_text_content`

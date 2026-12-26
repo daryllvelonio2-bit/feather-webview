@@ -2810,12 +2810,16 @@ impl WebView {
                 // Re-collect images against the adopted document:
                 // compute_styles above wiped the intrinsic-size
                 // hints collect_images injected into styles.
+                // Lane 60 (A7, X3/FR-X2 lossless): pass the adopted
+                // document by reference instead of deep-cloning the
+                // arena (`clone_without_listeners()`) for a
+                // read-only walk — `collect_images` only reads the
+                // document and mutates the disjoint `styles` map.
                 #[cfg(feature = "net")]
                 {
                     let loader_slot = self.loader.as_mut();
-                    let adopted = self.document.clone_without_listeners();
                     self.images = collect_images(
-                        &adopted,
+                        &self.document,
                         &mut self.styles,
                         &url,
                         loader_slot,
@@ -2825,9 +2829,8 @@ impl WebView {
                 }
                 #[cfg(not(feature = "net"))]
                 {
-                    let adopted = self.document.clone_without_listeners();
                     self.images = collect_images(
-                        &adopted,
+                        &self.document,
                         &mut self.styles,
                         &url,
                         None,
@@ -2835,6 +2838,14 @@ impl WebView {
                         &self.protocol_handlers,
                     );
                 }
+                // Lane-60 follow-up fix: `self.document` now holds
+                // the adopted (script-mutated) document. The tail
+                // below used to overwrite it unconditionally with
+                // the pre-script parsed `doc`, silently discarding
+                // every page-script mutation (FR-B2) and desyncing
+                // document/styles/images. Point the tail at the
+                // adopted document instead — never overwrite it.
+                doc = std::mem::take(&mut self.document);
             }
         }
         // E2: drain page→host invokes queued by page scripts (and
@@ -3961,16 +3972,27 @@ impl WebView {
         if self.document.node_count() <= 1 {
             return;
         }
-        let snapshot = self.stylesheet_snapshot.clone();
-        self.styles = feather_css::compute_styles(&self.document, &snapshot, self.size.0);
+        // Lane 60 (A7/G3, X3/FR-X2 lossless): borrow the retained
+        // document and snapshot in place. The previous shape
+        // deep-cloned the snapshot (`stylesheet_snapshot.clone()`
+        // copied every rule + keyframe) and then deep-cloned the
+        // whole arena (`clone_without_listeners()` per node) just
+        // to hand read-only views to `collect_images` — two full
+        // copies per `set_text_scale`/`set_min_font_size` for no
+        // mutation of either source. `compute_styles` and
+        // `collect_images` take `&Document`/`&Stylesheet`, and
+        // `styles` is a disjoint field, so both borrows are just
+        // field splits. Computed styles, intrinsic-size hints,
+        // and decoded-image bytes are identical.
+        self.styles =
+            feather_css::compute_styles(&self.document, &self.stylesheet_snapshot, self.size.0);
         apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
         let url = self.current_url.clone().unwrap_or_default();
         #[cfg(feature = "net")]
         {
-            let adopted = self.document.clone_without_listeners();
             let loader_slot = self.loader.as_mut();
             self.images = collect_images(
-                &adopted,
+                &self.document,
                 &mut self.styles,
                 &url,
                 loader_slot,
@@ -3980,9 +4002,8 @@ impl WebView {
         }
         #[cfg(not(feature = "net"))]
         {
-            let adopted = self.document.clone_without_listeners();
             self.images = collect_images(
-                &adopted,
+                &self.document,
                 &mut self.styles,
                 &url,
                 None,

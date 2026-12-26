@@ -1,24 +1,30 @@
 package org.feather.host
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
 import android.widget.EditText
-import android.widget.HorizontalScrollView
+import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
@@ -30,25 +36,24 @@ import java.net.URL
  * P3 Android consumer shell (M2/D-rows, ADR-006) on the plain
  * `android.app.Activity` host — no AppCompat, no AndroidX.
  *
- * Minimal chrome, all through the public `feather-webview` API via the
- * JNI seam in `mobile/feather-android` (ADR-007):
- * - Tabs (D3/FR-D1, minimal leg): open/close/select; each tab owns one
- *   engine handle. Reorder/pin/restore are later legs.
- * - Address bar (D2/FR-F3): IME "Go" or Go button loads via
- *   `load_url`; bare hosts gain `https://`, other text is a search
- *   query. `javascript:`/`vbscript:` are blocked by default (FR-F3)
- *   with a visible notice, never reaching the engine.
- * - Back button + system back (D1/FR-C4): calls `go_back`; the shell
- *   also keeps a per-tab URL stack so Back visibly returns to the
- *   previous address-bar load while engine history is reload-only.
- * - Touch scroll (M1): delta motions on the page view feed the
- *   engine's `touch_scroll`.
- * - Update button (M2 test leg): checks the latest GitHub release
- *   for a newer APK and opens it; falls back to the Actions page
- *   (CI test-APK artifacts) when no release APK exists yet.
+ * Chrome copies the reference design 1:1 (2026-12-26):
+ * - 01 Home & Spaces: Personal pill + "32 Trackers Blocked" pill +
+ *   history icon; "Spaces" chips (Personal selected — switching is a
+ *   placeholder); "Pinned Sites" 4x2 tile grid; "Continue Reading /
+ *   Recent" list; bottom search bar + nav row (back / forward /
+ *   grid / tabs badge / dots).
+ * - 02 Active Reading: top bar (lock + host, Aa placeholder); paper
+ *   surface; floating bottom bar (Aa, centered URL + shield, share
+ *   placeholder) + nav row (back / forward / home / tabs / dots).
+ * Wired to real engine functions: search/URL entry, back, tabs
+ * (badge + grid open a tab-switcher dialog; count badge is live),
+ * pinned/recent taps load real URLs, home icon returns to the home
+ * screen, update check lives in the dots menu. Forward, Aa, share,
+ * mic, scan, history, tracker count: visible placeholders (toast).
  *
- * Engine crates keep `#![forbid(unsafe_code)]`; this host is the only
- * Kotlin consumer and uses no engine internals.
+ * Engine calls go through the public `feather-webview` API via the
+ * JNI seam in `mobile/feather-android` (ADR-007); address entry
+ * still blocks `javascript:`/`vbscript:` by default (FR-F3).
  */
 class MainActivity : Activity() {
 
@@ -61,98 +66,375 @@ class MainActivity : Activity() {
 
     private val tabs = mutableListOf<Tab>()
     private var activeIndex: Int = 0
+    private var space: String = "Personal"
 
-    private var tabStrip: LinearLayout? = null
-    private var addressField: EditText? = null
-    private var backButton: Button? = null
-    private var updateButton: Button? = null
+    // Views (reference-design chrome)
+    private var homeScroll: ScrollView? = null
+    private var readingTop: FrameLayout? = null
+    private var readingUrlTop: TextView? = null
     private var imageView: ImageView? = null
     private var noticeView: TextView? = null
+    private var homeSearchRow: FrameLayout? = null
+    private var readingFloatRow: LinearLayout? = null
+    private var readingUrlFloat: TextView? = null
+    private var addressField: EditText? = null
+    private var backBtn: ImageButton? = null
+    private var forwardBtn: ImageButton? = null
+    private var centerBtn: ImageButton? = null
+    private var tabsBadge: TextView? = null
+    private var spacesRowRef: LinearLayout? = null
     private var lastTouchRawY: Float? = null
 
     private val activeTab: Tab?
         get() = tabs.getOrNull(activeIndex)
 
+    private fun dp(v: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics,
+        ).toInt()
+
+    private fun text(
+        s: String,
+        size: Float,
+        color: Int = Color.parseColor("#1C1C1E"),
+        bold: Boolean = false,
+        serif: Boolean = false,
+    ): TextView = TextView(this).apply {
+        text = s
+        textSize = size
+        setTextColor(color)
+        typeface = when {
+            serif -> Typeface.create(Typeface.SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
+            bold -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            else -> Typeface.SANS_SERIF
+        }
+    }
+
+    private fun iconBtn(res: Int, desc: String, onClick: () -> Unit): ImageButton =
+        ImageButton(this).apply {
+            setImageResource(res)
+            contentDescription = desc
+            background = null
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setOnClickListener { onClick() }
+        }
+
+    // Placeholder affordance: not yet backed by an engine function.
+    private fun placeholder(what: String) {
+        Toast.makeText(this, "$what — coming soon", Toast.LENGTH_SHORT).show()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.navigationBarColor = Color.WHITE
+        window.statusBarColor = Color.WHITE
 
-        val root = LinearLayout(this).apply {
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#FBFBFC"))
+        }
+
+        // ---- Home screen (01) ----
+        homeScroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.parseColor("#FBFBFC"))
+        }
+        val home = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
         }
+        homeScroll?.addView(home)
+        root.addView(
+            homeScroll,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
 
-        // Tab strip (D3 minimal): chips + "+" new-tab button.
-        tabStrip = LinearLayout(this).apply {
+        // Top pills row: Personal ▾ | shield 32 Trackers Blocked | history
+        val pills = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        home.addView(pills)
+        val personalPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            background = resources.getDrawable(R.drawable.bg_pill, theme)
+            setPadding(dp(14), dp(7), dp(10), dp(7))
+            gravity = Gravity.CENTER_VERTICAL
         }
-        val tabScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(tabStrip)
+        personalPill.addView(text("Personal", 13f))
+        personalPill.addView(text(" ▾", 11f, Color.parseColor("#636366")))
+        personalPill.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Space")
+                .setItems(SPACES.toTypedArray()) { _, which ->
+                    selectSpace(SPACES[which])
+                }
+                .show()
         }
-        root.addView(tabScroll)
+        pills.addView(
+            personalPill,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = dp(8) },
+        )
+        val trackersPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = resources.getDrawable(R.drawable.bg_pill, theme)
+            setPadding(dp(12), dp(6), dp(14), dp(6))
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val shield = ImageView(this).apply {
+            setImageResource(R.drawable.ic_shield_placeholder)
+            val s = dp(16)
+            layoutParams = LinearLayout.LayoutParams(s, s)
+        }
+        trackersPill.addView(shield)
+        trackersPill.addView(text(" 32 Trackers Blocked", 13f))
+        trackersPill.setOnClickListener { placeholder("Tracker blocking") }
+        pills.addView(
+            trackersPill,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = dp(4) },
+        )
+        pills.addView(iconBtn(R.drawable.ic_history_placeholder, "History") {
+            placeholder("History")
+        })
 
-        // Address row (D2): back button, omnibox field, Go button.
-        backButton = Button(this).apply {
-            text = "‹ Back"
-            isEnabled = false
-            setOnClickListener { goBack() }
+        // Spaces chips
+        home.addView(text("Spaces", 15f, bold = true).apply {
+            setPadding(0, dp(20), 0, dp(10))
+        })
+        val spacesRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        home.addView(spacesRow)
+        buildSpacesRow(spacesRow)
+
+        // Pinned Sites 4x2 grid
+        home.addView(text("Pinned Sites", 15f, bold = true).apply {
+            setPadding(0, dp(24), 0, dp(12))
+        })
+        home.addView(buildPinnedGrid())
+
+        // Continue Reading / Recent
+        home.addView(text("Continue Reading / Recent", 15f, bold = true).apply {
+            setPadding(0, dp(24), 0, dp(6))
+        })
+        home.addView(
+            buildRecentRow(
+                "W", Color.parseColor("#000000"), true,
+                "The Evolution of Typography", "4m ago",
+                "https://en.wikipedia.org/wiki/Typography",
+            ),
+        )
+        home.addView(buildRecentRow("⚛", Color.parseColor("#149ECA"), false,
+            "React 19 Server Components", "2h ago", "https://react.dev/blog"))
+        home.addView(buildRecentRow("▦", Color.parseColor("#4A6FA5"), false,
+            "Web Standards in 2026", "Yesterday",
+            "https://developer.mozilla.org/"))
+
+        // ---- Bottom stack (shared): search/float row + nav row ----
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(6), dp(16), dp(6))
         }
+        root.addView(
+            bottom,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM,
+            ),
+        )
+
+        // Home search row: magnifier | Search or enter URL | mic | scan
+        homeSearchRow = FrameLayout(this).apply {
+            background = resources.getDrawable(R.drawable.bg_search, theme)
+            elevation = dp(2).toFloat()
+        }
+        val searchInner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), 0, dp(4), 0)
+        }
+        val searchIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_search)
+            val s = dp(20)
+            layoutParams = LinearLayout.LayoutParams(s, s)
+                .apply { marginStart = dp(8); marginEnd = dp(6) }
+        }
+        searchInner.addView(searchIcon)
         addressField = EditText(this).apply {
-            hint = "Type a URL or search"
+            hint = "Search or enter URL"
+            setHintTextColor(Color.parseColor("#8E8E93"))
+            textSize = 15f
+            setTextColor(Color.parseColor("#1C1C1E"))
+            background = null
             isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_GO or
-                EditorInfo.IME_FLAG_NO_ENTER_ACTION
+            imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_ENTER_ACTION
             setOnEditorActionListener { _, actionId, event ->
                 if (actionId == EditorInfo.IME_ACTION_GO ||
                     actionId == EditorInfo.IME_ACTION_DONE ||
                     actionId == EditorInfo.IME_ACTION_UNSPECIFIED &&
                     event?.keyCode == KeyEvent.KEYCODE_ENTER
                 ) {
-                    submitAddressBar()
-                    true
-                } else {
-                    false
-                }
+                    submitAddressBar(); true
+                } else false
             }
             setOnKeyListener { _, keyCode, event ->
                 if (keyCode == KeyEvent.KEYCODE_ENTER &&
                     event.action == KeyEvent.ACTION_DOWN
                 ) {
-                    submitAddressBar()
-                    true
-                } else {
-                    false
-                }
+                    submitAddressBar(); true
+                } else false
             }
         }
-        val goButton = Button(this).apply {
-            text = "Go"
-            setOnClickListener { submitAddressBar() }
-        }
-        val addressRow = LinearLayout(this).apply {
+        searchInner.addView(
+            addressField,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        searchInner.addView(iconBtn(R.drawable.ic_mic_placeholder, "Voice search") {
+            placeholder("Voice search")
+        })
+        searchInner.addView(iconBtn(R.drawable.ic_scan_placeholder, "Scan QR") {
+            placeholder("Scan QR")
+        })
+        homeSearchRow?.addView(searchInner)
+        bottom.addView(homeSearchRow)
+
+        // Reading floating bar: Aa | lock-less centered host + shield | share
+        readingFloatRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(backButton)
-            addView(
-                addressField,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-            )
-            addView(goButton)
+            gravity = Gravity.CENTER_VERTICAL
+            background = resources.getDrawable(R.drawable.bg_floatbar, theme)
+            elevation = dp(3).toFloat()
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = View.GONE
         }
-        root.addView(addressRow)
-
-        // Update button (M2 test leg): always visible so the owner can
-        // pull the latest CI/release build themselves. Shows the
-        // installed version; tapping checks GitHub for a newer release
-        // APK, falling back to the Actions builds page (CI artifacts)
-        // when no release APK is published yet.
-        updateButton = Button(this).apply {
-            text = "Update \u00b7 v" + currentVersionName()
-            setOnClickListener { checkForUpdate() }
+        val aaFloat = text("Aa", 15f).apply {
+            background = resources.getDrawable(R.drawable.bg_aa, theme)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener { placeholder("Reader settings") }
         }
-        root.addView(updateButton)
+        readingFloatRow?.addView(aaFloat)
+        val floatCenter = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        readingUrlFloat = text("", 14f).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { goHome() }
+        }
+        floatCenter.addView(readingUrlFloat)
+        val floatShield = ImageView(this).apply {
+            setImageResource(R.drawable.ic_shield_placeholder)
+            val s = dp(15)
+            layoutParams = LinearLayout.LayoutParams(s, s)
+                .apply { marginStart = dp(6) }
+        }
+        floatCenter.addView(floatShield)
+        floatCenter.setOnClickListener { goHome() }
+        readingFloatRow?.addView(
+            floatCenter,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        readingFloatRow?.addView(
+            iconBtn(R.drawable.ic_share_placeholder, "Share") { placeholder("Share") },
+        )
+        bottom.addView(readingFloatRow)
 
-        // Notice banner (FR-F3 + load errors): persistent until the next
-        // successful load or an explicit dismiss tap — never Toast-only,
-        // so a blocked/network failure is still visible on screenshot.
+        // Nav row: back | forward | center(grid/home) | tabs badge | dots
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, 0)
+        }
+        backBtn = iconBtn(R.drawable.ic_chevron_left_placeholder, "Back") { goBack() }
+        forwardBtn = iconBtn(R.drawable.ic_chevron_right_placeholder, "Forward") {
+            placeholder("Forward")
+        }
+        centerBtn = iconBtn(R.drawable.ic_grid_placeholder, "Home / tabs") {
+            if (isHome()) showTabSwitcher() else goHome()
+        }
+        val tabsWrap = FrameLayout(this).apply {
+            setOnClickListener { showTabSwitcher() }
+        }
+        val tabsIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_grid_placeholder)
+            visibility = View.GONE
+        }
+        tabsWrap.addView(tabsIcon)
+        tabsBadge = text("1", 12f, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = resources.getDrawable(R.drawable.bg_tabs_badge, theme)
+            val s = dp(26)
+            layoutParams = FrameLayout.LayoutParams(s, s, Gravity.CENTER)
+            setOnClickListener { showTabSwitcher() }
+        }
+        tabsWrap.addView(tabsBadge)
+        val dotsBtn = iconBtn(R.drawable.ic_dots_placeholder, "Menu") { showDotsMenu() }
+        val spacer = View(this)
+        nav.addView(backBtn, LinearLayout.LayoutParams(0, dp(44), 1f))
+        nav.addView(forwardBtn, LinearLayout.LayoutParams(0, dp(44), 1f))
+        nav.addView(centerBtn, LinearLayout.LayoutParams(0, dp(44), 1f))
+        nav.addView(tabsWrap, LinearLayout.LayoutParams(0, dp(44), 1f))
+        nav.addView(dotsBtn, LinearLayout.LayoutParams(0, dp(44), 1f))
+        bottom.addView(nav)
+
+        // ---- Reading top bar (02): lock + host ......... Aa ----
+        readingTop = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#FBFBFC"))
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            visibility = View.GONE
+        }
+        val topInner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val lock = ImageView(this).apply {
+            setImageResource(R.drawable.ic_lock)
+            val s = dp(14)
+            layoutParams = LinearLayout.LayoutParams(s, s)
+                .apply { marginEnd = dp(6) }
+        }
+        topInner.addView(lock)
+        readingUrlTop = text("", 13f, Color.parseColor("#636366"))
+        topInner.addView(readingUrlTop)
+        readingTop?.addView(topInner)
+        val aaTop = text("Aa", 12f).apply {
+            background = resources.getDrawable(R.drawable.bg_aa, theme)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setOnClickListener { placeholder("Reader settings") }
+        }
+        readingTop?.addView(aaTop, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.END or Gravity.CENTER_VERTICAL,
+        ))
+        root.addView(
+            readingTop,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP,
+            ),
+        )
+
+        // ---- Reading surface ----
+        imageView = ImageView(this).apply {
+            setOnTouchListener { _, event -> onPageTouch(event) }
+            visibility = View.GONE
+        }
+        root.addView(
+            imageView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        // Notice banner (FR-F3 + load errors), above the bottom stack.
         noticeView = TextView(this).apply {
             textSize = 14f
             setTextColor(Color.parseColor("#B00020"))
@@ -161,28 +443,16 @@ class MainActivity : Activity() {
             visibility = View.GONE
             setOnClickListener { hideNotice() }
         }
-        root.addView(noticeView)
-
-        // Page surface (M1): engine frames are blitted here.
-        imageView = ImageView(this).apply {
-            setOnTouchListener { _, event -> onPageTouch(event) }
-        }
         root.addView(
-            imageView,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
-            ),
+            noticeView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM,
+            ).apply { bottomMargin = dp(122) },
         )
         setContentView(root)
 
-        // System Back (D1/FR-C4): the framework predictive-back
-        // dispatcher (API 33+) is the modern path for this plain
-        // Activity host — AndroidX `OnBackPressedCallback`/
-        // `onBackPressedDispatcher` do not exist without AndroidX.
-        // dispatchKeyEvent + onBackPressed below cover the
-        // legacy/EMUI paths where the callback may not fire.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -191,8 +461,203 @@ class MainActivity : Activity() {
                 },
             )
         }
-
         openTab()
+    }
+
+    // --- Home building blocks ------------------------------------------
+
+    private fun selectSpace(name: String) {
+        space = name
+        rebuildSpacesRow()
+        if (name != "Personal") placeholder("$name space")
+    }
+
+    private fun rebuildSpacesRow() {
+        val row = spacesRowRef ?: return
+        row.removeAllViews()
+        buildSpacesRow(row)
+    }
+
+    private fun buildSpacesRow(row: LinearLayout) {
+        spacesRowRef = row
+        for (name in SPACES) {
+            val selected = name == space
+            val chip = TextView(this).apply {
+                text = name
+                textSize = 13f
+                setTextColor(
+                    if (selected) Color.parseColor("#2F5D8A") else Color.parseColor("#1C1C1E"),
+                )
+                background = resources.getDrawable(
+                    if (selected) R.drawable.bg_chip_selected else R.drawable.bg_chip, theme,
+                )
+                setPadding(dp(16), dp(7), dp(16), dp(7))
+                setOnClickListener { selectSpace(name) }
+            }
+            row.addView(
+                chip,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = dp(8) },
+            )
+        }
+    }
+
+    private fun pinnedTile(
+        glyph: String, label: String, url: String, color: Int, serif: Boolean = false,
+    ): View {
+        val cell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp(2), dp(4), dp(8))
+        }
+        val box = TextView(this).apply {
+            text = glyph
+            textSize = 20f
+            setTextColor(color)
+            gravity = Gravity.CENTER
+            typeface = if (serif) {
+                Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            } else {
+                Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            background = resources.getDrawable(R.drawable.bg_tile, theme)
+            val s = dp(52)
+            layoutParams = LinearLayout.LayoutParams(s, s)
+        }
+        cell.addView(box)
+        cell.addView(text(label, 9f, Color.parseColor("#636366"), bold = true).apply {
+            setPadding(0, dp(5), 0, 0)
+            gravity = Gravity.CENTER
+        })
+        cell.setOnClickListener { loadUrlDirect(url) }
+        return cell
+    }
+
+    private fun buildPinnedGrid(): View {
+        val grid = GridLayout(this).apply {
+            columnCount = 4
+            rowCount = 2
+            useDefaultMargins = false
+        }
+        val ink = Color.parseColor("#1C1C1E")
+        val tiles = listOf(
+            pinnedTile("W", "WIKIPEDIA", "https://en.wikipedia.org/", ink, serif = true),
+            pinnedTile("G", "GITHUB", "https://github.com/", ink),
+            pinnedTile("≣", "SUBSTACK", "https://substack.com/", Color.parseColor("#FF6719")),
+            pinnedTile("N", "NOTION", "https://www.notion.so/", ink, serif = true),
+            pinnedTile("T", "NYTIMES", "https://www.nytimes.com/", ink, serif = true),
+            pinnedTile("M", "MDN", "https://developer.mozilla.org/", ink),
+            pinnedTile("▶", "YOUTUBE", "https://www.youtube.com/", Color.parseColor("#FF0033")),
+            pinnedTile("F", "FIGMA", "https://www.figma.com/", Color.parseColor("#1E1E1E")),
+        )
+        tiles.forEach { tile ->
+            tile.layoutParams = GridLayout.LayoutParams().apply {
+                width = 0
+                height = ViewGroup.LayoutParams.WRAP_CONTENT
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+            }
+            grid.addView(tile)
+        }
+        return grid
+    }
+
+    private fun buildRecentRow(
+        glyph: String, color: Int, serif: Boolean,
+        title: String, whenText: String, url: String,
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(10), dp(2), dp(10))
+            setOnClickListener { loadUrlDirect(url) }
+        }
+        row.addView(text(glyph, 18f, color, bold = true, serif = serif).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                dp(30), ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        })
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(text(title, 14f))
+        col.addView(text(whenText, 12f, Color.parseColor("#8E8E93")))
+        row.addView(col)
+        return row
+    }
+
+    private fun loadUrlDirect(url: String) {
+        val tab = activeTab ?: return
+        if (url == tab.url) {
+            updateChrome()
+            return
+        }
+        tab.history.add(tab.url)
+        loadIntoTab(tab, url)
+    }
+
+    // --- Chrome state (home vs reading) ---------------------------------
+
+    private fun isHome(): Boolean {
+        val tab = activeTab ?: return true
+        return tab.url == HOME_URL || tab.url.isBlank()
+    }
+
+    private fun updateChrome() {
+        val home = isHome()
+        homeScroll?.visibility = if (home) View.VISIBLE else View.GONE
+        imageView?.visibility = if (home) View.GONE else View.VISIBLE
+        readingTop?.visibility = if (home) View.GONE else View.VISIBLE
+        homeSearchRow?.visibility = if (home) View.VISIBLE else View.GONE
+        readingFloatRow?.visibility = if (home) View.GONE else View.VISIBLE
+        centerBtn?.setImageResource(
+            if (home) R.drawable.ic_grid_placeholder else R.drawable.ic_home_placeholder,
+        )
+        updateBackButton()
+        refreshReadingUrls()
+        tabsBadge?.text = tabs.size.toString()
+    }
+
+    private fun hostOf(url: String): String = try {
+        Uri.parse(url).host ?: url
+    } catch (e: Exception) {
+        url
+    }
+
+    private fun refreshReadingUrls() {
+        val tab = activeTab ?: return
+        val host = hostOf(tab.url)
+        readingUrlTop?.text = host
+        readingUrlFloat?.text = host
+    }
+
+    // --- Tabs / tab switcher (badge + grid) ----------------------------
+
+    private fun showTabSwitcher() {
+        if (tabs.isEmpty()) return
+        val labels = tabs.mapIndexed { i, t ->
+            val here = if (i == activeIndex) " •" else ""
+            "${t.title.ifBlank { t.url }}$here"
+        }.toMutableList().apply { add("+ New tab") }
+        AlertDialog.Builder(this)
+            .setTitle("Tabs (${tabs.size})")
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which == tabs.lastIndex) openTab() else selectTab(which)
+            }
+            .setNegativeButton("Close tab") { _, _ ->
+                if (tabs.size > 1) closeTab(activeIndex)
+            }
+            .show()
+    }
+
+    private fun showDotsMenu() {
+        AlertDialog.Builder(this)
+            .setTitle("Feather")
+            .setItems(
+                arrayOf("Check for updates · v" + currentVersionName(), "New tab"),
+            ) { _, which ->
+                if (which == 0) checkForUpdate() else openTab()
+            }
+            .show()
     }
 
     // --- Tabs (D3 minimal leg) -------------------------------------------
@@ -209,9 +674,7 @@ class MainActivity : Activity() {
         activeIndex = tabs.lastIndex
         nativeLoadHtml(handle, HOME_HTML)
         syncTab(tab)
-        rebuildTabStrip()
-        syncAddressBar()
-        updateBackButton()
+        updateChrome()
         render()
     }
 
@@ -228,53 +691,15 @@ class MainActivity : Activity() {
             index == activeIndex -> index.coerceAtMost(tabs.lastIndex)
             else -> activeIndex
         }
-        rebuildTabStrip()
-        syncAddressBar()
-        updateBackButton()
+        updateChrome()
         render()
     }
 
     private fun selectTab(index: Int) {
         if (tabs.getOrNull(index) == null || index == activeIndex) return
         activeIndex = index
-        rebuildTabStrip()
-        syncAddressBar()
-        updateBackButton()
+        updateChrome()
         render()
-    }
-
-    private fun rebuildTabStrip() {
-        val strip = tabStrip ?: return
-        strip.removeAllViews()
-        tabs.forEachIndexed { index, tab ->
-            val isActive = index == activeIndex
-            val chip = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setBackgroundColor(
-                    if (isActive) Color.parseColor("#D8D8D8") else Color.TRANSPARENT,
-                )
-                setPadding(24, 12, 8, 12)
-            }
-            val label = TextView(this).apply {
-                text = tab.title.ifBlank { tab.url }
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                maxLines = 1
-                setOnClickListener { selectTab(index) }
-            }
-            val close = TextView(this).apply {
-                text = "  ×"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                setOnClickListener { closeTab(index) }
-            }
-            chip.addView(label)
-            chip.addView(close)
-            strip.addView(chip)
-        }
-        val newTab = Button(this).apply {
-            text = "+"
-            setOnClickListener { openTab() }
-        }
-        strip.addView(newTab)
     }
 
     // --- Address bar (D2) + dangerous-URL rule (FR-F3) ------------------
@@ -282,15 +707,12 @@ class MainActivity : Activity() {
     private fun submitAddressBar() {
         val tab = activeTab ?: return
         val raw = addressField?.text?.toString().orEmpty()
-        // Dismiss keyboard + focus first so the load is visible (and a
-        // stuck IME cannot swallow the submission on some keyboards).
         addressField?.clearFocus()
         val imm =
             getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         addressField?.windowToken?.let { imm?.hideSoftInputFromWindow(it, 0) }
         val normalized = normalizeUrl(raw)
         if (normalized == null) {
-            // FR-F3: dangerous schemes are blocked by default, visibly.
             showNotice("Blocked dangerous URL — javascript:/vbscript: URLs are not loaded.")
             syncAddressBar()
             return
@@ -304,8 +726,6 @@ class MainActivity : Activity() {
     private fun showNotice(message: String) {
         noticeView?.text = message
         noticeView?.visibility = View.VISIBLE
-        // Keep the Toast too for the pre-navigation moment; the banner
-        // is the durable signal.
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
@@ -342,8 +762,6 @@ class MainActivity : Activity() {
         if (url.isEmpty()) return
         val rc = nativeLoadUrl(tab.handle, url)
         if (rc != 0) {
-            // Trust the typed/normalized URL so the address bar shows
-            // what was attempted (syncTab only adopts engine URLs).
             tab.url = url
             when (rc) {
                 RC_BLOCKED -> showNotice("Blocked dangerous URL — javascript:/vbscript: URLs are not loaded.")
@@ -353,34 +771,24 @@ class MainActivity : Activity() {
             }
             if (tab === activeTab) {
                 syncAddressBar()
-                updateBackButton()
-                rebuildTabStrip()
+                updateChrome()
                 render()
             }
             return
         }
         hideNotice()
         syncTab(tab)
-        // Engine loads keep the requested URL as current_url before
-        // fetch on the http path; adopt the normalized target if the
-        // engine has not (e.g. immediate failure page).
         if (tab.url.isBlank() || tab.url == HOME_URL) {
             tab.url = url
         }
         if (tab === activeTab) {
             syncAddressBar()
-            updateBackButton()
-            rebuildTabStrip()
+            updateChrome()
             render()
         }
     }
 
-    // --- Update check (M2 test leg) --------------------------------------
-    // Owner-driven: tap Update -> check the latest GitHub release for an
-    // APK newer than the installed versionName -> open its download in
-    // the system browser (Android installs it). No release/APK yet
-    // (current state) -> open the Actions page, where CI uploads the
-    // latest test APK artifact (feather-android-lib-<sha>).
+    // --- Update check (M2 test leg, now in dots menu) ------------------
 
     private fun currentVersionName(): String = try {
         @Suppress("DEPRECATION")
@@ -390,9 +798,7 @@ class MainActivity : Activity() {
     }
 
     private fun checkForUpdate() {
-        val button = updateButton ?: return
-        button.isEnabled = false
-        button.text = "Checking for updates\u2026"
+        Toast.makeText(this, "Checking for updates…", Toast.LENGTH_SHORT).show()
         Thread {
             var latestTag: String? = null
             var downloadUrl: String? = null
@@ -429,12 +835,10 @@ class MainActivity : Activity() {
             val tag = latestTag
             val apk = downloadUrl
             runOnUiThread {
-                button.isEnabled = true
-                button.text = "Update \u00b7 v" + currentVersionName()
                 when {
                     apk != null && tag != null && isNewer(tag, currentVersionName()) -> {
                         Toast.makeText(
-                            this, "Update $tag found \u2014 opening download", Toast.LENGTH_LONG,
+                            this, "Update $tag found — opening download", Toast.LENGTH_LONG,
                         ).show()
                         openExternal(apk)
                     }
@@ -446,7 +850,7 @@ class MainActivity : Activity() {
                     else -> {
                         Toast.makeText(
                             this,
-                            "No release APK yet \u2014 opening latest CI build",
+                            "No release APK yet — opening latest CI build",
                             Toast.LENGTH_LONG,
                         ).show()
                         openExternal(
@@ -491,8 +895,6 @@ class MainActivity : Activity() {
             null
         }
         if (previous != null && previous.isNotBlank()) {
-            // Engine history is reload-only in v1 (FR-C4); the shell
-            // stack makes Back return to the previous entered URL.
             if (nativeLoadUrl(tab.handle, previous) == 0) {
                 syncTab(tab)
             } else {
@@ -500,8 +902,20 @@ class MainActivity : Activity() {
             }
         }
         syncAddressBar()
-        updateBackButton()
-        rebuildTabStrip()
+        updateChrome()
+        render()
+    }
+
+    private fun goHome() {
+        val tab = activeTab ?: return
+        if (!tab.url.equals(HOME_URL, ignoreCase = true)) {
+            tab.history.add(tab.url)
+        }
+        nativeLoadHtml(tab.handle, HOME_HTML)
+        tab.url = HOME_URL
+        tab.title = "New tab"
+        syncAddressBar()
+        updateChrome()
         render()
     }
 
@@ -512,6 +926,11 @@ class MainActivity : Activity() {
             goBack()
             return true
         }
+        // Reading -> home is one more consumed back step (reference UX).
+        if (!isHome()) {
+            goHome()
+            return true
+        }
         return false
     }
 
@@ -519,8 +938,6 @@ class MainActivity : Activity() {
         if (event.action == KeyEvent.ACTION_DOWN &&
             event.keyCode == KeyEvent.KEYCODE_BACK
         ) {
-            // IME-shown first press hides the keyboard and never reaches
-            // onBackPressed; consume the follow-up press here too.
             if (handleSystemBack()) return true
         }
         return super.dispatchKeyEvent(event)
@@ -531,7 +948,9 @@ class MainActivity : Activity() {
 
     private fun updateBackButton() {
         val tab = activeTab
-        backButton?.isEnabled = tab != null && canGoBack(tab)
+        val can = tab != null && canGoBack(tab)
+        backBtn?.isEnabled = can
+        backBtn?.alpha = if (can) 1f else 0.3f
     }
 
     @Suppress("DEPRECATION")
@@ -546,8 +965,6 @@ class MainActivity : Activity() {
     private fun onPageTouch(event: MotionEvent): Boolean {
         val tab = activeTab ?: return false
         when (event.actionMasked) {
-            // Claim DOWN so the framework keeps routing MOVE/UP to this
-            // listener; returning false here drops the whole gesture.
             MotionEvent.ACTION_DOWN -> {
                 lastTouchRawY = event.rawY
                 return true
@@ -556,7 +973,6 @@ class MainActivity : Activity() {
                 val last = lastTouchRawY
                 lastTouchRawY = event.rawY
                 if (last != null) {
-                    // Finger up = content up: negated raw delta.
                     nativeTouchScroll(tab.handle, (last - event.rawY).toInt())
                     render()
                 }
@@ -570,6 +986,9 @@ class MainActivity : Activity() {
     private fun render() {
         val tab = activeTab ?: return
         if (tab.handle == 0L) return
+        // Home screen is native views; the engine surface only renders
+        // while a page is shown (reading state).
+        if (isHome()) return
         val w = imageView?.width?.takeIf { it > 0 } ?: 360
         val h = imageView?.height?.takeIf { it > 0 } ?: 640
         val buffer = ByteArray(w * h * 4)
@@ -618,8 +1037,6 @@ class MainActivity : Activity() {
     }
 
     // --- JNI seam (mobile/feather-android, ADR-007) -----------------------
-    // Public feather-webview API only: create/load_html/load_url/
-    // go_back/can_go_back/current_url/title/touch_scroll/pause/render.
 
     private external fun nativeCreate(width: Int, height: Int): Long
     private external fun nativeLoadHtml(handle: Long, html: String): Int
@@ -639,6 +1056,8 @@ class MainActivity : Activity() {
         private const val RC_BLOCKED = -6
         private const val RC_NET = -7
         private const val RC_INVALID = -8
+
+        private val SPACES = listOf("Personal", "Research", "Reading", "Work")
 
         private const val HOME_URL = "about:blank"
         private const val HOME_HTML =
