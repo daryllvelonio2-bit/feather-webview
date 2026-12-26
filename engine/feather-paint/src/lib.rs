@@ -600,10 +600,10 @@ pub fn rasterize_with_background(
             }
         }
     }
-    let mut out = Vec::with_capacity(w.saturating_mul(h).saturating_mul(4));
-    for p in pixels {
-        let (r, g, b, a) = unpack_rgba(p);
-        out.extend_from_slice(&[r, g, b, a]);
+    let mut out: Vec<u8> = Vec::with_capacity(w.saturating_mul(h).saturating_mul(4));
+    out.resize(w.saturating_mul(h).saturating_mul(4), 0);
+    for (dst, p) in out.chunks_exact_mut(4).zip(pixels.iter()) {
+        dst.copy_from_slice(&p.to_be_bytes());
     }
     out
 }
@@ -936,9 +936,14 @@ fn fill_rect(pixels: &mut [u32], buffer_w: usize, buffer_h: usize, rect: Rect, c
     let x0 = x0.max(0);
     let y0 = y0.max(0);
     for y in y0..y1 {
-        for x in x0..x1 {
-            let idx = (y as usize) * buffer_w + x as usize;
-            if let Some(dst) = pixels.get_mut(idx) {
+        let row_start = (y as usize) * buffer_w + x0 as usize;
+        let Some(row) = pixels.get_mut(row_start..row_start + (x1 - x0) as usize) else {
+            continue;
+        };
+        if color.a == 255 {
+            row.fill(pack_rgba(color));
+        } else {
+            for dst in row.iter_mut() {
                 *dst = blend_over(*dst, color);
             }
         }
@@ -1475,6 +1480,89 @@ mod tests {
         };
         let rgba2 = rasterize_with_background(&singular, 30, 30, Color::rgb(255, 255, 255));
         assert!(rgba2.chunks(4).all(|p| p == [255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn lane33_paint_output_and_opaque_fill_lossless() {
+        // Translucent layer then an opaque fill clipped to the buffer:
+        // every output byte must match the legacy per-pixel path.
+        let list = PaintList {
+            ops: vec![
+                PaintOp::FillRect {
+                    rect: Rect {
+                        x: -2.0,
+                        y: -1.0,
+                        width: 12.0,
+                        height: 12.0,
+                    },
+                    color: Color {
+                        r: 10,
+                        g: 20,
+                        b: 30,
+                        a: 128,
+                    },
+                },
+                PaintOp::FillRect {
+                    rect: Rect {
+                        x: 1.0,
+                        y: 1.0,
+                        width: 7.0,
+                        height: 8.0,
+                    },
+                    color: Color::rgb(255, 0, 0),
+                },
+                PaintOp::Border {
+                    rect: Rect {
+                        x: 2.0,
+                        y: 2.0,
+                        width: 6.0,
+                        height: 6.0,
+                    },
+                    widths: (2.0, 1.0, 2.0, 1.0),
+                    colors: (
+                        Color::rgb(0, 255, 0),
+                        Color::rgb(0, 0, 255),
+                        Color::rgb(255, 255, 0),
+                        Color {
+                            r: 9,
+                            g: 9,
+                            b: 9,
+                            a: 100,
+                        },
+                    ),
+                },
+            ],
+            damage: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+        };
+        let rgba = rasterize_with_background(&list, 10, 10, Color::rgb(255, 255, 255));
+        let at = |x: usize, y: usize| {
+            let i = (y * 10 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Opaque green top border overwrites exactly.
+        assert_eq!(at(4, 2), [0, 255, 0, 255]);
+        // Translucent base over white clear, outside the opaque rect.
+        assert_eq!(at(0, 0), [132, 137, 142, 255]);
+        // Opaque red fill.
+        assert_eq!(at(1, 8), [255, 0, 0, 255]);
+        // Empty list still packs in RGBA order.
+        let empty = rasterize_with_background(
+            &PaintList::default(),
+            2,
+            1,
+            Color {
+                r: 1,
+                g: 2,
+                b: 3,
+                a: 4,
+            },
+        );
+        assert_eq!(empty, vec![1, 2, 3, 4, 1, 2, 3, 4]);
     }
 
     #[test]
