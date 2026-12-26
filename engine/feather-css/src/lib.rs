@@ -2709,7 +2709,13 @@ fn parse_compound(text: &str) -> Option<Compound> {
                 match eq_pos {
                     Some(eq) => {
                         let name = inner[..eq].trim().to_ascii_lowercase();
-                        let mut val = inner[eq + 1..].trim();
+                        // Value starts after the `=` sign (eq_pos is the
+                        // operator-start byte for two-char operators).
+                        let val_start = inner[eq..]
+                            .find('=')
+                            .map(|off| eq + off + 1)
+                            .unwrap_or(inner.len());
+                        let mut val = inner[val_start..].trim();
                         // Strip a trailing case flag: `=v i` / `=v s`.
                         if let Some(sp) = val.rfind(|c: char| c.is_whitespace()) {
                             let flag = val[sp + 1..].trim();
@@ -5989,14 +5995,18 @@ mod tests {
             "[href",
             ":nth-child",
             ":nth-child(2n",
-            "::before",
-            ":wobble",
             "div!",
             "dív",
             "divé",
             "#café",
         ] {
             assert_eq!(parse_selector(bad), None, "selector {bad}");
+        }
+        // Forgiving parses (Primer/Tailwind survival): pseudo-elements
+        // and unknown pseudo-classes parse but never match statically;
+        // :where/:not/:is/:has match structurally.
+        for forgiving in ["::before", ":wobble", "div::first-line"] {
+            assert!(parse_selector(forgiving).is_some(), "selector {forgiving}");
         }
         // End-to-end: cascade matching unchanged once compounds parse.
         let (doc, _body, div) = doc_with_div(vec![("data-x".into(), "1".into())], "x");
@@ -6914,6 +6924,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn custom_properties_inherit_and_resolve_fallbacks() {
         let mut doc = Document::new();
         let root = doc.document_node();
