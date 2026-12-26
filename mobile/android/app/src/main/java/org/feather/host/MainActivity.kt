@@ -1679,9 +1679,22 @@ class MainActivity : Activity() {
                     imageView?.getLocationOnScreen(loc)
                     val sx = downX
                     val sy = downY
-                    val url = nativeLinkAt(tab.handle, sx, sy)
-                    if (!url.isNullOrBlank()) {
-                        navigateLink(url)
+                    engineExec.execute {
+                        if (tab.destroyed || tab.loading) return@execute
+                        val url = synchronized(tab.engineLock) {
+                            if (tab.destroyed) null else nativeTapAt(tab.handle, sx, sy)
+                        }
+                        runOnUiThread {
+                            if (tab.destroyed) return@runOnUiThread
+                            if (!url.isNullOrBlank()) {
+                                navigateLink(url)
+                            } else {
+                                syncTab(tab)
+                                syncAddressBar()
+                                updateChrome()
+                                render()
+                            }
+                        }
                     }
                 }
             }
@@ -2019,6 +2032,7 @@ class MainActivity : Activity() {
     private external fun nativeRender(handle: Long): ByteArray?
     private external fun nativeImeCommit(handle: Long, text: String): Int
     private external fun nativeLinkAt(handle: Long, x: Float, y: Float): String?
+    private external fun nativeTapAt(handle: Long, x: Float, y: Float): String?
     private external fun nativeSetTextScale(handle: Long, scale: Float): Int
     private external fun nativeSetZoom(handle: Long, scale: Float): Int
     private external fun nativeGetZoom(handle: Long): Float

@@ -591,7 +591,9 @@ fn layout_block_ctx(
     let content_y = y + mar.0 + border.0 + pad.0;
 
     let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
-    let kind = if is_flex {
+    let is_grid = matches!(style.display, Display::Grid | Display::InlineGrid);
+    let is_table_row = style.display == Display::TableRow;
+    let kind = if is_flex || is_grid || is_table_row {
         BoxKind::Flex
     } else {
         BoxKind::Block
@@ -608,6 +610,32 @@ fn layout_block_ctx(
             content_y,
             content_w,
             explicit_h,
+            viewport_h,
+            viewport_w,
+            &mut children,
+        )
+    } else if is_grid {
+        layout_grid(
+            doc,
+            styles,
+            id,
+            style,
+            content_x,
+            content_y,
+            content_w,
+            viewport_h,
+            viewport_w,
+            &mut children,
+        )
+    } else if is_table_row {
+        layout_table_row(
+            doc,
+            styles,
+            id,
+            style,
+            content_x,
+            content_y,
+            content_w,
             viewport_h,
             viewport_w,
             &mut children,
@@ -1048,7 +1076,15 @@ fn layout_block_children(
                 }
                 let is_block = matches!(
                     child_ref.display,
-                    Display::Block | Display::Flex | Display::InlineFlex | Display::InlineBlock
+                    Display::Block
+                        | Display::Flex
+                        | Display::InlineFlex
+                        | Display::InlineBlock
+                        | Display::Grid
+                        | Display::InlineGrid
+                        | Display::Table
+                        | Display::TableRow
+                        | Display::TableCell
                 );
                 if is_block {
                     flush_inline(
@@ -1251,6 +1287,131 @@ fn outer_main_of(item: &FlexItem<'_>) -> f32 {
 
 /// Flexbox layout: row/column, wrap, justify-content, align-items/self,
 /// grow/shrink/basis. Returns content height.
+#[allow(clippy::too_many_arguments)]
+fn layout_grid(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    parent_id: NodeId,
+    parent_style: &ComputedStyle,
+    content_x: f32,
+    content_y: f32,
+    content_w: f32,
+    viewport_h: f32,
+    viewport_w: f32,
+    children: &mut Vec<LayoutBox>,
+) -> f32 {
+    let elems: Vec<NodeId> = doc
+        .children_of(parent_id)
+        .iter()
+        .copied()
+        .filter(|&cid| {
+            matches!(doc.node(cid).map(|n| &n.data), Ok(NodeData::Element(_)))
+                && styles
+                    .get(&cid)
+                    .map(|s| s.display != Display::None)
+                    .unwrap_or(true)
+        })
+        .collect();
+    if elems.is_empty() {
+        return 0.0;
+    }
+    let cols = parent_style.grid_columns.max(1).min(elems.len());
+    let col_gap = len_px(
+        parent_style.column_gap,
+        parent_style.font_size,
+        content_w,
+        viewport_h,
+        viewport_w,
+    )
+    .max(0.0);
+    let row_gap = len_px(
+        parent_style.row_gap,
+        parent_style.font_size,
+        viewport_h,
+        viewport_h,
+        viewport_w,
+    )
+    .max(0.0);
+    let total_gap = col_gap * cols.saturating_sub(1) as f32;
+    let col_w = ((content_w - total_gap) / cols as f32).max(1.0);
+    let mut y = content_y;
+    for chunk in elems.chunks(cols) {
+        let mut row_h = 0.0f32;
+        for (idx, &cid) in chunk.iter().enumerate() {
+            let cs = styles.get(&cid).cloned().unwrap_or_default();
+            let mut item_style = cs;
+            item_style.width = Length::Px(col_w);
+            let x = content_x + idx as f32 * (col_w + col_gap);
+            let b = layout_block(
+                doc,
+                styles,
+                cid,
+                &item_style,
+                x,
+                y,
+                col_w,
+                viewport_h,
+                viewport_w,
+            );
+            row_h = row_h.max(b.rect.height);
+            children.push(b);
+        }
+        y += row_h + row_gap;
+    }
+    (y - content_y - row_gap).max(0.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_table_row(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    parent_id: NodeId,
+    _parent_style: &ComputedStyle,
+    content_x: f32,
+    content_y: f32,
+    content_w: f32,
+    viewport_h: f32,
+    viewport_w: f32,
+    children: &mut Vec<LayoutBox>,
+) -> f32 {
+    let cells: Vec<NodeId> = doc
+        .children_of(parent_id)
+        .iter()
+        .copied()
+        .filter(|&cid| {
+            matches!(doc.node(cid).map(|n| &n.data), Ok(NodeData::Element(_)))
+                && styles
+                    .get(&cid)
+                    .map(|s| s.display != Display::None)
+                    .unwrap_or(true)
+        })
+        .collect();
+    if cells.is_empty() {
+        return 0.0;
+    }
+    let cell_w = (content_w / cells.len() as f32).max(1.0);
+    let mut row_h = 0.0f32;
+    for (idx, &cid) in cells.iter().enumerate() {
+        let mut cell_style = styles.get(&cid).cloned().unwrap_or_default();
+        cell_style.width = Length::Px(cell_w);
+        let x = content_x + idx as f32 * cell_w;
+        let b = layout_block(
+            doc,
+            styles,
+            cid,
+            &cell_style,
+            x,
+            content_y,
+            cell_w,
+            viewport_h,
+            viewport_w,
+        );
+        row_h = row_h.max(b.rect.height);
+        children.push(b);
+    }
+    row_h
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_flex(
     doc: &Document,

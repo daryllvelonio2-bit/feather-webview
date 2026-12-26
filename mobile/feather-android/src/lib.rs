@@ -299,6 +299,34 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeTapAt(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    x: jfloat,
+    y: jfloat,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &mut *(handle as *mut HostState) };
+        let Some(webview) = state.webview.as_mut() else {
+            return std::ptr::null_mut();
+        };
+        let Some(url) = webview.tap_at(x, y) else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(url) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeLinkAt(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
