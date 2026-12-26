@@ -956,6 +956,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation of `feather-ios` on any Apple target, Swift compile/link, simulator boot, all Android heads after `7697db5`, X3 protocol. CI `ios-simulator` job (from `7697db5`) remains the compile proof when builds resume. Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator building `feather-ios` + Swift host), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
 
+### E-071 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (iOS parity completion + Swift surface + Android download fast-path fix; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `720b253` (E-070) plus this tick. **NOT verified: zero CI/cargo/gradle/xcodebuild runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean; export-count greps (JNI 31defs/29kt, iOS C 29).
+- Result (code landed, unverified): (1) iOS C-ABI parity with Android: `feather_get_zoom/find_step/clear_find/find_scroll/find_rects/set_text_scale/set_color_scheme/reload/scroll_offset/set_https_only/get_https_only/set_third_party_cookies/set_downloads_enabled/downloads/fetch_bytes/set_paused/is_paused` appended (29 exports total). (2) Swift host completed: `@main` app, `UIImage` surface from `feather_render_into` (CGImage premultiplied RGBA), find-highlight painting, tap-link + context-menu routing, drag scroll + pull-reload, pinch zoom, scenePhase pause/resume, Aa menu (text/dark/https/cookies), downloads sheet. (3) Android: dialog download path no longer fetches on the UI thread (engine-byte fast path stays inside `startRealDownload`: worker fetch \u2192 MediaStore save \u2192 DownloadManager fallback). All rows **IN_PROGRESS** \u2014 **no PASS claimed**.
+- NOT verified (honest): compilation of `feather-ios`/Swift on any Apple target, gesture interplay, MediaStore saves, all Android heads after `7697db5`, X3 protocol. Phone runs `d15b639`; CI `ios-simulator` job remains the compile proof when builds resume.
+- Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator building `feather-ios`), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |

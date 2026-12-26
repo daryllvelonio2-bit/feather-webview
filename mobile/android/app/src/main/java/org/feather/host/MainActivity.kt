@@ -1021,14 +1021,10 @@ class MainActivity : Activity() {
                             .setNegativeButton("Cancel", null)
                             .show()
                     } else {
-                        val bytes = nativeFetchBytes(tab.handle, url)
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            // Engine-fetched small body: save via DownloadManager
-                            // for uniform handling (bytes prove reachability).
-                            startRealDownload(url, name)
-                        } else {
-                            startRealDownload(url, name)
-                        }
+                        // Engine-byte fast path runs inside startRealDownload
+                        // (worker thread + MediaStore save; DownloadManager
+                        // fallback for oversize/failed fetches).
+                        startRealDownload(url, name)
                     }
                 }
             }
