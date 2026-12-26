@@ -973,6 +973,10 @@ impl HttpCache {
     /// when it carries a validator) so the caller can revalidate
     /// it right after; all other stale entries for the URL are
     /// dropped. Returns `None` on miss / any bypass rule.
+    /// Lane 59: test-only string-key form — production goes through
+    /// `get_url` so no fragment key string is built; the pin test
+    /// keeps this form live as the equivalence oracle.
+    #[cfg(test)]
     fn get(&mut self, url: &str, request_headers: &[(String, String)]) -> Option<Response> {
         self.get_matching(&|final_url| final_url == url, request_headers)
     }
@@ -1081,6 +1085,9 @@ impl HttpCache {
     /// borrowed-validators the caller needs to arm the conditional;
     /// this full-clone peek remains only for the `304` serve path,
     /// which consumes the stored body/headers/status on a hit.
+    /// Lane 59: production goes through `peek_stale_url`; this
+    /// string-key form is `#[cfg(test)]` (pin-test oracle only).
+    #[cfg(test)]
     fn peek_stale(&self, url: &str, request_headers: &[(String, String)]) -> Option<Response> {
         if !self.enabled() || cache_request_no_store(request_headers) {
             return None;
@@ -1123,6 +1130,9 @@ impl HttpCache {
     /// validated entry matches (exactly the `peek_stale` predicate).
     /// A validator that is blank after trim is not returned, mirroring
     /// `has_validator` (peek requires a non-empty validator).
+    /// Lane 59: production goes through `peek_stale_validator_url`;
+    /// this string-key form is `#[cfg(test)]` (pin-test oracle only).
+    #[cfg(test)]
     fn peek_stale_validator(
         &self,
         url: &str,
