@@ -38,6 +38,23 @@ RELEASE.md.
   unchanged) / X3 stay as-is — X3 IN_PROGRESS, no PASS claimed.
   CI-only verification (no local builds per AGENTS.md §2.2;
   `cargo fmt` only).
+- **X3 CSS stylesheet/@keyframes scanner borrowed-slice leg (lane 40, lane40-perf-usability, IN_PROGRESS — pending CI, E-042):**
+  `parse_stylesheet_with_scheme_and_contrast` and `parse_keyframes_block`
+  in `feather-css` no longer collect the whole sheet/block into a
+  `Vec<char>` (one `char` per byte-ish of every stylesheet at parse
+  time) and re-collect every prelude/selector/declaration slice into
+  an owned `String`: they scan in place on byte offsets and borrow
+  each slice (ASCII delimiters can never occur inside a multi-byte
+  scalar, so every slice lands on a char boundary; Unicode-whitespace
+  skipping decodes one `char` at a time only while it is whitespace).
+  `@media`/`@keyframes` gating, nesting-aware block matching,
+  unknown/semicolon at-rule skipping, stray-`}` recovery,
+  unterminated-block tolerance, keyframe stop sorting, and
+  multibyte selector/value content are byte-identical (FR-A2/FR-A9,
+  FR-X2 lossless; pin test
+  `lane40_stylesheet_scanner_borrowed_slices_lossless`). Rows A9/X3
+  stay IN_PROGRESS — no PASS claimed. CI-only verification (no local
+  builds per AGENTS.md §2.2; `cargo fmt` only).
 - **X3 CSS selector/value tokenizer borrowed-range leg (lane 35, perf/lane35-fresh, IN_PROGRESS — pending CI, E-039):**
   `parse_selector`, `parse_selector_list`, `split_top_level_commas`,
   and `tokenize_ws_paren` in `feather-css` now iterate
