@@ -461,12 +461,12 @@ fn place_on_fresh_line(
 /// with single spaces (one allocation, exact legacy text) — the
 /// slice still spans the consumed range so the cursor advances
 /// identically either way.
-pub fn wrap_first_line<'t>(
-    text: &'t str,
+pub fn wrap_first_line(
+    text: &str,
     font_size_px: f32,
     bold: bool,
     max_width: f32,
-) -> Option<(&'t str, f32, bool)> {
+) -> Option<(&str, f32, bool)> {
     let max_width = if max_width > 0.0 {
         max_width
     } else {
