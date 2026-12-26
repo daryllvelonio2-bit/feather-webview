@@ -1921,6 +1921,7 @@ class MainActivity : Activity() {
     private external fun nativeCurrentUrl(handle: Long): String?
     private external fun nativeTitle(handle: Long): String?
     private external fun nativeRenderInto(handle: Long, out: ByteArray): Int
+    // Legacy sentinel (returns null): declared for API stability; render path is nativeRenderInto below.
     private external fun nativeRender(handle: Long): ByteArray?
     private external fun nativeImeCommit(handle: Long, text: String): Int
     private external fun nativeLinkAt(handle: Long, x: Float, y: Float): String?

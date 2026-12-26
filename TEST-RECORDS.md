@@ -1028,6 +1028,14 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation on any target, contrast-flip hit-testing, private download refusal, badge counts on device, X3 protocol. Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
 
+### E-080 — 2026-12-26 — P0/P3/P4/P5/X3 — IN_PROGRESS (Swift reload/paused seam wiring + nativeRender sentinel doc; code landed, NO CI/builds run per user rule; off d15b639)
+
+- Branch: `ui/links-textscale-history` · Commits through `3e0e689` (E-079) plus this tick. **NOT verified: zero CI/cargo/gradle/xcodebuild runs (user: no CI, no builds — implement all).**
+- Command: none run. Textual only: `git diff --check` clean; seam audit (Kotlin 33 = JNI 33, iOS C 32 = Swift 32, 0 missing either direction).
+- Result (code landed, unverified): audit found the last two unused Swift silgens and wired them: `FeatherTab.reload()` tries engine `feather_reload` first (shell re-load fallback, meta sync either way); `scenePhase` resume now checks `feather_is_paused` before unpausing+rendering (no double-render on active-without-pause). Kotlin `nativeRender` (sole remaining declaration-only external) documented at the decl site as the legacy null sentinel (render path stays `nativeRenderInto`). All rows **IN_PROGRESS** \u2014 **no PASS claimed**.
+- NOT verified (honest): compilation on any target, reload/paused behavior on device/simulator, X3 protocol. Phone runs `d15b639`.
+- Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |

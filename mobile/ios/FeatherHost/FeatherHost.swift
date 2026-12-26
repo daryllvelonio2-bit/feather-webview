@@ -99,8 +99,14 @@ final class FeatherTab: ObservableObject {
 
     func reload() {
         guard !url.isEmpty, url != "about:blank" else { return }
-        load(url)
+        if feather_reload(handle) == 0 {
+            syncMeta()
+        } else {
+            load(url)
+        }
     }
+
+    func isPaused() -> Bool { feather_is_paused(handle) != 0 }
 
     func goBack() {
         guard let p = history.popLast() else { return }
@@ -248,7 +254,8 @@ struct FeatherHostView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             tab.setPaused(phase != .active)
-            if phase == .active { refreshRender() }
+            if phase == .active, tab.isPaused() == false { refreshRender() }
+            if phase == .active, tab.isPaused() { tab.setPaused(false); refreshRender() }
         }
     }
 
