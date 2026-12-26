@@ -1602,7 +1602,7 @@ mod tests {
         let clear = Color::rgb(255, 255, 255);
         let inked = |rgba: &[u8]| {
             rgba.chunks_exact(4)
-                .filter(|p| p != [255, 255, 255, 255])
+                .filter(|p| **p != [255, 255, 255, 255])
                 .count()
         };
         let inside = rasterize_with_background(&text_list(2.0, 2.0, "Hi"), 10, 10, clear);
