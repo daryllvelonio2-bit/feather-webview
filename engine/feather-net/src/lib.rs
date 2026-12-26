@@ -2821,10 +2821,7 @@ mod tests {
         let via_str = stale_cache.peek_stale_validator(&stale.final_url, &[]);
         let via_url = stale_cache.peek_stale_validator_url(&frag_url, &[]);
         assert_eq!(via_str, via_url);
-        assert_eq!(
-            via_url.map(|(e, _)| e),
-            Some((Some("\"v1\"".to_owned()), None))
-        );
+        assert_eq!(via_url, Some((Some("\"v1\"".to_owned()), None)));
         let peek_str = stale_cache.peek_stale(&stale.final_url, &[]);
         let peek_url = stale_cache.peek_stale_url(&frag_url, &[]);
         assert_eq!(
