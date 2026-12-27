@@ -2316,7 +2316,86 @@ const WEB_API_SHIM: &str = r##"
           return { root: root, currentNode: root, nextNode: function() { return null; }, previousNode: function() { return null; }, parentNode: function() { return null; }, firstChild: function() { return null; }, lastChild: function() { return null; } };
         };
       }
+      if (!g.document.createNodeIterator) {
+        g.document.createNodeIterator = function(root) {
+          return { root: root, referenceNode: root, nextNode: function() { return null; }, previousNode: function() { return null; }, detach: function() {} };
+        };
+      }
+      if (!g.document.importNode) {
+        g.document.importNode = function(node, deep) {
+          return node && typeof node.cloneNode === "function" ? node.cloneNode(!!deep) : node;
+        };
+      }
+      if (!g.document.hasFocus) g.document.hasFocus = function() { return true; };
+      if (!g.document.execCommand) g.document.execCommand = function() { return false; };
+      if (!g.document.getSelection) {
+        g.document.getSelection = function() {
+          return {
+            anchorNode: null, anchorOffset: 0, focusNode: null, focusOffset: 0,
+            isCollapsed: true, rangeCount: 0, type: "None",
+            toString: function() { return ""; },
+            removeAllRanges: function() {},
+            addRange: function() {},
+            getRangeAt: function() { return null; },
+            collapse: function() {},
+            extend: function() {},
+            selectAllChildren: function() {},
+            containsNode: function() { return false; }
+          };
+        };
+      }
+      if (g.document.activeElement === undefined) {
+        try {
+          Object.defineProperty(g.document, "activeElement", {
+            get: function() { return g.document.body || null; },
+            configurable: true
+          });
+        } catch (_) {}
+      }
+      if (g.document.firstElementChild === undefined) {
+        try {
+          Object.defineProperty(g.document, "firstElementChild", {
+            get: function() { return g.document.documentElement || null; },
+            configurable: true
+          });
+        } catch (_) {}
+      }
+      if (g.document.baseURI === undefined) {
+        try {
+          Object.defineProperty(g.document, "baseURI", {
+            get: function() { return String((g.location && g.location.href) || "about:blank"); },
+            configurable: true
+          });
+        } catch (_) {}
+      }
+      if (g.document.domain === undefined) {
+        try {
+          Object.defineProperty(g.document, "domain", {
+            get: function() { return String((g.location && g.location.hostname) || ""); },
+            configurable: true
+          });
+        } catch (_) {}
+      }
     } catch (e) {}
+  }
+  if (!g.getSelection) {
+    g.getSelection = function() {
+      return g.document && g.document.getSelection ? g.document.getSelection() : { rangeCount: 0, toString: function() { return ""; }, removeAllRanges: function() {}, addRange: function() {} };
+    };
+  }
+  if (!g.NodeFilter) {
+    g.NodeFilter = {
+      FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3,
+      SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2,
+      SHOW_TEXT: 4, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256,
+      SHOW_DOCUMENT_FRAGMENT: 1024
+    };
+  }
+  if (!g.scheduler) {
+    g.scheduler = {
+      postTask: function(cb) { return Promise.resolve().then(cb); },
+      yield: function() { return Promise.resolve(); }
+    };
   }
   if (typeof g.navigator === "object" && g.navigator !== null) {
     try {
@@ -2910,8 +2989,15 @@ const WEB_API_SHIM: &str = r##"
       pathname: "blank",
       search: "",
       hash: "",
+      assign: function(u) { this.href = String(u); },
+      replace: function(u) { this.href = String(u); },
+      reload: function() {},
       toString: function() { return this.href; }
     };
+  } else {
+    if (!g.location.assign) g.location.assign = function(u) { this.href = String(u); };
+    if (!g.location.replace) g.location.replace = function(u) { this.href = String(u); };
+    if (!g.location.reload) g.location.reload = function() {};
   }
   if (!g.navigator) {
     g.navigator = {
@@ -7053,5 +7139,34 @@ mod tests {
             )
             .expect("eval");
         assert_eq!(res, "\"en-US:en:function:true:T:function:0:0\"");
+    }
+
+    #[test]
+    fn document_selection_nodefilter_scheduler_and_location_methods() {
+        let mut engine = BoaEngine::new();
+        engine
+            .bridge()
+            .lock()
+            .unwrap()
+            .set_document(Document::new());
+        let res = engine
+            .eval(
+                "[typeof document.createNodeIterator, \
+                  typeof document.importNode, \
+                  document.hasFocus(), \
+                  typeof window.getSelection().removeAllRanges, \
+                  NodeFilter.SHOW_ELEMENT, \
+                  typeof globalThis.scheduler.postTask, \
+                  typeof location.assign, \
+                  typeof location.replace, \
+                  typeof location.reload, \
+                  typeof document.baseURI, \
+                  typeof document.domain].join(':')",
+            )
+            .expect("eval");
+        assert_eq!(
+            res,
+            "\"function:function:true:function:1:function:function:function:function:string:string\""
+        );
     }
 }
