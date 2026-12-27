@@ -352,6 +352,7 @@ fn scan_module(
                         i = start + consumed;
                         at_stmt_start = replacement.is_empty()
                             || replacement.ends_with(';')
+                            || replacement.ends_with('}')
                             || replacement.ends_with('\n');
                         can_start_regex = true;
                         prev_ident = false;

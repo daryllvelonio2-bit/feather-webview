@@ -6975,49 +6975,49 @@ fn collect_images(
                             let is_vertical_sprite_origin = pct_w.is_none()
                                 && data.height > ch.saturating_mul(2)
                                 && data.width <= cw.saturating_mul(2);
-                            if px != 0.0
+                            if (px != 0.0
                                 || py != 0.0
                                 || pct_w.is_some()
-                                || is_vertical_sprite_origin
+                                || is_vertical_sprite_origin)
+                                && cw <= 1024
+                                && ch <= 1024
+                                && data.width > 0
+                                && data.height > 0
                             {
-                                if cw <= 1024 && ch <= 1024 && data.width > 0 && data.height > 0 {
-                                    let scaled_w = match pct_w {
-                                        Some(p) if p > 0.0 => (bw * p).max(1.0),
-                                        _ => data.width as f32,
-                                    };
-                                    let scaled_h =
-                                        scaled_w * (data.height as f32 / data.width as f32);
-                                    let mut rgba = vec![0u8; (cw as usize) * (ch as usize) * 4];
-                                    for dy in 0..ch {
-                                        let fy = (dy as f32 - py) / scaled_h;
-                                        if !(0.0..1.0).contains(&fy) {
+                                let scaled_w = match pct_w {
+                                    Some(p) if p > 0.0 => (bw * p).max(1.0),
+                                    _ => data.width as f32,
+                                };
+                                let scaled_h = scaled_w * (data.height as f32 / data.width as f32);
+                                let mut rgba = vec![0u8; (cw as usize) * (ch as usize) * 4];
+                                for dy in 0..ch {
+                                    let fy = (dy as f32 - py) / scaled_h;
+                                    if !(0.0..1.0).contains(&fy) {
+                                        continue;
+                                    }
+                                    let sy = ((fy * data.height as f32) as usize)
+                                        .min(data.height as usize - 1);
+                                    for dx in 0..cw {
+                                        let fx = (dx as f32 - px) / scaled_w;
+                                        if !(0.0..1.0).contains(&fx) {
                                             continue;
                                         }
-                                        let sy = ((fy * data.height as f32) as usize)
-                                            .min(data.height as usize - 1);
-                                        for dx in 0..cw {
-                                            let fx = (dx as f32 - px) / scaled_w;
-                                            if !(0.0..1.0).contains(&fx) {
-                                                continue;
-                                            }
-                                            let sx = ((fx * data.width as f32) as usize)
-                                                .min(data.width as usize - 1);
-                                            let si = (sy * data.width as usize + sx) * 4;
-                                            let di = (dy as usize * cw as usize + dx as usize) * 4;
-                                            if let (Some(spx), Some(dpx)) = (
-                                                data.rgba.get(si..si + 4),
-                                                rgba.get_mut(di..di + 4),
-                                            ) {
-                                                dpx.copy_from_slice(spx);
-                                            }
+                                        let sx = ((fx * data.width as f32) as usize)
+                                            .min(data.width as usize - 1);
+                                        let si = (sy * data.width as usize + sx) * 4;
+                                        let di = (dy as usize * cw as usize + dx as usize) * 4;
+                                        if let (Some(spx), Some(dpx)) =
+                                            (data.rgba.get(si..si + 4), rgba.get_mut(di..di + 4))
+                                        {
+                                            dpx.copy_from_slice(spx);
                                         }
                                     }
-                                    data = feather_paint::ImageData {
-                                        width: cw,
-                                        height: ch,
-                                        rgba,
-                                    };
                                 }
+                                data = feather_paint::ImageData {
+                                    width: cw,
+                                    height: ch,
+                                    rgba,
+                                };
                             }
                         }
                     }
