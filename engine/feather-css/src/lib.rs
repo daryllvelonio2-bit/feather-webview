@@ -3362,11 +3362,31 @@ fn media_matches(
     // within one query, all `(feature: value)` conditions are ANDed.
     // Top-level comma split only (commas inside parens, e.g.
     // `@media (min-width: 600px), (hover: hover)`, stay intact).
+    // Strip a leading `@media` at-rule keyword first (callers pass
+    // the full prelude `@media ...`; `<source media>` passes the bare
+    // query) — otherwise `not` detection / print checks see `@me...`.
+    let query = {
+        let t = prelude.trim_start();
+        let b = t.as_bytes();
+        let is_media = b.len() >= 6
+            && b[0] == b'@'
+            && b[1].eq_ignore_ascii_case(&b'm')
+            && b[2].eq_ignore_ascii_case(&b'e')
+            && b[3].eq_ignore_ascii_case(&b'd')
+            && b[4].eq_ignore_ascii_case(&b'i')
+            && b[5].eq_ignore_ascii_case(&b'a')
+            && (b.len() == 6 || b[6].is_ascii_whitespace() || b[6] == b'(');
+        if is_media {
+            t[6..].trim_start()
+        } else {
+            t
+        }
+    };
     let mut branches: Vec<&str> = Vec::new();
     {
         let mut depth = 0i32;
         let mut start = 0usize;
-        for (idx, ch) in prelude.char_indices() {
+        for (idx, ch) in query.char_indices() {
             match ch {
                 '(' => depth += 1,
                 ')' => {
@@ -3375,13 +3395,13 @@ fn media_matches(
                     }
                 }
                 ',' if depth == 0 => {
-                    branches.push(&prelude[start..idx]);
+                    branches.push(&query[start..idx]);
                     start = idx + 1;
                 }
                 _ => {}
             }
         }
-        branches.push(&prelude[start..]);
+        branches.push(&query[start..]);
     }
     branches.iter().any(|branch| {
         let branch = branch.trim();
@@ -3392,7 +3412,7 @@ fn media_matches(
         // blocks leaked onto mobile (and vice versa).
         // Detect `not` by byte length on the original slice (ASCII
         // case-fold in place) so `branch` stays borrowed from the
-        // prelude — no dropped lowercase copy.
+        // query — no dropped lowercase copy.
         let (branch, negate) = {
             let t = branch.trim_start();
             let b = t.as_bytes();
@@ -3402,12 +3422,9 @@ fn media_matches(
                 && b[2].eq_ignore_ascii_case(&b't')
                 && (b.len() == 3 || b[3] == b'(' || b[3].is_ascii_whitespace());
             if is_not_word {
-                let after = t[3..].trim_start();
-                let after = after
-                    .strip_prefix('(')
-                    .map(|r| r.trim_start())
-                    .unwrap_or(after);
-                (after, true)
+                // Keep the '(' so condition extraction below still
+                // finds it (stripping it desynced range parsing).
+                (t[3..].trim_start(), true)
             } else {
                 (branch, false)
             }
@@ -3467,7 +3484,12 @@ fn media_matches(
                     // treat unprefixed as min>=px && max<=px via the
                     // range path below by falling through with op `=`.
                     let Some(px) = parse_media_length_px(value) else {
-                        return false;
+                        // Unparseable value fails this condition;
+                        // negated branches invert below instead of
+                        // short-circuiting to false here.
+                        ok = false;
+                        rest = &rest[open + close + 1..];
+                        continue;
                     };
                     let w = viewport_width as f32;
                     if feature.eq_ignore_ascii_case("min-width") {
@@ -3478,14 +3500,17 @@ fn media_matches(
                         ok = ok && (w - px).abs() < 0.5;
                     }
                 } else {
-                    return false;
+                    // Unknown feature fails this condition (negated
+                    // branches invert at the end, per MQ4).
+                    ok = false;
                 }
             } else if !media_range_condition_matches(cond, viewport_width) {
                 // Range syntax condition (no colon): `(width >= 768px)`,
                 // `(768px <= width)`, `(width < 48rem)`,
                 // `(0 <= width < 600px)`, bare `(hover)`, `(width)`.
-                // Unrecognized shapes never match.
-                return false;
+                // Unrecognized shapes never match straight-line
+                // (negated branches invert at the end, per MQ4).
+                ok = false;
             }
             if !negate {
                 // (negation applied below after straight-line eval)
@@ -6759,6 +6784,19 @@ mod tests {
                 .color,
             Color::rgb(0, 0, 0)
         );
+
+        // MQ4 `not` negation (GitHub/Primer mobile closures): the
+        // caller passes the FULL `@media ...` prelude, so detection
+        // must skip the at-rule keyword first; negated failures must
+        // invert instead of short-circuiting false. At 393px:
+        // `not (width >= 1012px)` matches (mobile-only rules kept),
+        // `(width<=1011.98px)` matches, `(width>=1012px)` does not.
+        assert!(media_query_matches("@media not (width >= 1012px)", 393));
+        assert!(!media_query_matches("@media not (width >= 1012px)", 1280));
+        assert!(media_query_matches("@media (width<=1011.98px)", 393));
+        assert!(!media_query_matches("@media (width>=1012px)", 393));
+        assert!(media_query_matches("not (min-width: 1012px)", 393));
+        assert!(!media_query_matches("(min-width: 1012px)", 393));
 
         // @KEYFRAMES in place: uppercase prefix still parses the
         // block (name from the original slice after the prefix).
