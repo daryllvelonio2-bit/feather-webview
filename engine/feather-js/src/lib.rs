@@ -2521,6 +2521,120 @@ const WEB_API_SHIM: &str = r##"
       }
     };
   }
+  if (!g.Response) {
+    g.Response = function Response(body, init) {
+      var opts = init || {};
+      this.body = body === undefined ? null : body;
+      this.status = opts.status !== undefined ? opts.status : 200;
+      this.statusText = opts.statusText !== undefined ? String(opts.statusText) : "";
+      this.ok = this.status >= 200 && this.status < 300;
+      this.headers = new g.Headers(opts.headers);
+      this.url = opts.url ? String(opts.url) : "";
+      this.redirected = false;
+      this.type = "basic";
+      this.bodyUsed = false;
+    };
+    g.Response.prototype.text = function() {
+      this.bodyUsed = true;
+      if (this.body == null) return Promise.resolve("");
+      if (this.body && typeof this.body.text === "function") return this.body.text();
+      return Promise.resolve(String(this.body));
+    };
+    g.Response.prototype.json = function() {
+      return this.text().then(function(t) { return JSON.parse(t || "null"); });
+    };
+    g.Response.prototype.blob = function() {
+      return this.text().then(function(t) { return new g.Blob([t]); });
+    };
+    g.Response.prototype.arrayBuffer = function() { return Promise.resolve(new ArrayBuffer(0)); };
+    g.Response.prototype.clone = function() {
+      return new g.Response(this.body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url });
+    };
+    g.Response.json = function(data, init) {
+      var opts = init || {};
+      var h = new g.Headers(opts.headers);
+      if (!h.has("content-type")) h.set("content-type", "application/json");
+      return new g.Response(JSON.stringify(data), { status: opts.status, statusText: opts.statusText, headers: h });
+    };
+    g.Response.error = function() { return new g.Response(null, { status: 0 }); };
+    g.Response.redirect = function(url, status) { return new g.Response(null, { status: status || 302, headers: { location: String(url) } }); };
+  }
+  if (!g.PerformanceObserver) {
+    g.PerformanceObserver = function PerformanceObserver() {
+      this.observe = function() {};
+      this.disconnect = function() {};
+      this.takeRecords = function() { return []; };
+    };
+    g.PerformanceObserver.supportedEntryTypes = [];
+  }
+  if (!g.DOMRectReadOnly) {
+    g.DOMRectReadOnly = function DOMRectReadOnly(x, y, w, h) {
+      this.x = x || 0; this.y = y || 0; this.width = w || 0; this.height = h || 0;
+      this.top = this.y; this.left = this.x;
+      this.right = this.x + this.width; this.bottom = this.y + this.height;
+    };
+    g.DOMRectReadOnly.prototype.toJSON = function() {
+      return { x: this.x, y: this.y, width: this.width, height: this.height, top: this.top, left: this.left, right: this.right, bottom: this.bottom };
+    };
+  }
+  if (!g.DOMRect) g.DOMRect = g.DOMRectReadOnly;
+  if (!g.CSS) {
+    g.CSS = {
+      supports: function() { return false; },
+      escape: function(s) { return String(s).replace(/([^\w-])/g, "\\$1"); }
+    };
+  }
+  if (!g.CSSStyleSheet) {
+    g.CSSStyleSheet = function CSSStyleSheet() {
+      this.cssRules = [];
+      this.insertRule = function(r, i) { this.cssRules.splice(i || 0, 0, { cssText: r }); return i || 0; };
+      this.deleteRule = function(i) { this.cssRules.splice(i, 1); };
+      this.replace = function() { return Promise.resolve(this); };
+      this.replaceSync = function() {};
+    };
+  }
+  if (!g.WebSocket) {
+    g.WebSocket = function WebSocket(url) {
+      this.url = String(url || "");
+      this.readyState = 3;
+      this.send = function() {};
+      this.close = function() {};
+      this.addEventListener = function() {};
+      this.removeEventListener = function() {};
+    };
+    g.WebSocket.CONNECTING = 0; g.WebSocket.OPEN = 1; g.WebSocket.CLOSING = 2; g.WebSocket.CLOSED = 3;
+  }
+  if (!g.EventSource) {
+    g.EventSource = function EventSource(url) {
+      this.url = String(url || "");
+      this.readyState = 2;
+      this.close = function() {};
+      this.addEventListener = function() {};
+      this.removeEventListener = function() {};
+    };
+  }
+  if (!g.CompressionStream) {
+    g.CompressionStream = function CompressionStream() { this.readable = new g.ReadableStream(); this.writable = new g.WritableStream(); };
+  }
+  if (!g.DecompressionStream) {
+    g.DecompressionStream = function DecompressionStream() { this.readable = new g.ReadableStream(); this.writable = new g.WritableStream(); };
+  }
+  if (!g.Intl) {
+    g.Intl = {
+      ListFormat: function() { this.format = function(items) { return Array.isArray(items) ? items.join(", ") : ""; }; },
+      NumberFormat: function() { this.format = function(n) { return String(n); }; this.resolvedOptions = function() { return {}; }; },
+      DateTimeFormat: function() { this.format = function(d) { return String(d || ""); }; this.resolvedOptions = function() { return { timeZone: "UTC" }; }; },
+      RelativeTimeFormat: function() { this.format = function(v, u) { return v + " " + u; }; },
+      PluralRules: function() { this.select = function(n) { return n === 1 ? "one" : "other"; }; },
+      Collator: function() { this.compare = function(a, b) { return a < b ? -1 : a > b ? 1 : 0; }; }
+    };
+  }
+  ["MouseEvent","KeyboardEvent","PointerEvent","FocusEvent","InputEvent","TouchEvent","WheelEvent","PopStateEvent","HashChangeEvent","StorageEvent","SubmitEvent","ClipboardEvent","TransitionEvent","AnimationEvent"].forEach(function(n) {
+    if (!g[n]) g[n] = function(type, opts) { this.type = String(type || ""); this.bubbles = !!(opts && opts.bubbles); this.cancelable = !!(opts && opts.cancelable); this.defaultPrevented = false; this.preventDefault = function() { this.defaultPrevented = true; }; this.stopPropagation = function() {}; };
+  });
+  ["HTMLDialogElement","HTMLLIElement","HTMLMediaElement","WebGLRenderingContext","AudioContext","webkitAudioContext","Screen"].forEach(function(n) {
+    if (!g[n]) g[n] = function() {};
+  });
 
   // Visibility/lifecycle/storage/scheduling stubs (ChatGPT/Facebook
   // hydration probes these eagerly; missing globals aborted bundles):
@@ -6823,9 +6937,12 @@ mod tests {
                  var r = new Request('https://example.com', {method:'POST', headers:{'X-A':'1'}}); \
                  window.scroll(0,0); \
                  var s = document.getElementById('lang'); s.focus(); \
-                 [b.size, r.method, r.headers.get('x-a'), s.value, s.getElementsByTagName('option').length, typeof window.navigation.currentEntry.getState, typeof crypto.randomUUID].join(':') ",
+                 [b.size, r.method, r.headers.get('x-a'), s.value, s.getElementsByTagName('option').length, typeof window.navigation.currentEntry.getState, typeof crypto.randomUUID, new Response('ok',{status:201}).status, typeof Intl.ListFormat, typeof CSS.supports].join(':') ",
             )
             .expect("eval");
-        assert_eq!(res, "\"2:POST:1:en:1:function:function\"");
+        assert_eq!(
+            res,
+            "\"2:POST:1:en:1:function:function:201:function:function\""
+        );
     }
 }
