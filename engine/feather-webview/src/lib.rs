@@ -6572,7 +6572,65 @@ fn collect_images(
             .or_else(|| decode_data_uri(src))
             .or_else(|| resolve_file_resource(src, base_url));
         if let Some(bytes) = bytes {
-            if let Ok(data) = feather_paint::decode_image(&bytes) {
+            if let Ok(mut data) = feather_paint::decode_image(&bytes) {
+                // Crop CSS sprite backgrounds (`background-position` /
+                // `background-size: <pct>%`) to the element's explicit
+                // px box so Wikipedia's vertical sprite sheet paints
+                // only the requested icon instead of squishing all 20.
+                let is_bg_node = doc.tag_name(*id) != "img" && doc.tag_name(*id) != "picture";
+                if is_bg_node {
+                    if let Some(st) = styles.get(id) {
+                        let px = st.background_position_x;
+                        let py = st.background_position_y;
+                        let pct_w = st.background_size_pct_w;
+                        if px != 0.0 || py != 0.0 || pct_w.is_some() {
+                            if let (feather_css::Length::Px(bw), feather_css::Length::Px(bh)) =
+                                (st.width, st.height)
+                            {
+                                let cw = bw.round().max(1.0) as u32;
+                                let ch = bh.round().max(1.0) as u32;
+                                if cw <= 1024 && ch <= 1024 && data.width > 0 && data.height > 0 {
+                                    let scaled_w = match pct_w {
+                                        Some(p) if p > 0.0 => (bw * p).max(1.0),
+                                        _ => data.width as f32,
+                                    };
+                                    let scaled_h =
+                                        scaled_w * (data.height as f32 / data.width as f32);
+                                    let mut rgba = vec![0u8; (cw as usize) * (ch as usize) * 4];
+                                    for dy in 0..ch {
+                                        let fy = (dy as f32 - py) / scaled_h;
+                                        if !(0.0..1.0).contains(&fy) {
+                                            continue;
+                                        }
+                                        let sy = ((fy * data.height as f32) as usize)
+                                            .min(data.height as usize - 1);
+                                        for dx in 0..cw {
+                                            let fx = (dx as f32 - px) / scaled_w;
+                                            if !(0.0..1.0).contains(&fx) {
+                                                continue;
+                                            }
+                                            let sx = ((fx * data.width as f32) as usize)
+                                                .min(data.width as usize - 1);
+                                            let si = (sy * data.width as usize + sx) * 4;
+                                            let di = (dy as usize * cw as usize + dx as usize) * 4;
+                                            if let (Some(spx), Some(dpx)) = (
+                                                data.rgba.get(si..si + 4),
+                                                rgba.get_mut(di..di + 4),
+                                            ) {
+                                                dpx.copy_from_slice(spx);
+                                            }
+                                        }
+                                    }
+                                    data = feather_paint::ImageData {
+                                        width: cw,
+                                        height: ch,
+                                        rgba,
+                                    };
+                                }
+                            }
+                        }
+                    }
+                }
                 let iw = data.width as f32;
                 let ih = data.height as f32;
                 if let Some(style) = styles.get_mut(id) {

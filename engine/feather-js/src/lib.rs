@@ -2393,6 +2393,46 @@ const WEB_API_SHIM: &str = r##"
       this.detail = opts ? opts.detail : null;
     };
   }
+  if (typeof g.AbortSignal !== "function") {
+    g.AbortSignal = function() {
+      this.aborted = false;
+      this.reason = undefined;
+      this._ls = [];
+    };
+    g.AbortSignal.prototype.addEventListener = function(t, f) {
+      if (t === "abort" && typeof f === "function") this._ls.push(f);
+    };
+    g.AbortSignal.prototype.removeEventListener = function(t, f) {
+      this._ls = this._ls.filter(function(x) { return x !== f; });
+    };
+    g.AbortSignal.prototype.throwIfAborted = function() {
+      if (this.aborted) throw this.reason || new Error("Aborted");
+    };
+    g.AbortSignal.abort = function(reason) {
+      var s = new g.AbortSignal();
+      s.aborted = true;
+      s.reason = reason !== undefined ? reason : new Error("Aborted");
+      return s;
+    };
+    g.AbortSignal.timeout = function(ms) {
+      var c = new g.AbortController();
+      g.setTimeout(function() { c.abort(new Error("TimeoutError")); }, ms || 0);
+      return c.signal;
+    };
+    g.AbortSignal.any = function(signals) {
+      var c = new g.AbortController();
+      var list = Array.prototype.slice.call(signals || []);
+      for (var i = 0; i < list.length; i++) {
+        var sig = list[i];
+        if (!sig) continue;
+        if (sig.aborted) { c.abort(sig.reason); break; }
+        if (typeof sig.addEventListener === "function") {
+          (function(s) { s.addEventListener("abort", function() { c.abort(s.reason); }); })(sig);
+        }
+      }
+      return c.signal;
+    };
+  }
   if (typeof g.AbortController !== "function") {
     g.AbortController = function() {
       var sig = { aborted: false, reason: undefined, _ls: [], addEventListener: function(t, f) { if (t === "abort" && typeof f === "function") this._ls.push(f); }, removeEventListener: function(t, f) { this._ls = this._ls.filter(function(x) { return x !== f; }); } };
@@ -4759,7 +4799,7 @@ mod tests {
     fn web_shim_exposes_self_performance_and_html_ctors() {
         let mut engine = BoaEngine::new();
         let res = engine
-            .eval("self === globalThis && typeof performance.now() === 'number' && typeof HTMLLinkElement === 'function' && typeof HTMLElement === 'function' && typeof new Image(2, 3).width === 'number' && typeof Audio === 'function' && typeof Option === 'function' && typeof new XMLHttpRequest().open === 'function'")
+            .eval("self === globalThis && typeof performance.now() === 'number' && typeof HTMLLinkElement === 'function' && typeof HTMLElement === 'function' && typeof new Image(2, 3).width === 'number' && typeof Audio === 'function' && typeof Option === 'function' && typeof new XMLHttpRequest().open === 'function' && AbortSignal.abort().aborted === true")
             .expect("shim check");
         assert_eq!(res, "true");
     }
