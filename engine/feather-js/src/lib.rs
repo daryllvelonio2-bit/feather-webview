@@ -4058,6 +4058,12 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     )
     .name(js_string!("get firstChild"))
     .build();
+    let is_connected_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_is_connected_get),
+    )
+    .name(js_string!("get isConnected"))
+    .build();
     let last_child_getter = FunctionObjectBuilder::new(
         ctx.realm(),
         NativeFunction::from_fn_ptr(elem_last_child_get),
@@ -4170,6 +4176,12 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             Attribute::CONFIGURABLE,
         )
         .accessor(
+            js_string!("isConnected"),
+            Some(is_connected_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
             js_string!("lastChild"),
             Some(last_child_getter),
             None,
@@ -4275,6 +4287,54 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     obj.set(
         js_string!("hasAttribute"),
         native_fn(ctx, elem_has_attribute, "hasAttribute"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("toggleAttribute"),
+        native_fn(ctx, elem_toggle_attribute, "toggleAttribute"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("remove"),
+        native_fn(ctx, elem_remove, "remove"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("before"),
+        native_fn(ctx, elem_before, "before"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("after"),
+        native_fn(ctx, elem_after, "after"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("replaceWith"),
+        native_fn(ctx, elem_replace_with, "replaceWith"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("append"),
+        native_fn(ctx, elem_append, "append"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("prepend"),
+        native_fn(ctx, elem_prepend, "prepend"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("replaceChildren"),
+        native_fn(ctx, elem_replace_children, "replaceChildren"),
         false,
         ctx,
     )?;
@@ -5720,6 +5780,254 @@ fn elem_replace_child(
             .with_message("replaceChild failed")
             .into())
     }
+}
+
+fn elem_is_connected_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(false));
+    };
+    let connected = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let root = d.document_node();
+            let mut cur = Some(id);
+            let mut hops = 0usize;
+            while let Some(n) = cur {
+                if n == root {
+                    return true;
+                }
+                hops += 1;
+                if hops > 4096 {
+                    break;
+                }
+                cur = d.parent_of(n);
+            }
+            false
+        })
+    })
+    .unwrap_or(false);
+    Ok(JsValue::from(connected))
+}
+
+fn elem_toggle_attribute(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(false));
+    };
+    let Some(name) = arg_string(args, 0) else {
+        return Ok(JsValue::from(false));
+    };
+    let force = args
+        .get(1)
+        .filter(|v| !v.is_undefined())
+        .map(JsValue::to_boolean);
+    let result = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let has = d.get_attr(id, &name).is_some();
+            let want = force.unwrap_or(!has);
+            if want {
+                if !has {
+                    d.set_attr(id, &name, "");
+                }
+                true
+            } else {
+                if has {
+                    d.remove_attr(id, &name);
+                }
+                false
+            }
+        })
+    })
+    .unwrap_or(false);
+    Ok(JsValue::from(result))
+}
+
+fn elem_remove(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    if let Some(id) = node_id_of(this, ctx) {
+        let _ = with_bridge(|bridge| bridge.with_document(|d| d.remove_child(id)));
+    }
+    Ok(JsValue::undefined())
+}
+
+fn resolve_dom_arg_nodes(
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> Vec<feather_dom::NodeId> {
+    let mut out = Vec::with_capacity(args.len());
+    for v in args {
+        if let Some(nid) = node_id_of(v, ctx) {
+            out.push(nid);
+        } else if !v.is_undefined() && !v.is_null() {
+            let text = v
+                .to_string(ctx)
+                .map(|s| s.to_std_string_escaped())
+                .unwrap_or_default();
+            if let Some(Ok(tid)) = with_bridge(|bridge| {
+                bridge.with_document(|d| {
+                    let root = d.document_node();
+                    let created = d.append_text(root, &text);
+                    if let Ok(id) = created {
+                        d.remove_child(id);
+                    }
+                    created
+                })
+            }) {
+                out.push(tid);
+            }
+        }
+    }
+    out
+}
+
+fn elem_before(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let nodes = resolve_dom_arg_nodes(args, ctx);
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let Some(parent) = d.parent_of(id) else {
+                return;
+            };
+            for nid in nodes {
+                if nid != id {
+                    d.insert_before(parent, nid, Some(id));
+                }
+            }
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn elem_after(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let nodes = resolve_dom_arg_nodes(args, ctx);
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let Some(parent) = d.parent_of(id) else {
+                return;
+            };
+            let next = {
+                let kids = d.children_of(parent);
+                kids.iter()
+                    .position(|&k| k == id)
+                    .and_then(|i| kids.get(i + 1).copied())
+            };
+            for nid in nodes {
+                if nid != id {
+                    d.insert_before(parent, nid, next);
+                }
+            }
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn elem_replace_with(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let nodes = resolve_dom_arg_nodes(args, ctx);
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let Some(parent) = d.parent_of(id) else {
+                return;
+            };
+            for nid in nodes {
+                if nid != id {
+                    d.insert_before(parent, nid, Some(id));
+                }
+            }
+            d.remove_child(id);
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn elem_append(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(parent) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let nodes = resolve_dom_arg_nodes(args, ctx);
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            for nid in nodes {
+                d.insert_before(parent, nid, None);
+            }
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn elem_prepend(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(parent) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let nodes = resolve_dom_arg_nodes(args, ctx);
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let first = d.children_of(parent).first().copied();
+            for nid in nodes {
+                d.insert_before(parent, nid, first);
+            }
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn elem_replace_children(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(parent) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let nodes = resolve_dom_arg_nodes(args, ctx);
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let old: Vec<_> = d.children_of(parent).to_vec();
+            for oid in old {
+                d.remove_child(oid);
+            }
+            for nid in nodes {
+                d.insert_before(parent, nid, None);
+            }
+        })
+    });
+    Ok(JsValue::undefined())
 }
 
 fn elem_clone_node(
@@ -7204,5 +7512,39 @@ mod tests {
                 .any(|(lvl, msg)| lvl == "error" && msg.contains("timer task failed")),
             "expected timer error in console, got {logs:?}"
         );
+    }
+
+    #[test]
+    fn childnode_parentnode_toggle_attribute_and_is_connected() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let a = doc
+            .append_element(body, "div", vec![("id".into(), "a".into())])
+            .expect("a");
+        let _ = a;
+        engine.bridge().lock().unwrap().set_document(doc);
+        let res = engine
+            .eval(
+                "var a = document.getElementById('a'); \
+                 var t1 = a.toggleAttribute('hidden'); \
+                 var t2 = a.toggleAttribute('hidden', true); \
+                 var t3 = a.toggleAttribute('hidden', false); \
+                 var conn1 = a.isConnected; \
+                 var b = document.createElement('span'); b.id = 'b'; \
+                 a.before(b); \
+                 var c = document.createElement('em'); c.id = 'c'; \
+                 a.after(c); \
+                 a.remove(); \
+                 var conn2 = a.isConnected; \
+                 var d = document.createElement('p'); \
+                 d.append('hi', document.createElement('b')); \
+                 document.body.append(d); \
+                 [t1, t2, t3, conn1, conn2, document.body.children.length, b.isConnected, c.isConnected].join(':')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"true:true:false:true:false:3:true:true\"");
     }
 }
