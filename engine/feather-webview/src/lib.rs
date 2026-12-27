@@ -3510,12 +3510,57 @@ impl WebView {
                             .unwrap_or_else(|| spec.to_string())
                     });
                     if let Err(e) = engine.eval(&transpiled) {
-                        tracing::warn!(target: "feather_webview", "page module failed ({mod_url}): {e}");
+                        let msg = e.to_string();
+                        let snippet = if let Some(pos) = msg.find("at line ") {
+                            let rest = &msg[pos + 8..];
+                            let mut parts = rest.split(',');
+                            let line_no = parts
+                                .next()
+                                .and_then(|s| s.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            let col_no = parts
+                                .next()
+                                .and_then(|s| {
+                                    s.trim()
+                                        .strip_prefix("col ")
+                                        .and_then(|c| c.split_whitespace().next())
+                                        .and_then(|c| c.parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            if line_no > 0 {
+                                if let Some(ln) = transpiled.lines().nth(line_no - 1) {
+                                    let ci = col_no.saturating_sub(1).min(ln.len());
+                                    let lo = ci.saturating_sub(45);
+                                    let hi = (ci + 45).min(ln.len());
+                                    let lo = (0..=lo)
+                                        .rev()
+                                        .find(|&k| ln.is_char_boundary(k))
+                                        .unwrap_or(0);
+                                    let hi = (hi..=ln.len())
+                                        .find(|&k| ln.is_char_boundary(k))
+                                        .unwrap_or(ln.len());
+                                    format!(" | src={:?}", &ln[lo..hi])
+                                } else {
+                                    String::new()
+                                }
+                            } else {
+                                String::new()
+                            }
+                        } else {
+                            String::new()
+                        };
+                        tracing::warn!(
+                            target: "feather_webview",
+                            "page module failed ({mod_url}): {msg}{snippet}"
+                        );
                         engine
                             .bridge()
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .push_console("error", &format!("page script failed ({mod_url}): {e}"));
+                            .push_console(
+                                "error",
+                                &format!("page script failed ({mod_url}): {msg}{snippet}"),
+                            );
                     }
                 }
                 let mut executed_modules = std::collections::HashSet::new();
@@ -6922,12 +6967,19 @@ fn collect_images(
                         let px = st.background_position_x;
                         let py = st.background_position_y;
                         let pct_w = st.background_size_pct_w;
-                        if px != 0.0 || py != 0.0 || pct_w.is_some() {
-                            if let (feather_css::Length::Px(bw), feather_css::Length::Px(bh)) =
-                                (st.width, st.height)
+                        if let (feather_css::Length::Px(bw), feather_css::Length::Px(bh)) =
+                            (st.width, st.height)
+                        {
+                            let cw = bw.round().max(1.0) as u32;
+                            let ch = bh.round().max(1.0) as u32;
+                            let is_vertical_sprite_origin = pct_w.is_none()
+                                && data.height > ch.saturating_mul(2)
+                                && data.width <= cw.saturating_mul(2);
+                            if px != 0.0
+                                || py != 0.0
+                                || pct_w.is_some()
+                                || is_vertical_sprite_origin
                             {
-                                let cw = bw.round().max(1.0) as u32;
-                                let ch = bh.round().max(1.0) as u32;
                                 if cw <= 1024 && ch <= 1024 && data.width > 0 && data.height > 0 {
                                     let scaled_w = match pct_w {
                                         Some(p) if p > 0.0 => (bw * p).max(1.0),
