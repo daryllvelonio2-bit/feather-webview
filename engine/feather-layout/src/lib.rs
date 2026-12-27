@@ -595,6 +595,16 @@ fn layout_out_of_flow(
     )
 }
 
+/// Effective `visibility` for a layout box: CSS2.1 visibility is
+/// inherited but overridable — a descendant with `visibility:
+/// visible` inside a `hidden` ancestor IS painted. The cascade
+/// already propagates the inherited value, so this is just the
+/// canonical check (case-insensitive; apply_declaration stores
+/// lowercase, but be defensive).
+fn visibility_visible(style: &ComputedStyle) -> bool {
+    !style.visibility.eq_ignore_ascii_case("hidden")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_block(
     doc: &Document,
