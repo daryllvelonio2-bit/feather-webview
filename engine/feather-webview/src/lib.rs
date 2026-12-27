@@ -3241,6 +3241,11 @@ impl WebView {
         // main-thread delivery). After the engine borrow above ends.
         self.drain_pending_fetches();
         self.drain_ipc_invokes();
+        // Deferred JS (timers/rAF/promises — React hydration) mounts
+        // on host-driven turns (Android nativePumpTurn per render),
+        // NOT here: pumping during load consumed the host turn's due
+        // timers and bridged an emptied document (mem::take), losing
+        // mutations. See run_event_loop_turn.
         let found_title = doc.title();
         self.document = doc;
         self.linked_layout.get_mut().take();
