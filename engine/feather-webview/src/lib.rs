@@ -4033,26 +4033,24 @@ impl WebView {
             if matches!(
                 doc.node(id).map(|n| &n.data),
                 Ok(feather_dom::NodeData::Element(_))
-            ) {
-                if class_contains(doc, id, needle) {
-                    let st = styles.get(&id);
-                    let cls = doc.get_attr(id, "class").unwrap_or("");
-                    let (disp, pos, op, vis) = match st {
-                        Some(s) => (
-                            format!("{:?}", s.display),
-                            format!("{:?}", s.position),
-                            s.opacity,
-                            s.visibility.as_str(),
-                        ),
-                        None => ("<none>".into(), "-".into(), f32::NAN, "-"),
-                    };
-                    let rect = lay
-                        .and_then(|l| find_rect(&l.root, id))
-                        .map(|(x, y, w, h, v)| {
-                            format!("rect=({x:.0},{y:.0},{w:.0}x{h:.0},vis={v})")
-                        })
-                        .unwrap_or_else(|| "rect=<none>".to_string());
-                    out.push_str(&format!(
+            ) && class_contains(doc, id, needle)
+            {
+                let st = styles.get(&id);
+                let cls = doc.get_attr(id, "class").unwrap_or("");
+                let (disp, pos, op, vis) = match st {
+                    Some(s) => (
+                        format!("{:?}", s.display),
+                        format!("{:?}", s.position),
+                        s.opacity,
+                        s.visibility.as_str(),
+                    ),
+                    None => ("<none>".into(), "-".into(), f32::NAN, "-"),
+                };
+                let rect = lay
+                    .and_then(|l| find_rect(&l.root, id))
+                    .map(|(x, y, w, h, v)| format!("rect=({x:.0},{y:.0},{w:.0}x{h:.0},vis={v})"))
+                    .unwrap_or_else(|| "rect=<none>".to_string());
+                out.push_str(&format!(
                         "node={id} tag={} class={} display={} position={} opacity={op} visibility={vis} {}\n",
                         doc.tag_name(id),
                         cls,
@@ -4060,8 +4058,7 @@ impl WebView {
                         pos,
                         rect,
                     ));
-                    *count += 1;
-                }
+                *count += 1;
             }
             for &child in doc.children_of(id) {
                 walk(doc, styles, lay, child, needle, out, count);
