@@ -297,6 +297,7 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativePumpTurn(
     })
 }
 
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
