@@ -1572,14 +1572,77 @@ const WEB_API_SHIM: &str = r##"
 
   if (typeof g.matchMedia !== "function") {
     g.matchMedia = function(q) {
+      var query = String(q || "");
+      var m = false;
+      try {
+        var w = g.innerWidth || 390;
+        var dark = false;
+        var mm = query.toLowerCase();
+        if (mm.indexOf("prefers-color-scheme") >= 0) {
+          m = mm.indexOf("dark") >= 0 ? dark : !dark;
+        } else if (mm.indexOf("min-width") >= 0) {
+          var mw = parseInt(mm.replace(/[^0-9]/g, ""), 10) || 0;
+          m = w >= mw;
+        } else if (mm.indexOf("max-width") >= 0) {
+          var xw = parseInt(mm.replace(/[^0-9]/g, ""), 10) || 0;
+          m = w <= xw;
+        } else {
+          m = false;
+        }
+      } catch (e) { m = false; }
       return {
-        media: String(q || ""),
-        matches: false,
+        media: query,
+        matches: m,
+        onchange: null,
         addListener: function() {},
         removeListener: function() {},
         addEventListener: function() {},
-        removeEventListener: function() {}
+        removeEventListener: function() {},
+        dispatchEvent: function() { return true; }
       };
+    };
+  }
+  // Intersection/Resize/Mutation observers: inert stubs (entries
+  // never fire; observe/unobserve/disconnect are no-ops). React
+  // hydration and lazy-mount code paths construct these eagerly and
+  // threw ReferenceError without them, aborting the whole bundle.
+  if (typeof g.IntersectionObserver !== "function") {
+    g.IntersectionObserver = function(cb, opts) {
+      this._cb = cb; this._opts = opts || {};
+      this.root = null; this.rootMargin = "0px"; this.thresholds = [0];
+    };
+    g.IntersectionObserver.prototype.observe = function() {};
+    g.IntersectionObserver.prototype.unobserve = function() {};
+    g.IntersectionObserver.prototype.disconnect = function() {};
+    g.IntersectionObserver.prototype.takeRecords = function() { return []; };
+  }
+  if (typeof g.ResizeObserver !== "function") {
+    g.ResizeObserver = function(cb) { this._cb = cb; };
+    g.ResizeObserver.prototype.observe = function() {};
+    g.ResizeObserver.prototype.unobserve = function() {};
+    g.ResizeObserver.prototype.disconnect = function() {};
+  }
+  if (typeof g.MutationObserver !== "function") {
+    g.MutationObserver = function(cb) { this._cb = cb; };
+    g.MutationObserver.prototype.observe = function() {};
+    g.MutationObserver.prototype.disconnect = function() {};
+    g.MutationObserver.prototype.takeRecords = function() { return []; };
+  }
+  if (typeof g.getComputedStyle !== "function") {
+    g.getComputedStyle = function(el) {
+      var cs = { getPropertyValue: function() { return ""; } };
+      try {
+        if (el && el.style) {
+          cs.display = el.style.display || "";
+          cs.visibility = el.style.visibility || "";
+          cs.opacity = el.style.opacity || "";
+          cs.getPropertyValue = function(n) {
+            var v = el.style.getPropertyValue ? el.style.getPropertyValue(n) : "";
+            return v || "";
+          };
+        }
+      } catch (e) {}
+      return cs;
     };
   }
   if (!g.location) {

@@ -2749,8 +2749,23 @@ impl WebView {
                     }
                     let fetched_map = loader.get_many_for_top_site(&batch, &url, 16 * 1024 * 1024);
                     for (raw, abs_opt) in resolved_list {
+                        // Per-sheet fallback: if the parallel batch
+                        // missed a sheet (transient CDN 429/403, one
+                        // slow chunk), retry it individually through
+                        // the full loader path (headers/cookies/cache/
+                        // redirects) instead of silently dropping the
+                        // whole sheet — a missing header stylesheet is
+                        // exactly how closed-dropdown rules vanish.
                         let bytes = match abs_opt {
-                            Some(abs) => fetched_map.get(&abs).cloned(),
+                            Some(abs) => fetched_map.get(&abs).cloned().or_else(|| {
+                                fetch_subresource(
+                                    Some(loader),
+                                    &abs,
+                                    &url,
+                                    self.https_only,
+                                    &self.protocol_handlers,
+                                )
+                            }),
                             None => fetch_subresource(
                                 Some(loader),
                                 &raw,

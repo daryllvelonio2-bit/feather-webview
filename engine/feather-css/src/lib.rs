@@ -1908,19 +1908,35 @@ fn logical_physical(property: &str, direction: Direction) -> Option<(&'static st
 }
 
 /// Strip CSS comments `/* ... */` (unterminated → drop to EOF).
+/// String-aware (GitHub/Primer fidelity): `/*` inside a quoted string
+/// (e.g. `content:"/*"`, data-URI payloads) must NOT start a comment,
+/// or everything to the next `*/` — potentially megabytes of later
+/// rules, including closed-dropdown visibility rules — is silently
+/// dropped. Quotes/escapes are tracked; comment bodies are skipped
+/// without string tracking (CSS comments do not nest strings).
 fn strip_comments(css: &str) -> String {
-    // Speedup (lane 22): scan the UTF-8 bytes in place and retain the
-    // comment-free ranges of the original sheet instead of collecting
-    // every char into a Vec<char> and pushing char-by-char. `/*`/`*/`
-    // are ASCII, so they can never occur inside a multi-byte scalar;
-    // slicing on those byte offsets is always on char boundaries and
-    // yields byte-identical output.
     let bytes = css.as_bytes();
     let mut out = String::with_capacity(css.len());
     let mut seg_start = 0usize;
     let mut i = 0usize;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+    let mut in_str: u8 = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str != 0 {
+            if b == b'\\' {
+                i += 1;
+            } else if b == in_str {
+                in_str = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            in_str = b;
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
             out.push_str(&css[seg_start..i]);
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
@@ -1928,12 +1944,31 @@ fn strip_comments(css: &str) -> String {
             }
             i = (i + 2).min(bytes.len());
             seg_start = i;
-        } else {
-            i += 1;
+            continue;
         }
+        i += 1;
     }
     out.push_str(&css[seg_start..]);
     out
+}
+
+/// Advance `i` past a CSS string starting at the quote byte at `i`
+/// (backslash escapes honored). Returns the index just past the
+/// closing quote (or EOF for an unterminated string).
+fn skip_css_string(bytes: &[u8], mut i: usize) -> usize {
+    let quote = bytes[i];
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == quote {
+            return i + 1;
+        }
+        i += 1;
+    }
+    i
 }
 
 /// Advance byte index `i` in `s` past Unicode whitespace (the same
@@ -3136,9 +3171,18 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
             break;
         }
         if bytes[i] == b'@' {
-            // At-rule: read prelude to `{` or `;`.
+            // At-rule: read prelude to `{` or `;` (string-aware:
+            // quoted braces/semicolons in preludes must not end it).
             let start = i;
-            while i < bytes.len() && bytes[i] != b'{' && bytes[i] != b';' {
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b == b'"' || b == b'\'' {
+                    i = skip_css_string(bytes, i);
+                    continue;
+                }
+                if b == b'{' || b == b';' {
+                    break;
+                }
                 i += 1;
             }
             let prelude = &css[start..i];
@@ -3149,14 +3193,20 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
             if i >= bytes.len() {
                 break;
             }
-            // Block: find matching close (nesting-aware).
+            // Block: find matching close (nesting-aware, string-aware:
+            // braces inside quoted values must not affect depth).
             let block_start = i + 1;
             let mut depth = 1i32;
             i += 1;
             while i < bytes.len() && depth > 0 {
-                if bytes[i] == b'{' {
+                let b = bytes[i];
+                if b == b'"' || b == b'\'' {
+                    i = skip_css_string(bytes, i);
+                    continue;
+                }
+                if b == b'{' {
                     depth += 1;
-                } else if bytes[i] == b'}' {
+                } else if b == b'}' {
                     depth -= 1;
                 }
                 i += 1;
@@ -3208,9 +3258,18 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
             }
             continue;
         }
-        // Style rule: selector prelude to `{`.
+        // Style rule: selector prelude to `{` (string-aware for
+        // quoted attribute values containing braces).
         let sel_start = i;
-        while i < bytes.len() && bytes[i] != b'{' && bytes[i] != b'}' {
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'"' || b == b'\'' {
+                i = skip_css_string(bytes, i);
+                continue;
+            }
+            if b == b'{' || b == b'}' {
+                break;
+            }
             i += 1;
         }
         if i >= bytes.len() {
@@ -3225,9 +3284,14 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
         let decl_start = i;
         let mut depth = 1i32;
         while i < bytes.len() && depth > 0 {
-            if bytes[i] == b'{' {
+            let b = bytes[i];
+            if b == b'"' || b == b'\'' {
+                i = skip_css_string(bytes, i);
+                continue;
+            }
+            if b == b'{' {
                 depth += 1;
-            } else if bytes[i] == b'}' {
+            } else if b == b'}' {
                 depth -= 1;
                 if depth == 0 {
                     break;

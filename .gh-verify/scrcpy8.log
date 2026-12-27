@@ -1,0 +1,5 @@
+/usr/share/scrcpy/scrcpy-server: 1 file pushed, 0 skipped. 376.1 MB/s (733706 bytes in 0.002s)
+[server] INFO: Device: [HUAWEI] HUAWEI JNY-LX1 (Android 10)
+[server] INFO: New display: 720x1540/272 (id=8)
+WARN: Could not set window icon: wayland: cannot set icon; required xdg_toplevel_icon_v1 protocol not supported
+[server] INFO: Starting app "Feather" [org.feather.host] on display 8...

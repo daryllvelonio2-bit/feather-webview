@@ -808,7 +808,7 @@ fn layout_block_ctx(
                     bold: false,
                     opacity: 1.0,
                     box_shadow: None,
-                    visible: style.visibility != "hidden",
+                    visible: visibility_visible(style),
                     text_align: style.text_align.clone(),
                     transform: feather_css::Affine2::IDENTITY,
                     transform_origin: (0.5, 0.5),
@@ -868,7 +868,7 @@ fn layout_block_ctx(
         bold: style.font_weight >= 600,
         opacity: style.opacity,
         box_shadow: style.box_shadow,
-        visible: style.visibility != "hidden",
+        visible: visibility_visible(style),
         text_align: style.text_align.clone(),
         transform: feather_css::Affine2::IDENTITY,
         transform_origin: style.transform_origin,
@@ -1092,7 +1092,7 @@ fn layout_block_children(
                 bold: parent_style.font_weight >= 600,
                 opacity: 1.0,
                 box_shadow: None,
-                visible: parent_style.visibility != "hidden",
+                visible: visibility_visible(parent_style),
                 text_align: parent_style.text_align.clone(),
                 transform: feather_css::Affine2::IDENTITY,
                 transform_origin: (0.5, 0.5),
@@ -1438,8 +1438,37 @@ fn layout_block_children(
                             {
                                 return 0;
                             }
-                            if styles.get(&id).is_some_and(|s| s.display == Display::None) {
-                                return 0;
+                            // display:none prunes; visibility:hidden
+                            // also contributes no text runs (a visible
+                            // descendant re-shows via its own cascade —
+                            // the walk recurses element-by-element, so
+                            // a `visibility:visible` child of a hidden
+                            // inline still lands here with visible style
+                            // and its text is kept).
+                            if styles.get(&id).is_some_and(|s| {
+                                s.display == Display::None || !visibility_visible(s)
+                            }) {
+                                // Still descend: a visible descendant
+                                // must paint (CSS2.1 visibility is
+                                // overridable, unlike display:none).
+                                let hidden_here =
+                                    styles.get(&id).is_some_and(|s| s.display != Display::None);
+                                if !hidden_here {
+                                    return 0;
+                                }
+                                let mut added = 0usize;
+                                for &c in doc.children_of(id) {
+                                    // Skip direct text (parent hidden);
+                                    // element children re-check their
+                                    // own visibility on recursion.
+                                    if matches!(
+                                        doc.node(c).map(|n| &n.data),
+                                        Ok(NodeData::Element(_))
+                                    ) {
+                                        added += append_visible_text(doc, styles, c, out);
+                                    }
+                                }
+                                return added;
                             }
                         }
                         let mut added = 0usize;
