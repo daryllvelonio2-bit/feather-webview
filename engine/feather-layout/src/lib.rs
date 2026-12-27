@@ -1991,27 +1991,38 @@ fn layout_grid(
         flattened_children(doc, styles, parent_id, &mut v, 0);
         v
     };
-    let elems: Vec<NodeId> = flat_children
-        .iter()
-        .copied()
-        .filter(|&cid| {
-            matches!(doc.node(cid).map(|n| &n.data), Ok(NodeData::Element(_)))
-                && styles
-                    .get(&cid)
-                    .map(|s| {
-                        s.display != Display::None
-                            && !matches!(
-                                s.position,
-                                feather_css::Position::Absolute | feather_css::Position::Fixed
-                            )
-                    })
-                    .unwrap_or(true)
-        })
-        .collect();
-    if elems.is_empty() {
+    let mut items: Vec<NodeId> = Vec::new();
+    let mut deferred: Vec<NodeId> = Vec::new();
+    for &cid in &flat_children {
+        let Ok(node) = doc.node(cid) else { continue };
+        match &node.data {
+            NodeData::Text(raw) => {
+                if !raw.trim().is_empty() {
+                    items.push(cid);
+                }
+            }
+            NodeData::Element(_) => {
+                if let Some(s) = styles.get(&cid) {
+                    if s.display == Display::None {
+                        continue;
+                    }
+                    if matches!(
+                        s.position,
+                        feather_css::Position::Absolute | feather_css::Position::Fixed
+                    ) {
+                        deferred.push(cid);
+                        continue;
+                    }
+                }
+                items.push(cid);
+            }
+            _ => {}
+        }
+    }
+    if items.is_empty() && deferred.is_empty() {
         return 0.0;
     }
-    let cols = parent_style.grid_columns.max(1).min(elems.len());
+    let cols = parent_style.grid_columns.max(1).min(items.len().max(1));
     let col_gap = len_px(
         parent_style.column_gap,
         parent_style.font_size,
@@ -2031,13 +2042,72 @@ fn layout_grid(
     let total_gap = col_gap * cols.saturating_sub(1) as f32;
     let col_w = ((content_w - total_gap) / cols as f32).max(1.0);
     let mut y = content_y;
-    for chunk in elems.chunks(cols) {
+    let line_h = feather_text::line_height_px(parent_style.font_size, parent_style.line_height);
+    for chunk in items.chunks(cols) {
         let mut row_h = 0.0f32;
         for (idx, &cid) in chunk.iter().enumerate() {
+            let x = content_x + idx as f32 * (col_w + col_gap);
+            if let Ok(node) = doc.node(cid) {
+                if let NodeData::Text(raw) = &node.data {
+                    let trimmed = raw.trim();
+                    let w = feather_text::measure_text(
+                        trimmed,
+                        parent_style.font_size,
+                        parent_style.font_weight >= 600,
+                    )
+                    .min(col_w);
+                    let b = LayoutBox {
+                        kind: BoxKind::Text,
+                        rect: Rect {
+                            x,
+                            y,
+                            width: w,
+                            height: line_h,
+                        },
+                        children: Vec::new(),
+                        node: cid,
+                        text: trimmed.to_string(),
+                        margin: (0.0, 0.0, 0.0, 0.0),
+                        padding: (0.0, 0.0, 0.0, 0.0),
+                        border: (0.0, 0.0, 0.0, 0.0),
+                        border_color: (
+                            Color::default(),
+                            Color::default(),
+                            Color::default(),
+                            Color::default(),
+                        ),
+                        background: Color {
+                            r: 0,
+                            g: 0,
+                            b: 0,
+                            a: 0,
+                        },
+                        color: parent_style.color,
+                        font_size: parent_style.font_size,
+                        bold: parent_style.font_weight >= 600,
+                        opacity: parent_style.opacity.clamp(0.0, 1.0),
+                        box_shadow: None,
+                        visible: visibility_visible(parent_style),
+                        text_align: parent_style.text_align.clone(),
+                        transform: feather_css::Affine2::IDENTITY,
+                        transform_origin: (0.5, 0.5),
+                        direction: parent_style.direction,
+                        border_radius: 0.0,
+                        overflow_hidden: false,
+                        underline: parent_style.underline,
+                        line_through: parent_style.line_through,
+                        z_index: None,
+                    };
+                    row_h = row_h.max(b.rect.height);
+                    children.push(b);
+                    continue;
+                }
+            }
             let cs = styles.get(&cid).cloned().unwrap_or_default();
             let mut item_style = cs;
-            item_style.width = Length::Px(col_w);
-            let x = content_x + idx as f32 * (col_w + col_gap);
+            if matches!(item_style.width, Length::Auto | Length::NoneKw) {
+                item_style.width = Length::Px(col_w);
+            }
             let b = layout_block(
                 doc,
                 styles,
@@ -2054,7 +2124,27 @@ fn layout_grid(
         }
         y += row_h + row_gap;
     }
-    (y - content_y - row_gap).max(0.0)
+    let laid_h = if items.is_empty() {
+        0.0
+    } else {
+        (y - content_y - row_gap).max(0.0)
+    };
+    for cid in deferred {
+        let default_style = ComputedStyle::default();
+        let child_ref = styles.get(&cid).unwrap_or(&default_style);
+        let (cb_x, cb_y, cb_w, cb_h) = if matches!(child_ref.position, feather_css::Position::Fixed)
+        {
+            (0.0, 0.0, viewport_w.max(1.0), viewport_h.max(1.0))
+        } else {
+            (content_x, content_y, content_w.max(1.0), laid_h.max(0.0))
+        };
+        let b = layout_out_of_flow(
+            doc, styles, cid, child_ref, cb_x, cb_y, cb_w, cb_h, content_x, content_y, viewport_h,
+            viewport_w,
+        );
+        children.push(b);
+    }
+    laid_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2772,6 +2862,32 @@ mod tests {
             return Some(b);
         }
         b.children.iter().find_map(|c| find(c, tag, doc))
+    }
+
+    #[test]
+    fn grid_emits_bare_text_and_defers_positioned_child() {
+        let html = "<div class=g>ChatGPT<span class=badge>New</span></div>";
+        let css =
+            ".g { display: inline-grid; } .badge { position: absolute; left: 5px; top: 6px; }";
+        let (_doc, lay) = build(html, css);
+        fn collect(b: &LayoutBox, out: &mut Vec<String>) {
+            if b.kind == BoxKind::Text {
+                out.push(b.text.clone());
+            }
+            for c in &b.children {
+                collect(c, out);
+            }
+        }
+        let mut texts = Vec::new();
+        collect(&lay.root, &mut texts);
+        assert!(
+            texts.iter().any(|t| t.contains("ChatGPT")),
+            "bare grid text missing: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("New")),
+            "positioned grid child missing: {texts:?}"
+        );
     }
 
     #[test]
