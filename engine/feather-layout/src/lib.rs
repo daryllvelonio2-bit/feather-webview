@@ -771,6 +771,7 @@ fn layout_block_ctx(
     let border = border_widths(style, containing_w, viewport_h, viewport_w);
     let border_color = border_colors(style);
     let pad_border_h = pad.3 + pad.1 + border.3 + border.1;
+    let pad_border_v = pad.0 + pad.2 + border.0 + border.2;
 
     let explicit_w = explicit_content_width(style, containing_w, viewport_h, viewport_w);
     let shrink_to_fit = matches!(
@@ -802,14 +803,19 @@ fn layout_block_ctx(
         let cap = min_content_width(doc, styles, id, style);
         content_w = content_w.min(cap.max(0.0));
     } else if !matches!(style.max_width, Length::NoneKw | Length::Auto) {
-        let max_w = len_px(
+        let raw_max_w = len_px(
             style.max_width,
             style.font_size,
             containing_w,
             viewport_h,
             viewport_w,
         );
-        if max_w.is_finite() && max_w >= 0.0 {
+        if raw_max_w.is_finite() && raw_max_w >= 0.0 {
+            let max_w = if style.box_sizing == BoxSizing::BorderBox {
+                (raw_max_w - pad_border_h).max(0.0)
+            } else {
+                raw_max_w
+            };
             content_w = content_w.min(max_w);
         }
     }
@@ -820,14 +826,19 @@ fn layout_block_ctx(
         let floor = intrinsic_content_width(doc, styles, id, style);
         content_w = content_w.max(floor.max(0.0));
     } else if !matches!(style.min_width, Length::NoneKw | Length::Auto) {
-        let min_w = len_px(
+        let raw_min_w = len_px(
             style.min_width,
             style.font_size,
             containing_w,
             viewport_h,
             viewport_w,
         );
-        if min_w.is_finite() && min_w >= 0.0 {
+        if raw_min_w.is_finite() && raw_min_w >= 0.0 {
+            let min_w = if style.box_sizing == BoxSizing::BorderBox {
+                (raw_min_w - pad_border_h).max(0.0)
+            } else {
+                raw_min_w
+            };
             content_w = content_w.max(min_w);
         }
     }
@@ -1080,14 +1091,19 @@ fn layout_block_ctx(
             | Length::MinContent
             | Length::MaxContent
     ) {
-        let max_h = len_px(
+        let raw_max_h = len_px(
             style.max_height,
             style.font_size,
             viewport_h,
             viewport_h,
             viewport_w,
         );
-        if max_h.is_finite() && max_h >= 0.0 {
+        if raw_max_h.is_finite() && raw_max_h >= 0.0 {
+            let max_h = if style.box_sizing == BoxSizing::BorderBox {
+                (raw_max_h - pad_border_v).max(0.0)
+            } else {
+                raw_max_h
+            };
             inner_h = inner_h.min(max_h);
         }
     }
@@ -1099,14 +1115,19 @@ fn layout_block_ctx(
             | Length::MinContent
             | Length::MaxContent
     ) {
-        let min_h = len_px(
+        let raw_min_h = len_px(
             style.min_height,
             style.font_size,
             viewport_h,
             viewport_h,
             viewport_w,
         );
-        if min_h.is_finite() && min_h >= 0.0 {
+        if raw_min_h.is_finite() && raw_min_h >= 0.0 {
+            let min_h = if style.box_sizing == BoxSizing::BorderBox {
+                (raw_min_h - pad_border_v).max(0.0)
+            } else {
+                raw_min_h
+            };
             inner_h = inner_h.max(min_h);
         }
     }
@@ -3469,6 +3490,25 @@ mod tests {
         assert!((b.rect.width - 100.0).abs() < 0.01);
         assert!((b.rect.height - 50.0).abs() < 0.01);
         assert_eq!(b.border, (5.0, 5.0, 5.0, 5.0));
+    }
+
+    #[test]
+    fn border_box_min_max_dimensions_include_padding_and_border() {
+        let (doc, lay) = build(
+            "<a class=pill>Sign in</a>",
+            ".pill { box-sizing: border-box; display: inline-block; font-size: 14px; line-height: 1.2; min-width: 85px; min-height: 40px; padding: 10px 24px; border: 1px solid #000; }",
+        );
+        let pill = find(&lay.root, "a", &doc).expect("pill");
+        assert!(
+            (pill.rect.height - 40.0).abs() < 0.5,
+            "expected border-box height 40, got {}",
+            pill.rect.height
+        );
+        assert!(
+            pill.rect.width >= 85.0,
+            "expected border-box width >= 85, got {}",
+            pill.rect.width
+        );
     }
 
     #[test]

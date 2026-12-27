@@ -1359,6 +1359,19 @@ fn compute_resolved_image_size(
     (new_w, new_h)
 }
 
+fn is_replaced_image_element(doc: &feather_dom::Document, id: feather_dom::NodeId) -> bool {
+    let tag = doc.tag_name(id);
+    tag.eq_ignore_ascii_case("img")
+        || tag.eq_ignore_ascii_case("svg")
+        || tag.eq_ignore_ascii_case("picture")
+        || tag.eq_ignore_ascii_case("video")
+        || tag.eq_ignore_ascii_case("canvas")
+        || (tag.eq_ignore_ascii_case("input")
+            && doc
+                .get_attr(id, "type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("image")))
+}
+
 fn apply_image_intrinsic_sizes(
     doc: &feather_dom::Document,
     images: &HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
@@ -1366,6 +1379,7 @@ fn apply_image_intrinsic_sizes(
 ) {
     let updates: Vec<(feather_dom::NodeId, Option<f32>, Option<f32>)> = images
         .iter()
+        .filter(|(&id, _)| is_replaced_image_element(doc, id))
         .map(|(&id, data)| {
             let (nw, nh) =
                 compute_resolved_image_size(doc, styles, id, data.width as f32, data.height as f32);
@@ -8209,5 +8223,50 @@ mod tests {
         );
         assert!(!html.contains("&quot;"), "quote expanded: {html}");
         assert!(!html.contains("&amp;amp;"), "double escaped: {html}");
+    }
+
+    #[test]
+    fn background_image_does_not_inflate_non_replaced_element() {
+        let mut webview = WebView::new().expect("build");
+        webview
+            .load_html("<div id='pre'></div><img id='pic'>", None)
+            .expect("load");
+        let doc = webview.document();
+        fn find_id(doc: &feather_dom::Document, want: &str) -> feather_dom::NodeId {
+            fn walk(
+                doc: &feather_dom::Document,
+                id: feather_dom::NodeId,
+                want: &str,
+            ) -> Option<feather_dom::NodeId> {
+                if doc.get_attr(id, "id") == Some(want) {
+                    return Some(id);
+                }
+                for &ch in doc.children_of(id) {
+                    if let Some(f) = walk(doc, ch, want) {
+                        return Some(f);
+                    }
+                }
+                None
+            }
+            walk(doc, doc.document_node(), want).expect("node")
+        }
+        let pre = find_id(doc, "pre");
+        let pic = find_id(doc, "pic");
+        let mut styles = HashMap::new();
+        styles.insert(pre, feather_css::ComputedStyle::default());
+        styles.insert(pic, feather_css::ComputedStyle::default());
+        let mut images = HashMap::new();
+        let data = Arc::new(feather_paint::ImageData {
+            width: 24,
+            height: 120,
+            rgba: vec![0u8; 24 * 120 * 4],
+        });
+        images.insert(pre, Arc::clone(&data));
+        images.insert(pic, data);
+        apply_image_intrinsic_sizes(doc, &images, &mut styles);
+        assert_eq!(styles[&pre].width, feather_css::Length::Auto);
+        assert_eq!(styles[&pre].height, feather_css::Length::Auto);
+        assert_eq!(styles[&pic].width, feather_css::Length::Px(24.0));
+        assert_eq!(styles[&pic].height, feather_css::Length::Px(120.0));
     }
 }
