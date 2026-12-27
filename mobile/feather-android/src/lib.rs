@@ -298,6 +298,34 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativePumpTurn(
 }
 
 #[unsafe(no_mangle)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativeDebugDump(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    needle: JString<'_>,
+) -> jstring {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return String::new();
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return String::new();
+        };
+        let needle_str: String = env
+            .get_string(&needle)
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        webview.debug_dump_matching(&needle_str)
+    }));
+    let text = result.unwrap_or_default();
+    env.new_string(text)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,

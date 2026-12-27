@@ -3984,6 +3984,102 @@ impl WebView {
         self.styles.get(&id)
     }
 
+    /// Debug dump (closeout5): one line per element whose class or
+    /// id contains `needle` (or all elements when empty), with tag,
+    /// class, display/position/opacity/visibility + layout rect when
+    /// a retained layout exists. Hosts log this after load so
+    /// device-side screenshots can be paired with computed proof
+    /// instead of guesses. Bounded (first 40 matches).
+    pub fn debug_dump_matching(&self, needle: &str) -> String {
+        fn class_contains(
+            doc: &feather_dom::Document,
+            id: feather_dom::NodeId,
+            needle: &str,
+        ) -> bool {
+            needle.is_empty()
+                || doc
+                    .get_attr(id, "class")
+                    .is_some_and(|c| c.contains(needle))
+                || doc.get_attr(id, "id").is_some_and(|c| c.contains(needle))
+        }
+        fn find_rect(
+            b: &feather_layout::LayoutBox,
+            node: feather_dom::NodeId,
+        ) -> Option<(f32, f32, f32, f32, bool)> {
+            if b.node == node {
+                return Some((b.rect.x, b.rect.y, b.rect.width, b.rect.height, b.visible));
+            }
+            for c in &b.children {
+                if let Some(r) = find_rect(c, node) {
+                    return Some(r);
+                }
+            }
+            None
+        }
+        let mut out = String::new();
+        let mut count = 0usize;
+        fn walk(
+            doc: &feather_dom::Document,
+            styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+            lay: Option<&feather_layout::Layout>,
+            id: feather_dom::NodeId,
+            needle: &str,
+            out: &mut String,
+            count: &mut usize,
+        ) {
+            if *count >= 40 {
+                return;
+            }
+            if matches!(
+                doc.node(id).map(|n| &n.data),
+                Ok(feather_dom::NodeData::Element(_))
+            ) {
+                if class_contains(doc, id, needle) {
+                    let st = styles.get(&id);
+                    let cls = doc.get_attr(id, "class").unwrap_or("");
+                    let (disp, pos, op, vis) = match st {
+                        Some(s) => (
+                            format!("{:?}", s.display),
+                            format!("{:?}", s.position),
+                            s.opacity,
+                            s.visibility.as_str(),
+                        ),
+                        None => ("<none>".into(), "-".into(), f32::NAN, "-"),
+                    };
+                    let rect = lay
+                        .and_then(|l| find_rect(&l.root, id))
+                        .map(|(x, y, w, h, v)| {
+                            format!("rect=({x:.0},{y:.0},{w:.0}x{h:.0},vis={v})")
+                        })
+                        .unwrap_or_else(|| "rect=<none>".to_string());
+                    out.push_str(&format!(
+                        "node={id} tag={} class={} display={} position={} opacity={op} visibility={vis} {}\n",
+                        doc.tag_name(id),
+                        cls,
+                        disp,
+                        pos,
+                        rect,
+                    ));
+                    *count += 1;
+                }
+            }
+            for &child in doc.children_of(id) {
+                walk(doc, styles, lay, child, needle, out, count);
+            }
+        }
+        let lay_ref = self.linked_layout.borrow();
+        walk(
+            &self.document,
+            &self.styles,
+            lay_ref.as_ref(),
+            self.document.document_node(),
+            needle,
+            &mut out,
+            &mut count,
+        );
+        out
+    }
+
     /// Current document title, if loaded.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
