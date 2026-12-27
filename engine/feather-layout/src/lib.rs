@@ -860,8 +860,13 @@ fn layout_block_ctx(
     };
     let mut children: Vec<LayoutBox> = Vec::new();
     let is_select = doc.tag_name(id).eq_ignore_ascii_case("select");
+    let is_svg = doc.tag_name(id).eq_ignore_ascii_case("svg");
 
-    let content_h = if is_select {
+    let content_h = if is_svg {
+        // Inline SVGs are rasterized as a single replaced ImageData
+        // via resvg; never descend into <path>/<title>/<text> children.
+        0.0
+    } else if is_select {
         // Render only the selected option (or first option) plus a
         // dropdown glyph instead of stacking every <option> on screen
         // (fixes Wikipedia's language picker overflow).
