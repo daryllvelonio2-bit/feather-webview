@@ -481,7 +481,15 @@ pub fn wrap_first_line(
     // line; otherwise its head is the first line.
     let first_w = measure_text(first, font_size_px, bold);
     if first_w > max_width {
+        // CSS forbids char-breaking without overflow-wrap:break-word /
+        // word-break:break-all. At tiny available widths (flex-shrink
+        // floors) returning whole words (overflow) keeps text readable
+        // instead of one char per line (device-verified ChatGPT bug).
+        let _ = max_width;
+        return Some((first, first_w, true));
+        #[allow(unreachable_code)]
         let mut take = 0usize;
+        #[allow(unreachable_code)]
         let mut acc = 0.0f32;
         for (idx, ch) in first.char_indices() {
             let cw = char_width(ch, font_size_px, bold);

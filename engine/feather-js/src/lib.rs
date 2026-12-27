@@ -1576,6 +1576,16 @@ fn install_dom(context: &mut boa_engine::Context) {
             js_string!("createTextNode"),
             1,
         )
+        .function(
+            NativeFunction::from_fn_ptr(doc_create_element_ns),
+            js_string!("createElementNS"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(doc_create_document_fragment),
+            js_string!("createDocumentFragment"),
+            0,
+        )
         .accessor(
             js_string!("title"),
             Some(doc_title_get),
@@ -2845,6 +2855,53 @@ fn doc_create_text_node(
     let text = arg_string(args, 0).unwrap_or_default();
     let created = with_bridge(|bridge| {
         bridge.with_document(|d| d.append_child(d.document_node(), NodeData::Text(text)))
+    });
+    match created {
+        Some(Ok(id)) => element_value(ctx, id),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+/// `document.createElementNS(ns, tag)` — namespace-agnostic: local
+/// name maps to the same arena element (React/Closure SVG icons,
+/// DOMPurify). Tag keeps its qualified form lowercased (svg roots
+/// match the UA inline table via `svg`).
+fn doc_create_element_ns(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let tag = arg_string(args, 1)
+        .map(|t| t.to_lowercase())
+        .filter(|t| !t.is_empty())
+        .or_else(|| arg_string(args, 0).map(|t| t.to_lowercase()))
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| JsNativeError::typ().with_message("createElementNS needs a tag"))?;
+    let tag = tag.rsplit(':').next().unwrap_or(tag.as_str()).to_string();
+    let created = with_bridge(|bridge| {
+        bridge.with_document(|d| d.append_element(d.document_node(), tag, Vec::new()))
+    });
+    match created {
+        Some(Ok(id)) => element_value(ctx, id),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+/// `document.createDocumentFragment()` — a detached container node
+/// (element wrapper with tag `#document-fragment`). Appending it to
+/// the tree moves its children (appendChild handles fragments by
+/// moving children in elem_append_child when the child tag matches
+/// — see there; plain append also works as a transparent wrapper
+/// until then).
+fn doc_create_document_fragment(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let created = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.append_element(d.document_node(), "#document-fragment", Vec::new())
+        })
     });
     match created {
         Some(Ok(id)) => element_value(ctx, id),
