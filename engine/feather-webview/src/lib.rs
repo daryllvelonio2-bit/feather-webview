@@ -4044,6 +4044,7 @@ impl WebView {
             parts.reverse();
             parts.join("<")
         }
+        #[allow(clippy::too_many_arguments)]
         fn walk(
             doc: &feather_dom::Document,
             styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
