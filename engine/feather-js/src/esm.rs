@@ -348,6 +348,18 @@ fn scan_module(
                     prev_dot = false;
                     continue;
                 }
+                // Dynamic `import(specifier)` -> `globalThis.__featherDynamicImport(specifier)`.
+                let next_after_import = skip_ws_and_comments(bytes, i);
+                if bytes.get(next_after_import) == Some(&b'(') {
+                    if emit {
+                        out.push_str("globalThis.__featherDynamicImport");
+                    }
+                    at_stmt_start = false;
+                    can_start_regex = false;
+                    prev_ident = false;
+                    prev_dot = false;
+                    continue;
+                }
                 if !prev_ident {
                     // Static import declaration.
                     let next_non_ws = skip_ws_and_comments(bytes, i);
@@ -1337,6 +1349,176 @@ pub(crate) fn workaround_boa_ctor_lexical(script: &str) -> std::borrow::Cow<'_, 
     }
 }
 
+/// Rewrite dynamic `import(...)` expressions in classic scripts to
+/// `globalThis.__featherDynamicImport(...)` so import-map-backed
+/// lazy module loading works outside native Boa `ModuleLoader`.
+pub fn rewrite_dynamic_import(script: &str) -> std::borrow::Cow<'_, str> {
+    if !script.contains("import") {
+        return std::borrow::Cow::Borrowed(script);
+    }
+    let bytes = script.as_bytes();
+    let mut out = String::with_capacity(script.len() + 64);
+    let mut i = 0usize;
+    let mut changed = false;
+    let mut prev_dot = false;
+    let mut can_start_regex = true;
+    let mut brace_depth = 0usize;
+    let mut tpl_stack: Vec<usize> = Vec::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                let start = i;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                out.push_str(&script[start..i]);
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                let start = i;
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                out.push_str(&script[start..i]);
+                continue;
+            }
+        }
+        if b == b'/' && can_start_regex {
+            let end = skip_regex_literal(bytes, i);
+            out.push_str(&script[i..end]);
+            i = end;
+            can_start_regex = false;
+            prev_dot = false;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            let end = skip_quoted_string(bytes, i);
+            out.push_str(&script[i..end]);
+            i = end;
+            can_start_regex = false;
+            prev_dot = false;
+            continue;
+        }
+        if b == b'`' {
+            let (end, interp) = scan_template_chunk(bytes, i + 1);
+            out.push_str(&script[i..end]);
+            if interp {
+                tpl_stack.push(brace_depth);
+                brace_depth += 1;
+                can_start_regex = true;
+            } else {
+                can_start_regex = false;
+            }
+            i = end;
+            prev_dot = false;
+            continue;
+        }
+        if is_ident_start(b) {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && is_ident_cont(bytes[i]) {
+                i += 1;
+            }
+            let word = &script[start..i];
+            if !prev_dot && word == "import" {
+                let next_p = skip_ws_and_comments(bytes, i);
+                if bytes.get(next_p) == Some(&b'(') {
+                    out.push_str("globalThis.__featherDynamicImport");
+                    changed = true;
+                    can_start_regex = false;
+                    prev_dot = false;
+                    continue;
+                }
+            }
+            out.push_str(word);
+            can_start_regex = matches!(
+                word,
+                "return"
+                    | "throw"
+                    | "case"
+                    | "in"
+                    | "of"
+                    | "typeof"
+                    | "void"
+                    | "delete"
+                    | "await"
+                    | "yield"
+            );
+            prev_dot = false;
+            continue;
+        }
+        if b == b'{' {
+            brace_depth += 1;
+            out.push('{');
+            i += 1;
+            can_start_regex = true;
+            prev_dot = false;
+            continue;
+        }
+        if b == b'}' {
+            brace_depth = brace_depth.saturating_sub(1);
+            if tpl_stack.last().copied() == Some(brace_depth) {
+                tpl_stack.pop();
+                let (end, interp) = scan_template_chunk(bytes, i + 1);
+                out.push('}');
+                out.push_str(&script[i + 1..end]);
+                if interp {
+                    tpl_stack.push(brace_depth);
+                    brace_depth += 1;
+                    can_start_regex = true;
+                } else {
+                    can_start_regex = false;
+                }
+                i = end;
+                prev_dot = false;
+                continue;
+            }
+            out.push('}');
+            i += 1;
+            can_start_regex = true;
+            prev_dot = false;
+            continue;
+        }
+        let ch = script[i..].chars().next().unwrap_or(b as char);
+        out.push(ch);
+        i += ch.len_utf8();
+        prev_dot = ch == '.';
+        can_start_regex = matches!(
+            ch,
+            '(' | '['
+                | ','
+                | ';'
+                | ':'
+                | '?'
+                | '='
+                | '!'
+                | '&'
+                | '|'
+                | '^'
+                | '~'
+                | '+'
+                | '-'
+                | '*'
+                | '%'
+                | '<'
+                | '>'
+        );
+    }
+    if changed {
+        std::borrow::Cow::Owned(out)
+    } else {
+        std::borrow::Cow::Borrowed(script)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1415,5 +1597,20 @@ mod tests {
         assert!(out.contains("var{getHasher}=c;"));
         assert!(out.contains("var x=1;"));
         assert!(out.contains("obj={let:2}"));
+    }
+
+    #[test]
+    fn rewrites_dynamic_import_in_classic_and_module_scripts() {
+        let src = r#"const f = e => import(e); const g = obj.import(1); const s = "import(x)";"#;
+        let out = rewrite_dynamic_import(src);
+        assert!(out.contains("e => globalThis.__featherDynamicImport(e)"));
+        assert!(out.contains("obj.import(1)"));
+        assert!(out.contains("\"import(x)\""));
+        let m = transpile_module_to_script(
+            "export const go = x => import(x);",
+            "https://ex/a.js",
+            |s| s.to_string(),
+        );
+        assert!(m.contains("globalThis.__featherDynamicImport(x)"));
     }
 }
