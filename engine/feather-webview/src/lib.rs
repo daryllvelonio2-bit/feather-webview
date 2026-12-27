@@ -8248,7 +8248,7 @@ mod tests {
                 }
                 None
             }
-            walk(doc, doc.root(), want).expect("node")
+            walk(doc, doc.document_node(), want).expect("node")
         }
         let pre = find_id(doc, "pre");
         let pic = find_id(doc, "pic");
