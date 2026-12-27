@@ -1816,7 +1816,9 @@ fn layout_block_children(
                             );
                             let wrap_y = cursor_y + prev_bottom_margin.max(cm.0);
                             inline_block_row_y = wrap_y;
-                            translate_box(&mut b, content_x + cm.3 - b.rect.x, wrap_y - b.rect.y);
+                            let dx = content_x + cm.3 - b.rect.x;
+                            let dy = wrap_y - b.rect.y;
+                            translate_box(&mut b, dx, dy);
                         }
                         inline_block_x = (b.rect.x + b.rect.width + cm.1).max(content_x);
                         inline_block_row.push((b, cm.2));
