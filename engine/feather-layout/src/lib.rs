@@ -1277,6 +1277,54 @@ fn layout_block_children(
     let mut inline_text = String::new();
     let mut inline_node: Option<NodeId> = None;
     let mut floats: Vec<FloatRect> = inherited_floats.to_vec();
+    let mut inline_block_row: Vec<(LayoutBox, f32)> = Vec::new();
+    let mut inline_block_x = content_x;
+    let mut inline_block_row_y = content_y;
+
+    let flush_inline_block_row = |children: &mut Vec<LayoutBox>,
+                                  row: &mut Vec<(LayoutBox, f32)>,
+                                  row_x: &mut f32,
+                                  row_y: &mut f32,
+                                  cursor_y: &mut f32,
+                                  prev_bottom: &mut f32,
+                                  first: &mut bool| {
+        if row.is_empty() {
+            return;
+        }
+        let max_h = row
+            .iter()
+            .map(|(b, _)| b.rect.height)
+            .fold(0.0f32, f32::max);
+        let row_right = row
+            .iter()
+            .map(|(b, _)| b.rect.x + b.rect.width)
+            .fold(content_x, f32::max);
+        let row_w = (row_right - content_x).max(0.0);
+        let align_dx = match parent_style.text_align.as_str() {
+            "center" => ((content_w - row_w) * 0.5).max(0.0),
+            "right" => (content_w - row_w).max(0.0),
+            "end" if !matches!(parent_style.direction, feather_css::Direction::Rtl) => {
+                (content_w - row_w).max(0.0)
+            }
+            _ => 0.0,
+        };
+        let mut max_bottom = *cursor_y;
+        let mut max_mb = 0.0f32;
+        for (mut b, mb) in row.drain(..) {
+            let dy = (max_h - b.rect.height) * 0.5;
+            if align_dx.abs() > 0.01 || dy.abs() > 0.01 {
+                translate_box(&mut b, align_dx, dy);
+            }
+            max_bottom = max_bottom.max(b.rect.y + b.rect.height);
+            max_mb = max_mb.max(mb);
+            children.push(b);
+        }
+        *cursor_y = max_bottom;
+        *prev_bottom = max_mb;
+        *first = false;
+        *row_x = content_x;
+        *row_y = *cursor_y;
+    };
 
     let flush_inline = |children: &mut Vec<LayoutBox>,
                         cursor_y: &mut f32,
@@ -1482,6 +1530,15 @@ fn layout_block_children(
                 }
                 let t = text.trim();
                 if !t.is_empty() {
+                    flush_inline_block_row(
+                        children,
+                        &mut inline_block_row,
+                        &mut inline_block_x,
+                        &mut inline_block_row_y,
+                        &mut cursor_y,
+                        &mut prev_bottom_margin,
+                        &mut first,
+                    );
                     let starts_punct = t.starts_with([
                         ',', '.', ':', ';', '!', '?', ')', ']', '}', '%', '\u{2019}', '\u{201D}',
                     ]);
@@ -1528,6 +1585,15 @@ fn layout_block_children(
                     continue;
                 }
                 if child_ref.float != Float::None {
+                    flush_inline_block_row(
+                        children,
+                        &mut inline_block_row,
+                        &mut inline_block_x,
+                        &mut inline_block_row_y,
+                        &mut cursor_y,
+                        &mut prev_bottom_margin,
+                        &mut first,
+                    );
                     flush_inline(
                         children,
                         &mut cursor_y,
@@ -1700,6 +1766,71 @@ fn layout_block_children(
                         content_x,
                         content_w,
                     );
+                    let is_inline_block = matches!(
+                        child_ref.display,
+                        Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
+                    ) && !matches!(
+                        child_ref.clear,
+                        feather_css::Clear::Left
+                            | feather_css::Clear::Right
+                            | feather_css::Clear::Both
+                    );
+                    if is_inline_block {
+                        let gap = if inline_block_row.is_empty() {
+                            if first {
+                                0.0
+                            } else {
+                                prev_bottom_margin.max(cm.0)
+                            }
+                        } else {
+                            0.0
+                        };
+                        if inline_block_row.is_empty() {
+                            inline_block_row_y = cursor_y + gap;
+                            inline_block_x = content_x;
+                        }
+                        let mut b = layout_block_ctx(
+                            doc,
+                            styles,
+                            child_id,
+                            child_ref,
+                            inline_block_x,
+                            inline_block_row_y - cm.0,
+                            content_w,
+                            viewport_h,
+                            viewport_w,
+                            &floats,
+                            abs_cb,
+                        );
+                        if !inline_block_row.is_empty()
+                            && inline_block_x + cm.3 + b.rect.width > content_x + content_w + 0.5
+                        {
+                            flush_inline_block_row(
+                                children,
+                                &mut inline_block_row,
+                                &mut inline_block_x,
+                                &mut inline_block_row_y,
+                                &mut cursor_y,
+                                &mut prev_bottom_margin,
+                                &mut first,
+                            );
+                            let wrap_y = cursor_y + prev_bottom_margin.max(cm.0);
+                            inline_block_row_y = wrap_y;
+                            translate_box(&mut b, content_x + cm.3 - b.rect.x, wrap_y - b.rect.y);
+                        }
+                        inline_block_x = (b.rect.x + b.rect.width + cm.1).max(content_x);
+                        inline_block_row.push((b, cm.2));
+                        continue;
+                    }
+                    flush_inline_block_row(
+                        children,
+                        &mut inline_block_row,
+                        &mut inline_block_x,
+                        &mut inline_block_row_y,
+                        &mut cursor_y,
+                        &mut prev_bottom_margin,
+                        &mut first,
+                    );
                     if matches!(
                         child_ref.clear,
                         feather_css::Clear::Left | feather_css::Clear::Both
@@ -1859,6 +1990,15 @@ fn layout_block_children(
             _ => {}
         }
     }
+    flush_inline_block_row(
+        children,
+        &mut inline_block_row,
+        &mut inline_block_x,
+        &mut inline_block_row_y,
+        &mut cursor_y,
+        &mut prev_bottom_margin,
+        &mut first,
+    );
     flush_inline(
         children,
         &mut cursor_y,
@@ -3562,6 +3702,28 @@ mod tests {
             text.rect.x > 50.0,
             "rtl start should right-align, x={}",
             text.rect.x
+        );
+    }
+
+    #[test]
+    fn inline_block_siblings_flow_horizontally_and_center() {
+        let (doc, lay) = build(
+            "<div class=wrap><span class=a></span><span class=b></span></div>",
+            ".wrap { width: 200px; text-align: center; } .a { display: inline-block; width: 40px; height: 20px; } .b { display: inline-block; width: 60px; height: 40px; }",
+        );
+        let wrap = find(&lay.root, "div", &doc).expect("wrap");
+        let a = &wrap.children[0];
+        let b = &wrap.children[1];
+        assert!(
+            (b.rect.x - (a.rect.x + a.rect.width)).abs() < 0.5,
+            "siblings should sit side-by-side: a={:?} b={:?}",
+            a.rect,
+            b.rect
+        );
+        assert!(
+            (a.rect.x - 50.0).abs() < 0.5,
+            "row of 100px in 200px should center at x=50, got {}",
+            a.rect.x
         );
     }
 }
