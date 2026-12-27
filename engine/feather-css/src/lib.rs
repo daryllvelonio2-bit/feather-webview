@@ -5848,12 +5848,14 @@ pub fn compute_styles(
         resolve_rem(&mut style.row_gap);
         resolve_rem(&mut style.column_gap);
         resolve_rem(&mut style.text_indent);
-        for v in &mut style.margin {
-            resolve_rem(v);
-        }
-        for v in &mut style.padding {
-            resolve_rem(v);
-        }
+        resolve_rem(&mut style.margin_top);
+        resolve_rem(&mut style.margin_right);
+        resolve_rem(&mut style.margin_bottom);
+        resolve_rem(&mut style.margin_left);
+        resolve_rem(&mut style.padding_top);
+        resolve_rem(&mut style.padding_right);
+        resolve_rem(&mut style.padding_bottom);
+        resolve_rem(&mut style.padding_left);
         for v in &mut style.border_width {
             resolve_rem(v);
         }
