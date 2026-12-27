@@ -3390,13 +3390,24 @@ fn media_matches(
         // `@media not (width >= 1012px)` to scope mobile-only rules.
         // Without this, `not` was silently ignored and desktop-only
         // blocks leaked onto mobile (and vice versa).
+        // Detect `not` by byte length on the original slice (ASCII
+        // case-fold in place) so `branch` stays borrowed from the
+        // prelude — no dropped lowercase copy.
         let (branch, negate) = {
-            let lower0 = branch.to_ascii_lowercase();
-            let t0 = lower0.trim_start();
-            if let Some(rest) = t0.strip_prefix("not ") {
-                (rest.trim(), true)
-            } else if let Some(rest) = t0.strip_prefix("not(") {
-                (rest.trim_start_matches('(').trim(), true)
+            let t = branch.trim_start();
+            let b = t.as_bytes();
+            let is_not_word = b.len() >= 3
+                && b[0].eq_ignore_ascii_case(&b'n')
+                && b[1].eq_ignore_ascii_case(&b'o')
+                && b[2].eq_ignore_ascii_case(&b't')
+                && (b.len() == 3 || b[3] == b'(' || b[3].is_ascii_whitespace());
+            if is_not_word {
+                let after = t[3..].trim_start();
+                let after = after
+                    .strip_prefix('(')
+                    .map(|r| r.trim_start())
+                    .unwrap_or(after);
+                (after, true)
             } else {
                 (branch, false)
             }
