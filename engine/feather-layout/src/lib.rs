@@ -378,7 +378,12 @@ fn intrinsic_content_width(
         }
         text.clear();
     };
-    for &child in doc.children_of(id) {
+    let flat_children = {
+        let mut v = Vec::new();
+        flattened_children(doc, styles, id, &mut v, 0);
+        v
+    };
+    for &child in &flat_children {
         let Ok(node) = doc.node(child) else {
             continue;
         };
@@ -2193,7 +2198,12 @@ fn min_content_width(
         if depth > 24 {
             return;
         }
-        for &child in doc.children_of(id) {
+        let flat_children = {
+            let mut v = Vec::new();
+            flattened_children(doc, styles, id, &mut v, 0);
+            v
+        };
+        for &child in &flat_children {
             let Ok(node) = doc.node(child) else { continue };
             match &node.data {
                 NodeData::Text(txt) => {
@@ -2274,7 +2284,7 @@ fn layout_grid(
         v
     };
     let mut items: Vec<NodeId> = Vec::new();
-    let mut deferred: Vec<NodeId> = Vec::new();
+    let mut deferred: Vec<(usize, NodeId)> = Vec::new();
     for &cid in &flat_children {
         let Ok(node) = doc.node(cid) else { continue };
         match &node.data {
@@ -2292,7 +2302,7 @@ fn layout_grid(
                         s.position,
                         feather_css::Position::Absolute | feather_css::Position::Fixed
                     ) {
-                        deferred.push(cid);
+                        deferred.push((items.len(), cid));
                         continue;
                     }
                 }
@@ -2411,7 +2421,8 @@ fn layout_grid(
     } else {
         (y - content_y - row_gap).max(0.0)
     };
-    for cid in deferred {
+    let base_len = children.len();
+    for (inserted, (dom_idx, cid)) in deferred.into_iter().enumerate() {
         let default_style = ComputedStyle::default();
         let child_ref = styles.get(&cid).unwrap_or(&default_style);
         let (cb_x, cb_y, cb_w, cb_h) = if matches!(child_ref.position, feather_css::Position::Fixed)
@@ -2424,7 +2435,8 @@ fn layout_grid(
             doc, styles, cid, child_ref, cb_x, cb_y, cb_w, cb_h, content_x, content_y, viewport_h,
             viewport_w,
         );
-        children.push(b);
+        let at = (base_len + dom_idx + inserted).min(children.len());
+        children.insert(at, b);
     }
     laid_h
 }
@@ -2527,7 +2539,7 @@ fn layout_flex(
     let wrap = parent_style.flex_wrap == FlexWrap::Wrap;
 
     let mut items: Vec<FlexItem<'_>> = Vec::new();
-    let mut deferred: Vec<NodeId> = Vec::new();
+    let mut deferred: Vec<(usize, NodeId)> = Vec::new();
     let default_style = ComputedStyle::default();
     let flat_children = {
         let mut v = Vec::new();
@@ -2595,7 +2607,7 @@ fn layout_flex(
             child_ref.position,
             feather_css::Position::Absolute | feather_css::Position::Fixed
         ) {
-            deferred.push(child_id);
+            deferred.push((items.len(), child_id));
             continue;
         }
         let cm = margins(child_ref, content_w, viewport_h, viewport_w);
@@ -2765,8 +2777,10 @@ fn layout_flex(
     // Deferred out-of-flow children: placed against the viewport
     // (fixed) or this container's content origin (absolute static
     // approximation; containing-block threading through flex is the
-    // follow-up leg). Height contribution: none.
-    for child_id in deferred {
+    // follow-up leg). Inserted back at original DOM order so first-
+    // child backdrops paint behind later in-flow siblings.
+    let base_len = children.len();
+    for (inserted, (dom_idx, child_id)) in deferred.into_iter().enumerate() {
         let default_style = ComputedStyle::default();
         let child_ref = styles.get(&child_id).unwrap_or(&default_style);
         let (cb_x, cb_y, cb_w, cb_h) = if matches!(child_ref.position, feather_css::Position::Fixed)
@@ -2779,7 +2793,8 @@ fn layout_flex(
             doc, styles, child_id, child_ref, cb_x, cb_y, cb_w, cb_h, content_x, content_y,
             viewport_h, viewport_w,
         );
-        children.push(b);
+        let at = (base_len + dom_idx + inserted).min(children.len());
+        children.insert(at, b);
     }
     laid_h
 }
@@ -3726,6 +3741,32 @@ mod tests {
             (a.rect.x - 50.0).abs() < 0.5,
             "row of 100px in 200px should center at x=50, got {}",
             a.rect.x
+        );
+    }
+
+    #[test]
+    fn absolute_backdrop_keeps_dom_paint_order_in_grid_and_flex() {
+        let (doc, lay) = build(
+            "<header class=g><span class=bg></span><div class=fg>hi</div></header>",
+            ".g { display: grid; position: relative; } .bg { position: absolute; top: 0; left: 0; width: 100px; height: 40px; } .fg { width: 50px; }",
+        );
+        let hdr = find(&lay.root, "header", &doc).expect("header");
+        assert_eq!(hdr.children.len(), 2);
+        assert_eq!(doc.tag_name(hdr.children[0].node), "span");
+        assert_eq!(doc.tag_name(hdr.children[1].node), "div");
+    }
+
+    #[test]
+    fn intrinsic_width_sees_through_display_contents() {
+        let (doc, lay) = build(
+            "<div class=wrap><div class=c><span class=inner>Open app</span></div></div>",
+            ".wrap { display: inline-flex; } .c { display: contents; } .inner { font-size: 14px; }",
+        );
+        let wrap = find(&lay.root, "div", &doc).expect("wrap");
+        assert!(
+            wrap.rect.width > 30.0,
+            "display:contents should contribute intrinsic width, got {}",
+            wrap.rect.width
         );
     }
 }
