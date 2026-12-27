@@ -3711,7 +3711,7 @@ mod tests {
     fn inline_block_siblings_flow_horizontally_and_center() {
         let (doc, lay) = build(
             "<div class=wrap><span class=a></span><span class=b></span></div>",
-            ".wrap { width: 200px; text-align: center; } .a { display: inline-block; width: 40px; height: 20px; } .b { display: inline-block; width: 60px; height: 40px; }",
+            ".wrap { width: 200px; text-align: center; } body { margin: 0; } .a { display: inline-block; width: 40px; height: 20px; } .b { display: inline-block; width: 60px; height: 40px; }",
         );
         let wrap = find(&lay.root, "div", &doc).expect("wrap");
         let a = &wrap.children[0];
