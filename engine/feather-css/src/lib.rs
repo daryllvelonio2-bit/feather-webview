@@ -5515,6 +5515,7 @@ blockquote { margin-left: 16px; margin-right: 16px; color: #57606a; } \
 pre { background-color: #f6f8fa; padding: 8px; } \
 code { background-color: #f6f8fa; } \
 input, textarea { display: inline-block; border: 1px solid #8c959f; padding: 6px; min-width: 120px; min-height: 22px; background-color: #ffffff; color: #1f2328; border-radius: 4px; } \
+input[type=\"hidden\"] { display: none; } \
 button { display: inline-block; border: 1px solid #8c959f; padding: 6px; background-color: #f6f8fa; color: #1f2328; border-radius: 4px; } \
 [hidden] { display: none; } \
 [popover] { display: none; } \
@@ -5814,7 +5815,11 @@ pub fn compute_styles(
         let force_hidden = doc.get_attr(id, "hidden").is_some()
             || (doc.get_attr(id, "popover").is_some()
                 && doc.get_attr(id, "open").is_none()
-                && doc.get_attr(id, "data-popover-open").is_none());
+                && doc.get_attr(id, "data-popover-open").is_none())
+            || (doc.tag_name(id).eq_ignore_ascii_case("input")
+                && doc
+                    .get_attr(id, "type")
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("hidden")));
         if force_hidden {
             style.display = Display::None;
         }
@@ -7647,6 +7652,26 @@ mod tests {
                 b: 0,
                 a: 51
             })
+        );
+    }
+
+    #[test]
+    fn hidden_input_is_force_hidden() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let h_input = doc
+            .append_element(html, "input", vec![("type".into(), "hidden".into())])
+            .expect("hidden input");
+        let t_input = doc
+            .append_element(html, "input", vec![("type".into(), "text".into())])
+            .expect("text input");
+        let css = parse_stylesheet("input { display: inline-block; }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        assert_eq!(cs.get(&h_input).expect("hidden").display, Display::None);
+        assert_eq!(
+            cs.get(&t_input).expect("text").display,
+            Display::InlineBlock
         );
     }
 }
