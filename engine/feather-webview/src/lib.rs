@@ -3991,7 +3991,18 @@ impl WebView {
     /// device-side screenshots can be paired with computed proof
     /// instead of guesses. Bounded (first 40 matches).
     pub fn debug_dump_matching(&self, needle: &str) -> String {
-        fn class_contains(
+        // Needle prefixes: `tag:<name>` matches element tag (case-
+        // insensitive); `text:<substr>` matches text-node content;
+        // anything else matches class/id substrings (legacy).
+        let (tag_needle, text_needle, class_needle): (Option<String>, Option<String>, &str) =
+            if let Some(rest) = needle.strip_prefix("tag:") {
+                (Some(rest.to_ascii_lowercase()), None, "")
+            } else if let Some(rest) = needle.strip_prefix("text:") {
+                (None, Some(rest.to_string()), "")
+            } else {
+                (None, None, needle)
+            };
+        fn class_contains_keep(
             doc: &feather_dom::Document,
             id: feather_dom::NodeId,
             needle: &str,
@@ -4018,22 +4029,77 @@ impl WebView {
         }
         let mut out = String::new();
         let mut count = 0usize;
+        fn ancestry_of(doc: &feather_dom::Document, id: feather_dom::NodeId) -> String {
+            let mut parts: Vec<String> = Vec::new();
+            let mut cur = doc.parent_of(id);
+            while let Some(pid) = cur {
+                let pcls = doc.get_attr(pid, "class").unwrap_or("");
+                let short: String = pcls.chars().take(28).collect();
+                parts.push(format!("{}[{}]", doc.tag_name(pid), short));
+                cur = doc.parent_of(pid);
+                if parts.len() > 8 {
+                    break;
+                }
+            }
+            parts.reverse();
+            parts.join("<")
+        }
+        #[allow(clippy::too_many_arguments)]
         fn walk(
             doc: &feather_dom::Document,
             styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
             lay: Option<&feather_layout::Layout>,
             id: feather_dom::NodeId,
-            needle: &str,
+            class_needle: &str,
+            tag_needle: &Option<String>,
+            text_needle: &Option<String>,
             out: &mut String,
             count: &mut usize,
         ) {
             if *count >= 40 {
                 return;
             }
+            // Text-node matches (closeout6): show ancestry + parent style.
+            if let Ok(node) = doc.node(id) {
+                if let feather_dom::NodeData::Text(txt) = &node.data {
+                    if let Some(want) = text_needle {
+                        if txt.contains(want.as_str()) {
+                            let parent = doc.parent_of(id);
+                            let (pdisp, pop, pvis, pcls) = match parent {
+                                Some(pid) => {
+                                    let st = styles.get(&pid);
+                                    (
+                                        st.map(|s| format!("{:?}", s.display))
+                                            .unwrap_or_else(|| "-".into()),
+                                        st.map(|s| s.opacity.to_string())
+                                            .unwrap_or_else(|| "-".into()),
+                                        st.map(|s| s.visibility.clone())
+                                            .unwrap_or_else(|| "-".into()),
+                                        doc.get_attr(pid, "class").unwrap_or("").to_string(),
+                                    )
+                                }
+                                None => ("-".into(), "-".into(), "-".into(), String::new()),
+                            };
+                            let snippet: String = txt.chars().take(48).collect();
+                            out.push_str(&format!(
+                                "TEXT node={id} parentClass={pcls} parentDisplay={pdisp} parentOpacity={pop} parentVisibility={pvis} text={snippet:?} ancestry={}\n",
+                                ancestry_of(doc, id)
+                            ));
+                            *count += 1;
+                        }
+                    }
+                }
+            }
+            let tag_match = tag_needle
+                .as_ref()
+                .is_some_and(|want| doc.tag_name(id).eq_ignore_ascii_case(want.as_str()));
             if matches!(
                 doc.node(id).map(|n| &n.data),
                 Ok(feather_dom::NodeData::Element(_))
-            ) && class_contains(doc, id, needle)
+            ) && (tag_match
+                || (text_needle.is_none()
+                    && tag_needle.is_none()
+                    && class_contains_keep(doc, id, class_needle)))
             {
                 let st = styles.get(&id);
                 let cls = doc.get_attr(id, "class").unwrap_or("");
@@ -4061,7 +4127,17 @@ impl WebView {
                 *count += 1;
             }
             for &child in doc.children_of(id) {
-                walk(doc, styles, lay, child, needle, out, count);
+                walk(
+                    doc,
+                    styles,
+                    lay,
+                    child,
+                    class_needle,
+                    tag_needle,
+                    text_needle,
+                    out,
+                    count,
+                );
             }
         }
         let lay_ref = self.linked_layout.borrow();
@@ -4070,7 +4146,9 @@ impl WebView {
             &self.styles,
             lay_ref.as_ref(),
             self.document.document_node(),
-            needle,
+            class_needle,
+            &tag_needle,
+            &text_needle,
             &mut out,
             &mut count,
         );

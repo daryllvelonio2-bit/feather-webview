@@ -82,6 +82,7 @@ class MainActivity : Activity() {
         val engineLock: Any = Any(),
         @Volatile var destroyed: Boolean = false,
         @Volatile var dumpedOnce: Boolean = false,
+        @Volatile var renderFrames: Int = 0,
     )
 
     private val engineExec = Executors.newSingleThreadExecutor { r ->
@@ -1999,17 +2000,22 @@ class MainActivity : Activity() {
             nativePumpTurn(tab.handle)
             nativeRenderInto(tab.handle, buffer)
         }
-        // Closeout5 debug dump (once per load): computed proof for
-        // closed menus/dropdowns lands in logcat (tag FeatherDump).
-        if (!tab.dumpedOnce) {
-            tab.dumpedOnce = true
+        // Closeout6 debug dump (frames 1 + 12): early dump proves
+        // SSR cascade; late dump catches hydration mutations.
+        // Includes text-node ancestry for leaked menu strings.
+        tab.renderFrames += 1
+        if (tab.renderFrames == 1 || tab.renderFrames == 12) {
+            val label = if (tab.renderFrames == 1) "EARLY" else "LATE"
             try {
                 val dump = synchronized(tab.engineLock) {
-                    nativeDebugDump(tab.handle, "Dropdown__") + "\n---MENU---\n" +
-                        nativeDebugDump(tab.handle, "menu__") + "\n---CONTAINER---\n" +
-                        nativeDebugDump(tab.handle, "Container__")
+                    "=== $label DROPDOWN ===\n" + (nativeDebugDump(tab.handle, "Dropdown__") ?: "") +
+                        "\n=== $label MENU ===\n" + (nativeDebugDump(tab.handle, "menu__") ?: "") +
+                        "\n=== $label TEXT Leak ===\n" + (nativeDebugDump(tab.handle, "text:Vulnerability") ?: "") +
+                        "\n=== $label TEXT Documentation ===\n" + (nativeDebugDump(tab.handle, "text:Documentation") ?: "") +
+                        "\n=== $label TEXT Open app ===\n" + (nativeDebugDump(tab.handle, "text:Open app") ?: "") +
+                        "\n=== $label BUTTON ===\n" + (nativeDebugDump(tab.handle, "tag:button") ?: "")
                 }
-                android.util.Log.i("FeatherDump", dump ?: "<null>")
+                android.util.Log.i("FeatherDump", dump)
             } catch (e: Exception) {
                 android.util.Log.w("FeatherDump", "dump failed: $e")
             }
