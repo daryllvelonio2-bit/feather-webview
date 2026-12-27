@@ -5643,6 +5643,7 @@ pub fn compute_styles(
         NodeId,
         std::sync::Arc<std::collections::HashMap<String, String>>,
     > = std::collections::HashMap::new();
+    let mut root_font_size = 16.0f32;
     for &id in &elements {
         // Lane 27: borrow tag (no per-element String) — ua_display
         // already compares case-insensitively via kw_matches.
@@ -5805,10 +5806,58 @@ pub fn compute_styles(
             // Zero-alloc fast path when no `var(...)` is present.
             if value.contains("var(") {
                 let resolved = resolve_css_vars(value, &var_scope, 0);
+                if let Some(Length::Rem(r)) = (property.as_ref() == "font-size")
+                    .then(|| parse_length(&resolved))
+                    .flatten()
+                {
+                    style.font_size = r * root_font_size;
+                    continue;
+                }
                 apply_declaration(&mut style, property.as_ref(), &resolved, parent_font_size);
             } else {
+                if let Some(Length::Rem(r)) = (property.as_ref() == "font-size")
+                    .then(|| parse_length(value))
+                    .flatten()
+                {
+                    style.font_size = r * root_font_size;
+                    continue;
+                }
                 apply_declaration(&mut style, property.as_ref(), value, parent_font_size);
             }
+        }
+        if tag.eq_ignore_ascii_case("html") && style.font_size.is_finite() && style.font_size > 0.0
+        {
+            root_font_size = style.font_size;
+        }
+        let resolve_rem = |len: &mut Length| {
+            if let Length::Rem(v) = *len {
+                *len = Length::Px(v * root_font_size);
+            }
+        };
+        resolve_rem(&mut style.width);
+        resolve_rem(&mut style.height);
+        resolve_rem(&mut style.top);
+        resolve_rem(&mut style.right);
+        resolve_rem(&mut style.bottom);
+        resolve_rem(&mut style.left);
+        resolve_rem(&mut style.flex_basis);
+        resolve_rem(&mut style.min_width);
+        resolve_rem(&mut style.max_width);
+        resolve_rem(&mut style.min_height);
+        resolve_rem(&mut style.max_height);
+        resolve_rem(&mut style.row_gap);
+        resolve_rem(&mut style.column_gap);
+        resolve_rem(&mut style.text_indent);
+        resolve_rem(&mut style.margin_top);
+        resolve_rem(&mut style.margin_right);
+        resolve_rem(&mut style.margin_bottom);
+        resolve_rem(&mut style.margin_left);
+        resolve_rem(&mut style.padding_top);
+        resolve_rem(&mut style.padding_right);
+        resolve_rem(&mut style.padding_bottom);
+        resolve_rem(&mut style.padding_left);
+        for v in &mut style.border_width {
+            resolve_rem(v);
         }
         // HTML presentational `bgcolor` fallback (e.g. Hacker News).
         if style.background_color.a == 0 {
@@ -7682,5 +7731,23 @@ mod tests {
             cs.get(&t_input).expect("text").display,
             Display::InlineBlock
         );
+    }
+
+    #[test]
+    fn rem_uses_root_html_font_size() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let btn = doc.append_element(body, "button", vec![]).expect("btn");
+        let css = parse_stylesheet(
+            "html { font-size: 62.5%; } body { font-size: 1.4rem; } button { min-height: 4.4rem; font-size: 1.6rem; }",
+            393,
+        );
+        let cs = compute_styles(&doc, &css, 393);
+        assert!((cs.get(&html).expect("html").font_size - 10.0).abs() < 0.01);
+        assert!((cs.get(&body).expect("body").font_size - 14.0).abs() < 0.01);
+        assert!((cs.get(&btn).expect("btn").font_size - 16.0).abs() < 0.01);
+        assert_eq!(cs.get(&btn).expect("btn").min_height, Length::Px(44.0));
     }
 }
