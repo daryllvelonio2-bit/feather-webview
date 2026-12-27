@@ -3360,7 +3360,47 @@ fn media_matches(
     // match.
     // Evaluate each comma-separated media query list entry (OR);
     // within one query, all `(feature: value)` conditions are ANDed.
-    prelude.split(',').any(|branch| {
+    // Top-level comma split only (commas inside parens, e.g.
+    // `@media (min-width: 600px), (hover: hover)`, stay intact).
+    let mut branches: Vec<&str> = Vec::new();
+    {
+        let mut depth = 0i32;
+        let mut start = 0usize;
+        for (idx, ch) in prelude.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    if depth > 0 {
+                        depth -= 1;
+                    }
+                }
+                ',' if depth == 0 => {
+                    branches.push(&prelude[start..idx]);
+                    start = idx + 1;
+                }
+                _ => {}
+            }
+        }
+        branches.push(&prelude[start..]);
+    }
+    branches.iter().any(|branch| {
+        let branch = branch.trim();
+        // Media Queries 4 `not` negation: `@media not (...)` inverts
+        // the whole branch. E.g. Primer responsive helpers use
+        // `@media not (width >= 1012px)` to scope mobile-only rules.
+        // Without this, `not` was silently ignored and desktop-only
+        // blocks leaked onto mobile (and vice versa).
+        let (branch, negate) = {
+            let lower0 = branch.to_ascii_lowercase();
+            let t0 = lower0.trim_start();
+            if let Some(rest) = t0.strip_prefix("not ") {
+                (rest.trim(), true)
+            } else if let Some(rest) = t0.strip_prefix("not(") {
+                (rest.trim_start_matches('(').trim(), true)
+            } else {
+                (branch, false)
+            }
+        };
         let lower_branch = branch.to_ascii_lowercase();
         let has_print = lower_branch
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
@@ -3369,7 +3409,7 @@ fn media_matches(
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
             .any(|tok| tok == "screen" || tok == "all");
         if has_print && !has_screen_or_all {
-            return false;
+            return negate;
         }
         let mut ok = true;
         let mut rest = branch;
@@ -3436,9 +3476,16 @@ fn media_matches(
                 // Unrecognized shapes never match.
                 return false;
             }
+            if !negate {
+                // (negation applied below after straight-line eval)
+            }
             rest = &rest[open + close + 1..];
         }
-        ok
+        if negate {
+            !ok
+        } else {
+            ok
+        }
     })
 }
 

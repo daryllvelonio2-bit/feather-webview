@@ -65,12 +65,16 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeCreate(
         builder.size = size;
         match builder.build() {
             Ok(mut webview) => {
-                // No CSS-width cap: the host allocates/full-surface renders
-                // at the real display pixel width. CSS px == device px on
-                // these virtual displays (density handled by the host
-                // bitmap scale), so layout must use the full width —
-                // capping to 393 CSS px left the right half blank.
-                webview.set_viewport(0, 1.0);
+                // Mobile-first (ADR-006): phones lay out at CSS pixel
+                // widths (~393 CSS px phone reference), NOT raw device
+                // pixels. At 720 raw px, GitHub's `@media (width>=1012px)`
+                // desktop blocks never apply yet mobile blocks keyed to
+                // <=1011px also misfire against a 720px "viewport" that
+                // represents a 393pt phone — capping CSS width to 393
+                // makes MQ4 range media match the device the user holds.
+                // Raster stays full-surface (host bitmap scale handles
+                // density); only CSS layout/media width is capped.
+                webview.set_viewport(393, 1.0);
                 let state = HostState {
                     webview: Some(webview),
                 };

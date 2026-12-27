@@ -1570,6 +1570,68 @@ const WEB_API_SHIM: &str = r##"
     g.__featherDispatchEvent("window", "load");
   };
 
+  // Visibility/lifecycle/storage/scheduling stubs (ChatGPT/Facebook
+  // hydration probes these eagerly; missing globals aborted bundles):
+  // - document.readyState / visibilityState / hidden: page considers
+  //   itself visible + complete (screen-off virtual displays report
+  //   "hidden" in real Chrome, which defers hydration forever).
+  // - navigator.onLine / hardwareConcurrency / deviceMemory / platform.
+  // - local/sessionStorage: in-memory maps (bridge has no storage
+  //   partition yet; hydration reads seeds without throwing).
+  // - structuredClone / queueMicrotask / requestIdleCallback:
+  //   scheduler primitives React 18+ probes for concurrent roots.
+  if (g.document) {
+    try {
+      if (g.document.readyState === undefined) g.document.readyState = "complete";
+      if (g.document.visibilityState === undefined) g.document.visibilityState = "visible";
+      if (g.document.hidden === undefined) g.document.hidden = false;
+    } catch (e) {}
+  }
+  if (typeof g.navigator === "object" && g.navigator !== null) {
+    try {
+      if (g.navigator.onLine === undefined) g.navigator.onLine = true;
+      if (g.navigator.hardwareConcurrency === undefined) g.navigator.hardwareConcurrency = 4;
+      if (g.navigator.deviceMemory === undefined) g.navigator.deviceMemory = 4;
+      if (!g.navigator.platform) g.navigator.platform = "Linux armv8l";
+    } catch (e) {}
+  }
+  if (typeof g.__featherStorage !== "object") {
+    g.__featherStorage = { local: {}, session: {} };
+    var mkStorage = function(store) {
+      var api = {
+        get length() { return Object.keys(store).length; },
+        key: function(i) { var ks = Object.keys(store); return (i >= 0 && i < ks.length) ? ks[i] : null; },
+        getItem: function(k) { var v = store[String(k)]; return v === undefined ? null : v; },
+        setItem: function(k, v) { store[String(k)] = String(v); },
+        removeItem: function(k) { delete store[String(k)]; },
+        clear: function() { for (var k2 in store) delete store[k2]; }
+      };
+      return api;
+    };
+    try {
+      if (!g.localStorage) g.localStorage = mkStorage(g.__featherStorage.local);
+      if (!g.sessionStorage) g.sessionStorage = mkStorage(g.__featherStorage.session);
+    } catch (e) {}
+  }
+  if (typeof g.structuredClone !== "function") {
+    g.structuredClone = function(v) {
+      if (v === null || typeof v !== "object") return v;
+      return JSON.parse(JSON.stringify(v));
+    };
+  }
+  if (typeof g.queueMicrotask !== "function") {
+    g.queueMicrotask = function(fn) {
+      if (typeof fn === "function") Promise.resolve().then(fn);
+    };
+  }
+  if (typeof g.requestIdleCallback !== "function") {
+    g.requestIdleCallback = function(fn) {
+      return g.setTimeout(function() {
+        if (typeof fn === "function") fn({ didTimeout: false, timeRemaining: function() { return 50; } });
+      }, 0);
+    };
+    g.cancelIdleCallback = function(id) { g.clearTimeout(id); };
+  }
   if (typeof g.matchMedia !== "function") {
     g.matchMedia = function(q) {
       var query = String(q || "");

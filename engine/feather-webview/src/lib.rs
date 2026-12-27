@@ -2902,7 +2902,7 @@ impl WebView {
         }
         let stylesheet_snapshot = feather_css::parse_stylesheet_with_scheme_and_contrast(
             &css_text,
-            self.size.0,
+            self.css_viewport_width(),
             self.color_scheme,
             self.contrast_preference,
         );
@@ -4842,7 +4842,7 @@ impl WebView {
         }
         let stylesheet = feather_css::parse_stylesheet_with_scheme_and_contrast(
             &self.stylesheet_text,
-            self.size.0,
+            self.css_viewport_width(),
             scheme,
             self.contrast_preference,
         );
@@ -4878,7 +4878,7 @@ impl WebView {
         }
         let stylesheet = feather_css::parse_stylesheet_with_scheme_and_contrast(
             &self.stylesheet_text,
-            self.size.0,
+            self.css_viewport_width(),
             self.color_scheme,
             contrast,
         );
