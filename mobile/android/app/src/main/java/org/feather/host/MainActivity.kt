@@ -1990,6 +1990,9 @@ class MainActivity : Activity() {
         val buffer = renderBuffer?.takeIf { it.size == needed } ?: ByteArray(needed).also { renderBuffer = it }
         val rc = synchronized(tab.engineLock) {
             if (tab.destroyed) return
+            // Pump deferred JS (timers/rAF/hydration commits) before
+            // painting so async-mounted UI appears without reload.
+            nativePumpTurn(tab.handle)
             nativeRenderInto(tab.handle, buffer)
         }
         if (rc != 0) return
@@ -2094,6 +2097,7 @@ class MainActivity : Activity() {
     private external fun nativeTitle(handle: Long): String?
     private external fun nativeLastError(handle: Long): String?
     private external fun nativeRenderInto(handle: Long, out: ByteArray): Int
+    private external fun nativePumpTurn(handle: Long): Int
     // Legacy sentinel (returns null): declared for API stability; render path is nativeRenderInto below.
     private external fun nativeRender(handle: Long): ByteArray?
     private external fun nativeImeCommit(handle: Long, text: String): Int

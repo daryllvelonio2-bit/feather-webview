@@ -270,6 +270,28 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeRender(
 }
 
 #[unsafe(no_mangle)]
+/// Run one JS event-loop turn (timers/rAF/microtasks) and adopt
+/// mutations. Called by the host after load and on a light periodic
+/// cadence while a page is shown, so deferred hydration (React
+/// commits scheduled via setTimeout/rAF) lands without a reload.
+/// Returns tasks run (>=0) or a negative error code.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativePumpTurn(
+    mut _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jint {
+    guard(handle as *mut HostState, |state| {
+        let Some(webview) = state.webview.as_mut() else {
+            return -1;
+        };
+        if webview.is_paused() {
+            return 0;
+        }
+        webview.run_event_loop_turn() as jint
+    })
+}
+
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,

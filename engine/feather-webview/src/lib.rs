@@ -3241,6 +3241,30 @@ impl WebView {
         // main-thread delivery). After the engine borrow above ends.
         self.drain_pending_fetches();
         self.drain_ipc_invokes();
+        // Post-load JS pump (ChatGPT/React hydration fidelity): page
+        // scripts register timers, rAF callbacks, and promise jobs
+        // that mount the real UI *after* synchronous execution
+        // (React deferred hydration, lazy chunks resolved via fetch
+        // promises). Without turns here, #root stays at its SSR
+        // skeleton forever. Bounded (<=8 turns / timer-budgeted
+        // inside run_event_loop_turn) and adopts mutations each turn
+        // exactly like the script path above. Only runs when JS is
+        // enabled and scripts existed (engine already created).
+        #[cfg(feature = "js")]
+        if self.javascript_enabled && self.js_engine.is_some() {
+            for _ in 0..8 {
+                let ran = self.run_event_loop_turn();
+                self.drain_pending_fetches();
+                self.drain_ipc_invokes();
+                if ran == 0 {
+                    break;
+                }
+                // Timer-driven DOM mutations adopt inside
+                // run_event_loop_turn (document + styles refresh);
+                // re-point the tail at the adopted document.
+                doc = std::mem::take(&mut self.document);
+            }
+        }
         let found_title = doc.title();
         self.document = doc;
         self.linked_layout.get_mut().take();
