@@ -399,17 +399,19 @@ fn strip_module_syntax(script: &str) -> String {
                 continue;
             }
         }
-        if at_stmt_start && brace_depth == 0 {
-            let is_import = rb.starts_with(b"import")
-                && matches!(
-                    rb.get(6).copied(),
-                    Some(b' ' | b'\t' | b'\'' | b'"' | b'{' | b'*')
-                );
-            let is_export = rb.starts_with(b"export")
-                && matches!(
-                    rb.get(6).copied(),
-                    Some(b' ' | b'\t' | b'\'' | b'"' | b'{' | b'*')
-                );
+        if at_stmt_start {
+            let is_unambiguous_import = rb.starts_with(b"import")
+                && matches!(rb.get(6).copied(), Some(b'{' | b'*' | b'\'' | b'"'));
+            let is_unambiguous_export =
+                rb.starts_with(b"export") && matches!(rb.get(6).copied(), Some(b'{' | b'*'));
+            let is_import = is_unambiguous_import
+                || (brace_depth == 0
+                    && rb.starts_with(b"import")
+                    && matches!(rb.get(6).copied(), Some(b' ' | b'\t')));
+            let is_export = is_unambiguous_export
+                || (brace_depth == 0
+                    && rb.starts_with(b"export")
+                    && matches!(rb.get(6).copied(), Some(b' ' | b'\t' | b'\'' | b'"')));
             if is_import || is_export {
                 // Consume the statement: to the terminating ';' or
                 // newline at brace-depth 0 (import/export declarations
@@ -1874,6 +1876,42 @@ const WEB_API_SHIM: &str = r##"
       back: function() {},
       forward: function() {},
       go: function() {}
+    };
+  }
+  // Media/form shorthand constructors (device-verified Facebook:
+  // `ReferenceError: Image is not defined`).
+  if (typeof g.Image !== "function") {
+    g.Image = function(w, h) {
+      this.width = w || 0;
+      this.height = h || 0;
+      this.naturalWidth = this.width;
+      this.naturalHeight = this.height;
+      this.src = "";
+      this.alt = "";
+      this.crossOrigin = null;
+      this.complete = false;
+      this.onload = null;
+      this.onerror = null;
+      this.addEventListener = function() {};
+      this.removeEventListener = function() {};
+    };
+  }
+  if (typeof g.Audio !== "function") {
+    g.Audio = function(src) {
+      this.src = src || "";
+      this.paused = true;
+      this.play = function() { return Promise.resolve(); };
+      this.pause = function() {};
+      this.addEventListener = function() {};
+      this.removeEventListener = function() {};
+    };
+  }
+  if (typeof g.Option !== "function") {
+    g.Option = function(text, value, defaultSelected, selected) {
+      this.text = text || "";
+      this.value = value !== undefined ? String(value) : this.text;
+      this.defaultSelected = !!defaultSelected;
+      this.selected = !!selected;
     };
   }
   // Standard DOM/WebIDL constructor stubs (device-verified ChatGPT:
@@ -4632,7 +4670,7 @@ mod tests {
     fn web_shim_exposes_self_performance_and_html_ctors() {
         let mut engine = BoaEngine::new();
         let res = engine
-            .eval("self === globalThis && typeof performance.now() === 'number' && typeof HTMLLinkElement === 'function' && typeof HTMLElement === 'function'")
+            .eval("self === globalThis && typeof performance.now() === 'number' && typeof HTMLLinkElement === 'function' && typeof HTMLElement === 'function' && typeof new Image(2, 3).width === 'number' && typeof Audio === 'function' && typeof Option === 'function'")
             .expect("shim check");
         assert_eq!(res, "true");
     }
