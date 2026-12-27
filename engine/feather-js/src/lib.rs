@@ -1172,9 +1172,13 @@ impl BoaEngine {
             };
             let Some(source) = source else { break };
             ran += 1;
-            if self.eval(&source).is_err() {
+            if let Err(err) = self.eval(&source) {
                 // Page errors are logged, never propagated (FR-B1).
-                tracing::warn!(target: "feather_js", "timer task failed");
+                tracing::warn!(target: "feather_js", "timer task failed: {err}");
+                self.bridge
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_console("error", &format!("timer task failed: {err}"));
             }
             if ran >= 1024 {
                 break; // frame budget guard (FR-B4 16 ms leg)
@@ -1200,7 +1204,13 @@ impl BoaEngine {
         let result = context.eval(boa_engine::Source::from_bytes(safe_script.as_ref()));
         // Drain microtasks/jobs (Promise `.then`, queueMicrotask)
         // so effects are visible before the next eval (B4).
-        let _ = context.run_jobs();
+        if let Err(err) = context.run_jobs() {
+            tracing::warn!(target: "feather_js", "microtask failed: {err}");
+            self.bridge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_console("error", &format!("microtask failed: {err}"));
+        }
         ACTIVE_BRIDGE.with(|cell| {
             *cell.borrow_mut() = None;
         });
@@ -1264,7 +1274,13 @@ impl BoaEngine {
             // module body's async completion lands via run_jobs.
             let _promise = module.evaluate(context);
             // Pump microtasks/jobs (module evaluate is promise-based).
-            let _ = context.run_jobs();
+            if let Err(err) = context.run_jobs() {
+                tracing::warn!(target: "feather_js", "microtask failed: {err}");
+                self.bridge
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_console("error", &format!("microtask failed: {err}"));
+            }
             Ok("null".to_string())
         })();
         ACTIVE_BRIDGE.with(|cell| {
@@ -7167,6 +7183,22 @@ mod tests {
         assert_eq!(
             res,
             "\"function:function:true:function:1:function:function:function:function:string:string\""
+        );
+    }
+
+    #[test]
+    fn timer_errors_surface_in_console_log() {
+        let mut engine = BoaEngine::new();
+        engine
+            .eval("setTimeout(function() { nope.missing(); }, 0);")
+            .expect("schedule");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let _ = engine.run_event_loop_turn();
+        let logs = engine.bridge().lock().unwrap().drain_console();
+        assert!(
+            logs.iter()
+                .any(|(lvl, msg)| lvl == "error" && msg.contains("timer task failed")),
+            "expected timer error in console, got {logs:?}"
         );
     }
 }
