@@ -7032,6 +7032,11 @@ mod tests {
     #[test]
     fn intl_supported_locales_document_location_and_implementation() {
         let mut engine = BoaEngine::new();
+        engine
+            .bridge()
+            .lock()
+            .unwrap()
+            .set_document(Document::new());
         let res = engine
             .eval(
                 "var d = document.implementation.createHTMLDocument('T'); \
