@@ -2344,10 +2344,9 @@ pub struct WebView {
     #[cfg(feature = "js")]
     js_engine: Option<feather_js::BoaEngine>,
     /// Script bodies collected from the page during load (B1):
-    /// classic `<script>` blocks in document order; executed on
-    /// load when JS is enabled, deferred otherwise (FR-B5).
+    /// `(source, is_module, resolved_url)` in document order.
     #[cfg(feature = "js")]
-    page_scripts: Vec<(String, bool)>,
+    page_scripts: Vec<(String, bool, String)>,
     reduced_motion: bool,
     devtools_enabled: bool,
     sandbox_policy: SandboxPolicy,
@@ -3108,12 +3107,91 @@ impl WebView {
         // Errors are page errors (FR-B1): logged, never fatal.
         #[cfg(feature = "js")]
         {
+            #[derive(Default)]
+            struct ImportMap {
+                exact: HashMap<String, String>,
+                prefixes: Vec<(String, String)>,
+            }
+            impl ImportMap {
+                fn from_document(doc: &feather_dom::Document, base_url: &str) -> Self {
+                    let mut map = Self::default();
+                    fn walk(
+                        doc: &feather_dom::Document,
+                        id: feather_dom::NodeId,
+                        base_url: &str,
+                        map: &mut ImportMap,
+                    ) {
+                        if doc.tag_name(id) == "script"
+                            && doc
+                                .get_attr(id, "type")
+                                .is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap"))
+                        {
+                            let raw = doc.text_content(id);
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                                if let Some(imports) =
+                                    val.get("imports").and_then(|v| v.as_object())
+                                {
+                                    for (k, v) in imports {
+                                        let Some(target) = v.as_str() else {
+                                            continue;
+                                        };
+                                        let resolved = if starts_with_ignore_case(target, "http://")
+                                            || starts_with_ignore_case(target, "https://")
+                                        {
+                                            target.to_string()
+                                        } else {
+                                            resolve_resource(base_url, target)
+                                                .unwrap_or_else(|| target.to_string())
+                                        };
+                                        if k.ends_with('/') {
+                                            map.prefixes.push((k.clone(), resolved));
+                                        } else {
+                                            map.exact.insert(k.clone(), resolved);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for &c in doc.children_of(id) {
+                            walk(doc, c, base_url, map);
+                        }
+                    }
+                    walk(doc, doc.document_node(), base_url, &mut map);
+                    map.prefixes.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+                    map
+                }
+
+                fn resolve(&self, specifier: &str, referrer_url: &str) -> Option<String> {
+                    let s = specifier.trim();
+                    if s.is_empty() {
+                        return None;
+                    }
+                    if let Some(hit) = self.exact.get(s) {
+                        return Some(hit.clone());
+                    }
+                    for (prefix, target) in &self.prefixes {
+                        if let Some(rest) = s.strip_prefix(prefix) {
+                            return Some(format!("{target}{rest}"));
+                        }
+                    }
+                    if starts_with_ignore_case(s, "http://")
+                        || starts_with_ignore_case(s, "https://")
+                    {
+                        return Some(s.to_string());
+                    }
+                    if s.starts_with("./") || s.starts_with("../") || s.starts_with('/') {
+                        return resolve_resource(referrer_url, s);
+                    }
+                    None
+                }
+            }
+
             enum ScriptRef {
                 Inline(String),
                 External(String),
             }
-            /// `(script_text, is_module)` execution units in document order.
-            type ScriptUnit = (String, bool);
+            /// `(script_text, is_module, module_url)` execution units in document order.
+            type ScriptUnit = (String, bool, String);
             fn collect_scripts(
                 doc: &feather_dom::Document,
                 id: feather_dom::NodeId,
@@ -3156,7 +3234,10 @@ impl WebView {
             }
             let mut script_refs = Vec::new();
             collect_scripts(&doc, doc.document_node(), &mut script_refs);
+            let import_map = ImportMap::from_document(&doc, &url);
             let mut scripts: Vec<ScriptUnit> = Vec::with_capacity(script_refs.len());
+            #[cfg_attr(not(feature = "net"), allow(unused_mut))]
+            let mut module_sources: HashMap<String, String> = HashMap::new();
             if self.javascript_enabled {
                 let page_is_https = starts_with_ignore_case(&url, "https://");
                 #[cfg(feature = "net")]
@@ -3191,12 +3272,12 @@ impl WebView {
                         HashMap::new()
                     }
                 };
-                // Script budgets sized for real bundles: GitHub's
-                // entry chunks run 0.5–2 MB each. The caps still bound
-                // hostile-page memory (16 MB loader cap per fetch).
+                // Script budgets sized for real module graphs: GitHub's
+                // entry chunks run 0.5–2.3 MB each plus runtime deps.
                 const MAX_SINGLE_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
-                const MAX_TOTAL_SCRIPT_BYTES: usize = 8 * 1024 * 1024;
+                const MAX_TOTAL_SCRIPT_BYTES: usize = 16 * 1024 * 1024;
                 let mut total_script_bytes = 0usize;
+                let mut inline_idx = 0usize;
                 for (entry, is_module) in script_refs {
                     if total_script_bytes >= MAX_TOTAL_SCRIPT_BYTES {
                         break;
@@ -3205,33 +3286,35 @@ impl WebView {
                         ScriptRef::Inline(body) => {
                             if body.len() <= MAX_SINGLE_SCRIPT_BYTES {
                                 total_script_bytes += body.len();
-                                scripts.push((body, is_module));
+                                let mod_url = format!("{url}#inline-script-{inline_idx}");
+                                inline_idx += 1;
+                                if is_module {
+                                    module_sources.insert(mod_url.clone(), body.clone());
+                                }
+                                scripts.push((body, is_module, mod_url));
                             }
                         }
                         ScriptRef::External(src) => {
                             if page_is_https && starts_with_ignore_case(&src, "http://") {
                                 continue; // mixed content blocked (SECURITY §6)
                             }
-                            #[cfg(feature = "net")]
-                            let fetched = {
-                                let abs = if starts_with_ignore_case(&src, "http://")
-                                    || starts_with_ignore_case(&src, "https://")
-                                {
-                                    Some(src.clone())
-                                } else {
-                                    resolve_resource(&url, &src)
-                                };
-                                abs.and_then(|a| prefetched_scripts.get(&a).cloned())
-                                    .or_else(|| {
-                                        fetch_subresource(
-                                            self.loader.as_mut(),
-                                            &src,
-                                            &url,
-                                            self.https_only,
-                                            &self.protocol_handlers,
-                                        )
-                                    })
+                            let abs_url = if starts_with_ignore_case(&src, "http://")
+                                || starts_with_ignore_case(&src, "https://")
+                            {
+                                src.clone()
+                            } else {
+                                resolve_resource(&url, &src).unwrap_or_else(|| src.clone())
                             };
+                            #[cfg(feature = "net")]
+                            let fetched = prefetched_scripts.get(&abs_url).cloned().or_else(|| {
+                                fetch_subresource(
+                                    self.loader.as_mut(),
+                                    &src,
+                                    &url,
+                                    self.https_only,
+                                    &self.protocol_handlers,
+                                )
+                            });
                             #[cfg(not(feature = "net"))]
                             let fetched = dispatch_protocol(&self.protocol_handlers, &src)
                                 .or_else(|| resolve_file_resource(&src, &url));
@@ -3242,7 +3325,80 @@ impl WebView {
                                     total_script_bytes += bytes.len();
                                     let text = String::from_utf8_lossy(&bytes).into_owned();
                                     if !text.trim().is_empty() {
-                                        scripts.push((text, is_module));
+                                        if is_module {
+                                            module_sources.insert(abs_url.clone(), text.clone());
+                                        }
+                                        scripts.push((text, is_module, abs_url));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Recursively fetch static ES module dependencies so
+                // importmap/relative chunks execute before entry modules.
+                #[cfg(feature = "net")]
+                if !module_sources.is_empty() {
+                    const MAX_MODULES: usize = 128;
+                    const MAX_MODULE_DEPTH: usize = 12;
+                    let mut frontier: Vec<(String, String)> = module_sources
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    let mut attempted: std::collections::HashSet<String> =
+                        module_sources.keys().cloned().collect();
+                    for _depth in 0..MAX_MODULE_DEPTH {
+                        if frontier.is_empty()
+                            || module_sources.len() >= MAX_MODULES
+                            || total_script_bytes >= MAX_TOTAL_SCRIPT_BYTES
+                        {
+                            break;
+                        }
+                        let mut to_fetch = Vec::new();
+                        for (mod_url, src) in &frontier {
+                            for spec in feather_js::collect_module_specifiers(src) {
+                                let Some(target) = import_map.resolve(&spec, mod_url) else {
+                                    continue;
+                                };
+                                if (page_is_https || self.https_only)
+                                    && starts_with_ignore_case(&target, "http://")
+                                {
+                                    continue;
+                                }
+                                if attempted.insert(target.clone()) {
+                                    to_fetch.push(target);
+                                }
+                                if attempted.len() >= MAX_MODULES {
+                                    break;
+                                }
+                            }
+                            if attempted.len() >= MAX_MODULES {
+                                break;
+                            }
+                        }
+                        frontier.clear();
+                        if to_fetch.is_empty() {
+                            break;
+                        }
+                        let fetched_map = if let Some(loader) = self.loader.as_mut() {
+                            loader.get_many_for_top_site(
+                                &to_fetch,
+                                &url,
+                                MAX_SINGLE_SCRIPT_BYTES as u64,
+                            )
+                        } else {
+                            HashMap::new()
+                        };
+                        for target in to_fetch {
+                            if let Some(bytes) = fetched_map.get(&target) {
+                                if bytes.len() <= MAX_SINGLE_SCRIPT_BYTES
+                                    && total_script_bytes + bytes.len() <= MAX_TOTAL_SCRIPT_BYTES
+                                {
+                                    total_script_bytes += bytes.len();
+                                    let text = String::from_utf8_lossy(bytes).into_owned();
+                                    if !text.trim().is_empty() {
+                                        module_sources.insert(target.clone(), text.clone());
+                                        frontier.push((target, text));
                                     }
                                 }
                             }
@@ -3316,13 +3472,65 @@ impl WebView {
                         self.web_storage.clone(),
                     );
                 let _ = engine.eval(&seed_js);
-                for (script, is_module) in &self.page_scripts {
-                    let outcome = if *is_module {
-                        engine.eval_module(script)
-                    } else {
-                        engine.eval(script)
+                fn eval_module_graph(
+                    mod_url: &str,
+                    module_sources: &HashMap<String, String>,
+                    import_map: &ImportMap,
+                    executed: &mut std::collections::HashSet<String>,
+                    visiting: &mut std::collections::HashSet<String>,
+                    engine: &mut feather_js::BoaEngine,
+                ) {
+                    use feather_js::JsEngine as _;
+                    if executed.contains(mod_url) || visiting.contains(mod_url) {
+                        return;
+                    }
+                    let Some(src) = module_sources.get(mod_url) else {
+                        return;
                     };
-                    if let Err(e) = outcome {
+                    visiting.insert(mod_url.to_string());
+                    for spec in feather_js::collect_module_specifiers(src) {
+                        if let Some(dep_url) = import_map.resolve(&spec, mod_url) {
+                            eval_module_graph(
+                                &dep_url,
+                                module_sources,
+                                import_map,
+                                executed,
+                                visiting,
+                                engine,
+                            );
+                        }
+                    }
+                    visiting.remove(mod_url);
+                    if !executed.insert(mod_url.to_string()) {
+                        return;
+                    }
+                    let transpiled = feather_js::transpile_module_to_script(src, mod_url, |spec| {
+                        import_map
+                            .resolve(spec, mod_url)
+                            .unwrap_or_else(|| spec.to_string())
+                    });
+                    if let Err(e) = engine.eval(&transpiled) {
+                        tracing::warn!(target: "feather_webview", "page module failed ({mod_url}): {e}");
+                        engine
+                            .bridge()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push_console("error", &format!("page script failed ({mod_url}): {e}"));
+                    }
+                }
+                let mut executed_modules = std::collections::HashSet::new();
+                let mut visiting_modules = std::collections::HashSet::new();
+                for (script, is_module, mod_url) in &self.page_scripts {
+                    if *is_module {
+                        eval_module_graph(
+                            mod_url,
+                            &module_sources,
+                            &import_map,
+                            &mut executed_modules,
+                            &mut visiting_modules,
+                            engine,
+                        );
+                    } else if let Err(e) = engine.eval(script) {
                         tracing::warn!(target: "feather_webview", "page script failed: {e}");
                         // E3/H3: page script errors are logged, never
                         // fatal (FR-B1); the host additionally gets a

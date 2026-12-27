@@ -11,6 +11,9 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+mod esm;
+pub use esm::{collect_module_specifiers, transpile_module_to_script};
+
 use boa_engine::{
     js_string,
     native_function::NativeFunctionPointer,
@@ -2114,8 +2117,12 @@ const WEB_API_SHIM: &str = r##"
   }
   g.__featherDispatchLifecycle = function() {
     g.__featherDispatchEvent("document", "DOMContentLoaded");
+    g.__featherDispatchEvent("window", "DOMContentLoaded");
     g.__featherDispatchEvent("window", "load");
   };
+  if (!g.__featherModules) {
+    g.__featherModules = Object.create(null);
+  }
 
   // Visibility/lifecycle/storage/scheduling stubs (ChatGPT/Facebook
   // hydration probes these eagerly; missing globals aborted bundles):
