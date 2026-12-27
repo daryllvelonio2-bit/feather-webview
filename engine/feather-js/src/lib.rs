@@ -603,7 +603,7 @@ pub trait JsEngine {
 
 /// Default per-eval wall budget: an infinite `while(1){}` must fail
 /// fast as a page error, not hang the host thread (B1, SECURITY §4).
-pub const DEFAULT_EVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+pub const DEFAULT_EVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Shared DOM bridge state: the document plus the timer/microtask
 /// queues drained between tasks (B4). The document and timers live
@@ -1863,6 +1863,95 @@ const WEB_API_SHIM: &str = r##"
       getEntriesByName: function() { return []; },
       getEntriesByType: function() { return []; },
       timing: { navigationStart: _perfT0 }
+    };
+  }
+  // XMLHttpRequest shim backed by fetch (device-verified Google:
+  // `ReferenceError: XMLHttpRequest is not defined`).
+  if (typeof g.XMLHttpRequest !== "function") {
+    g.XMLHttpRequest = function() {
+      this.readyState = 0;
+      this.status = 0;
+      this.statusText = "";
+      this.responseText = "";
+      this.response = "";
+      this.responseType = "";
+      this.onreadystatechange = null;
+      this.onload = null;
+      this.onerror = null;
+      this.onabort = null;
+      this._method = "GET";
+      this._url = "";
+      this._headers = {};
+      this._listeners = {};
+      this._aborted = false;
+    };
+    g.XMLHttpRequest.UNSENT = 0;
+    g.XMLHttpRequest.OPENED = 1;
+    g.XMLHttpRequest.HEADERS_RECEIVED = 2;
+    g.XMLHttpRequest.LOADING = 3;
+    g.XMLHttpRequest.DONE = 4;
+    g.XMLHttpRequest.prototype.addEventListener = function(t, fn) {
+      if (!this._listeners[t]) this._listeners[t] = [];
+      if (typeof fn === "function") this._listeners[t].push(fn);
+    };
+    g.XMLHttpRequest.prototype.removeEventListener = function(t, fn) {
+      if (this._listeners[t]) this._listeners[t] = this._listeners[t].filter(function(f) { return f !== fn; });
+    };
+    g.XMLHttpRequest.prototype._emit = function(t) {
+      var ev = { type: t, target: this };
+      var prop = this["on" + t];
+      if (typeof prop === "function") { try { prop.call(this, ev); } catch (e) {} }
+      var ls = this._listeners[t];
+      if (ls) { for (var i = 0; i < ls.length; i++) { try { ls[i].call(this, ev); } catch (e) {} } }
+    };
+    g.XMLHttpRequest.prototype.open = function(method, url) {
+      this._method = String(method || "GET");
+      this._url = String(url || "");
+      this.readyState = 1;
+      this._emit("readystatechange");
+    };
+    g.XMLHttpRequest.prototype.setRequestHeader = function(k, v) {
+      this._headers[String(k)] = String(v);
+    };
+    g.XMLHttpRequest.prototype.getResponseHeader = function() { return null; };
+    g.XMLHttpRequest.prototype.getAllResponseHeaders = function() { return ""; };
+    g.XMLHttpRequest.prototype.overrideMimeType = function() {};
+    g.XMLHttpRequest.prototype.abort = function() {
+      this._aborted = true;
+      this.readyState = 4;
+      this._emit("abort");
+    };
+    g.XMLHttpRequest.prototype.send = function(body) {
+      var self = this;
+      if (typeof g.fetch !== "function") {
+        self.readyState = 4;
+        self.status = 0;
+        self._emit("readystatechange");
+        self._emit("error");
+        return;
+      }
+      g.fetch(self._url, { method: self._method, body: body }).then(function(res) {
+        if (self._aborted) return;
+        self.status = (res && res.status) || 200;
+        self.readyState = 2;
+        self._emit("readystatechange");
+        return res && typeof res.text === "function" ? res.text() : "";
+      }).then(function(text) {
+        if (self._aborted) return;
+        self.responseText = String(text || "");
+        self.response = self.responseText;
+        self.readyState = 4;
+        self._emit("readystatechange");
+        self._emit("load");
+        self._emit("loadend");
+      }).catch(function() {
+        if (self._aborted) return;
+        self.readyState = 4;
+        self.status = 0;
+        self._emit("readystatechange");
+        self._emit("error");
+        self._emit("loadend");
+      });
     };
   }
   // Minimal History API stub.
@@ -4670,7 +4759,7 @@ mod tests {
     fn web_shim_exposes_self_performance_and_html_ctors() {
         let mut engine = BoaEngine::new();
         let res = engine
-            .eval("self === globalThis && typeof performance.now() === 'number' && typeof HTMLLinkElement === 'function' && typeof HTMLElement === 'function' && typeof new Image(2, 3).width === 'number' && typeof Audio === 'function' && typeof Option === 'function'")
+            .eval("self === globalThis && typeof performance.now() === 'number' && typeof HTMLLinkElement === 'function' && typeof HTMLElement === 'function' && typeof new Image(2, 3).width === 'number' && typeof Audio === 'function' && typeof Option === 'function' && typeof new XMLHttpRequest().open === 'function'")
             .expect("shim check");
         assert_eq!(res, "true");
     }
