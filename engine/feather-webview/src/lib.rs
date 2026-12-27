@@ -3619,6 +3619,7 @@ impl WebView {
                 }
                 let mut executed_modules = std::collections::HashSet::new();
                 let mut visiting_modules = std::collections::HashSet::new();
+                let mut classic_script_idx = 0usize;
                 for (script, is_module, mod_url) in &self.page_scripts {
                     if *is_module {
                         eval_module_graph(
@@ -3629,25 +3630,38 @@ impl WebView {
                             &mut visiting_modules,
                             engine,
                         );
-                    } else if let Err(e) = engine.eval(script) {
-                        let msg = e.to_string();
-                        let snippet = script_error_snippet(script, &msg);
-                        let short_url = short_console_url(mod_url);
-                        tracing::warn!(
-                            target: "feather_webview",
-                            "page script failed: {msg}{snippet} | {short_url}"
+                    } else {
+                        let url_json =
+                            serde_json::to_string(mod_url).unwrap_or_else(|_| "\"\"".to_owned());
+                        let is_inline = mod_url.contains("#inline-script-");
+                        let set_cur = format!(
+                            "(function(){{try{{var _u={url_json},_inl={},_idx={classic_script_idx},_list=document.getElementsByTagName('script'),_picked=null,_seen=0;for(var _i=0;_i<_list.length;_i++){{var _el=_list[_i],_t=(_el.getAttribute('type')||'').toLowerCase().trim();if(_t==='importmap'||_t==='application/json'||_t==='application/ld+json'||_t==='text/template'||_t==='module')continue;var _s=_el.getAttribute('src')||'';if(!_inl&&_s&&(_s===_u||_u.indexOf(_s)!==-1||_s.indexOf(_u.split('/').pop()||'__none__')!==-1)){{_picked=_el;break;}}if(_seen===_idx)_picked=_el;_seen++;}}document.currentScript=_picked||{{tagName:'SCRIPT',src:_u,dataset:{{}},getAttribute:function(){{return null;}},hasAttribute:function(){{return false;}},parentNode:document.head||document.documentElement}};}}catch(_){{}}}})();",
+                            if is_inline { "true" } else { "false" }
                         );
-                        // E3/H3: page script errors are logged, never
-                        // fatal (FR-B1); the host additionally gets a
-                        // console error + error event (FR-E2).
-                        engine
-                            .bridge()
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push_console(
-                                "error",
-                                &format!("page script failed: {msg}{snippet} | {short_url}"),
+                        classic_script_idx += 1;
+                        let _ = engine.eval(&set_cur);
+                        let eval_res = engine.eval(script);
+                        let _ = engine.eval("try{document.currentScript=null;}catch(_){}");
+                        if let Err(e) = eval_res {
+                            let msg = e.to_string();
+                            let snippet = script_error_snippet(script, &msg);
+                            let short_url = short_console_url(mod_url);
+                            tracing::warn!(
+                                target: "feather_webview",
+                                "page script failed: {msg}{snippet} | {short_url}"
                             );
+                            // E3/H3: page script errors are logged, never
+                            // fatal (FR-B1); the host additionally gets a
+                            // console error + error event (FR-E2).
+                            engine
+                                .bridge()
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push_console(
+                                    "error",
+                                    &format!("page script failed: {msg}{snippet} | {short_url}"),
+                                );
+                        }
                     }
                 }
                 let _ = engine.eval(
