@@ -2430,7 +2430,7 @@ fn expand_shorthand(property: &str, value: &str, important: bool) -> Vec<Declara
 
 /// Format a parsed color back to a declaration value.
 fn format_color(c: Color) -> String {
-    format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a)
+    format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
 }
 
 fn parse_border_style(value: &str) -> Option<BorderStyle> {
@@ -2480,12 +2480,40 @@ fn format_length(len: Length) -> String {
     }
 }
 
+/// Split a CSS value on ASCII whitespace outside parentheses so
+/// functional colors like `rgba(0, 0, 0, 0.2)` stay intact.
+fn split_top_level_whitespace(value: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start: Option<usize> = None;
+    for (i, ch) in value.char_indices() {
+        if ch.is_ascii_whitespace() && depth == 0 {
+            if let Some(s) = start.take() {
+                out.push(&value[s..i]);
+            }
+            continue;
+        }
+        if start.is_none() {
+            start = Some(i);
+        }
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        out.push(&value[s..]);
+    }
+    out
+}
+
 /// Expand `border`, `border-top` etc. into width/style/color declarations.
 fn expand_border_shorthand(property: &str, value: &str, important: bool) -> Vec<Declaration> {
     let mut width: Option<Length> = None;
     let mut style: Option<BorderStyle> = None;
     let mut color: Option<Color> = None;
-    for token in value.split_whitespace() {
+    for token in split_top_level_whitespace(value) {
         // Speedup (lane 22): compare in place instead of allocating a
         // lowercased copy of every token just for this one check.
         if style.is_none() {
@@ -2552,7 +2580,7 @@ fn expand_border_sides(property: &str, value: &str, important: bool) -> Vec<Decl
     // 0 or 5+ tokens still drop the declaration.
     let mut tokens: [&str; 4] = [""; 4];
     let mut count = 0usize;
-    for tok in value.split_whitespace() {
+    for tok in split_top_level_whitespace(value) {
         if count >= 4 {
             return Vec::new();
         }
@@ -7598,5 +7626,27 @@ mod tests {
         let cs2 = compute_styles(&doc, &css, 1280);
         assert_eq!(cs2.get(&hidden_div).expect("hidden").display, Display::None);
         assert_eq!(cs2.get(&tbl).expect("table").text_align, "left");
+    }
+
+    #[test]
+    fn border_shorthand_preserves_rgba_color_with_spaces() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let div = doc.append_element(html, "div", vec![]).expect("div");
+        let css = parse_stylesheet("div { border: 1px solid rgba(0, 0, 0, 0.2); }", 1280);
+        let cs = compute_styles(&doc, &css, 1280);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.border_width[0], Length::Px(1.0));
+        assert_eq!(st.border_style[0], BorderStyle::Solid);
+        assert_eq!(
+            st.border_color[0],
+            Some(Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 51
+            })
+        );
     }
 }

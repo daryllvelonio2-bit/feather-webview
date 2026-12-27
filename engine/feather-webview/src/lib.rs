@@ -1267,52 +1267,119 @@ fn sanitize_min_font_size(px: f32) -> f32 {
 /// `collect_images` intrinsic sizes back to `auto` -> height `0px`
 /// (device-verified: Google wordmark 0x0, Wikipedia globe 57x0,
 /// GitHub avatars/icons Wx0, ChatGPT logo 43x0).
+fn ancestor_pct_px(
+    doc: &feather_dom::Document,
+    styles: &HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+    id: feather_dom::NodeId,
+    pct: f32,
+    is_height: bool,
+) -> Option<f32> {
+    let mut scale = pct / 100.0;
+    let mut cur = doc.parent_of(id);
+    for _ in 0..8 {
+        let pid = cur?;
+        let ps = styles.get(&pid)?;
+        let len = if is_height { ps.height } else { ps.width };
+        match len {
+            feather_css::Length::Px(px) if px > 0.0 => return Some(px * scale),
+            feather_css::Length::Percent(p) if p > 0.0 => {
+                scale *= p / 100.0;
+                cur = doc.parent_of(pid);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn compute_resolved_image_size(
+    doc: &feather_dom::Document,
+    styles: &HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+    id: feather_dom::NodeId,
+    iw: f32,
+    ih: f32,
+) -> (Option<f32>, Option<f32>) {
+    let Some(style) = styles.get(&id) else {
+        return (None, None);
+    };
+    let is_svg = doc.tag_name(id).eq_ignore_ascii_case("svg");
+    let attr_w = doc
+        .get_attr(id, "width")
+        .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let attr_h = doc
+        .get_attr(id, "height")
+        .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let css_w = match style.width {
+        feather_css::Length::Px(w) if w > 0.0 => Some(w),
+        feather_css::Length::Percent(wp) if wp > 0.0 => ancestor_pct_px(doc, styles, id, wp, false),
+        _ => None,
+    };
+    let auto_w = matches!(
+        style.width,
+        feather_css::Length::Auto | feather_css::Length::NoneKw
+    );
+    let auto_h = matches!(
+        style.height,
+        feather_css::Length::Auto | feather_css::Length::NoneKw
+    );
+    let new_w = if auto_w {
+        Some(attr_w.unwrap_or(iw))
+    } else if is_svg && matches!(style.width, feather_css::Length::Percent(_)) {
+        attr_w.or(css_w)
+    } else {
+        None
+    };
+    let new_h = if auto_h {
+        Some(match (css_w, attr_h, attr_w) {
+            (Some(cw), _, _) if iw > 0.0 => cw * ih / iw,
+            (None, Some(h), _) => h,
+            (None, None, Some(w)) if iw > 0.0 => w * ih / iw,
+            _ => ih,
+        })
+    } else if is_svg {
+        if let feather_css::Length::Percent(hp) = style.height {
+            if let Some(resolved_h) = ancestor_pct_px(doc, styles, id, hp, true) {
+                Some(resolved_h)
+            } else {
+                Some(match (css_w, attr_h, attr_w) {
+                    (Some(cw), _, _) if iw > 0.0 => cw * ih / iw,
+                    (None, Some(h), _) => h,
+                    (None, None, Some(w)) if iw > 0.0 => w * ih / iw,
+                    _ => ih,
+                })
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    (new_w, new_h)
+}
+
 fn apply_image_intrinsic_sizes(
     doc: &feather_dom::Document,
     images: &HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
     styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
 ) {
-    for (&id, data) in images {
-        let iw = data.width as f32;
-        let ih = data.height as f32;
+    let updates: Vec<(feather_dom::NodeId, Option<f32>, Option<f32>)> = images
+        .iter()
+        .map(|(&id, data)| {
+            let (nw, nh) =
+                compute_resolved_image_size(doc, styles, id, data.width as f32, data.height as f32);
+            (id, nw, nh)
+        })
+        .collect();
+    for (id, nw, nh) in updates {
         let Some(style) = styles.get_mut(&id) else {
             continue;
         };
-        let is_svg = doc.tag_name(id).eq_ignore_ascii_case("svg");
-        let attr_w = doc
-            .get_attr(id, "width")
-            .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0);
-        let attr_h = doc
-            .get_attr(id, "height")
-            .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0);
-        let css_w = match style.width {
-            feather_css::Length::Px(w) if w > 0.0 => Some(w),
-            _ => None,
-        };
-        let auto_w = matches!(
-            style.width,
-            feather_css::Length::Auto | feather_css::Length::NoneKw
-        );
-        let auto_h = matches!(
-            style.height,
-            feather_css::Length::Auto | feather_css::Length::NoneKw
-        );
-        if auto_w {
-            style.width = feather_css::Length::Px(attr_w.unwrap_or(iw));
-        } else if is_svg && matches!(style.width, feather_css::Length::Percent(_)) {
-            if let Some(w) = attr_w {
-                style.width = feather_css::Length::Px(w);
-            }
+        if let Some(w) = nw {
+            style.width = feather_css::Length::Px(w);
         }
-        if auto_h || (is_svg && matches!(style.height, feather_css::Length::Percent(_))) {
-            let h = match (css_w, attr_h, attr_w) {
-                (Some(cw), _, _) if iw > 0.0 => cw * ih / iw,
-                (None, Some(h), _) => h,
-                (None, None, Some(w)) if iw > 0.0 => w * ih / iw,
-                _ => ih,
-            };
+        if let Some(h) = nh {
             style.height = feather_css::Length::Px(h);
         }
     }
@@ -6770,45 +6837,15 @@ fn collect_images(
             Ok(data) => {
                 let iw = data.width as f32;
                 let ih = data.height as f32;
+                let (nw, nh) = compute_resolved_image_size(doc, styles, svg_id, iw, ih);
                 if let Some(style) = styles.get_mut(&svg_id) {
                     if style.display == feather_css::Display::Inline {
                         style.display = feather_css::Display::InlineBlock;
                     }
-                    let attr_w = doc
-                        .get_attr(svg_id, "width")
-                        .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
-                        .filter(|v| v.is_finite() && *v > 0.0);
-                    let attr_h = doc
-                        .get_attr(svg_id, "height")
-                        .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
-                        .filter(|v| v.is_finite() && *v > 0.0);
-                    let css_w = match style.width {
-                        feather_css::Length::Px(w) if w > 0.0 => Some(w),
-                        _ => None,
-                    };
-                    let width_is_pct = matches!(style.width, feather_css::Length::Percent(_));
-                    let height_is_pct = matches!(style.height, feather_css::Length::Percent(_));
-                    if matches!(
-                        style.width,
-                        feather_css::Length::Auto | feather_css::Length::NoneKw
-                    ) {
-                        style.width = feather_css::Length::Px(attr_w.unwrap_or(iw));
-                    } else if width_is_pct && attr_w.is_some() {
-                        if let Some(w) = attr_w {
-                            style.width = feather_css::Length::Px(w);
-                        }
+                    if let Some(w) = nw {
+                        style.width = feather_css::Length::Px(w);
                     }
-                    if matches!(
-                        style.height,
-                        feather_css::Length::Auto | feather_css::Length::NoneKw
-                    ) || height_is_pct
-                    {
-                        let h = match (css_w, attr_h, attr_w) {
-                            (Some(cw), _, _) if iw > 0.0 => cw * ih / iw,
-                            (None, Some(h), _) => h,
-                            (None, None, Some(w)) if iw > 0.0 => w * ih / iw,
-                            _ => ih,
-                        };
+                    if let Some(h) = nh {
                         style.height = feather_css::Length::Px(h);
                     }
                 }

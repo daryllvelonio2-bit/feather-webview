@@ -3247,16 +3247,28 @@ fn global_set_timeout(
 /// `tagName`, `textContent`, `classList`, `style`, `appendChild`,
 /// `addEventListener` (B2/B3 subset).
 fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue> {
-    let (tag, id_attr, class_attr) = with_bridge(|bridge| {
-        bridge.with_document(|d| {
-            (
-                d.tag_name(id).to_owned(),
-                d.get_attr(id, "id").unwrap_or("").to_owned(),
-                d.get_attr(id, "class").unwrap_or("").to_owned(),
-            )
-        })
-    })
-    .unwrap_or_default();
+    let tag = with_bridge(|bridge| bridge.with_document(|d| d.tag_name(id).to_owned()))
+        .unwrap_or_default();
+    let id_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_id_get))
+            .name(js_string!("get id"))
+            .build();
+    let id_setter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_id_set))
+            .name(js_string!("set id"))
+            .build();
+    let class_name_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_class_name_get),
+    )
+    .name(js_string!("get className"))
+    .build();
+    let class_name_setter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_class_name_set),
+    )
+    .name(js_string!("set className"))
+    .build();
     // `textContent` is a live accessor (B2 setter leg, D5): the
     // getter reads the bridged document at access time and the
     // setter writes through `set_text_content` (version bump), so
@@ -3336,11 +3348,17 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             js_string!(tag.to_uppercase()),
             Attribute::READONLY,
         )
-        .property(js_string!("id"), js_string!(id_attr), Attribute::all())
-        .property(
+        .accessor(
+            js_string!("id"),
+            Some(id_getter),
+            Some(id_setter),
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
             js_string!("className"),
-            js_string!(class_attr),
-            Attribute::all(),
+            Some(class_name_getter),
+            Some(class_name_setter),
+            Attribute::CONFIGURABLE,
         )
         .accessor(
             js_string!("textContent"),
@@ -3784,6 +3802,62 @@ fn style_remove_property(
     })
     .unwrap_or_default();
     Ok(JsValue::from(js_string!(removed)))
+}
+
+fn elem_id_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let val = with_bridge(|bridge| {
+        bridge.with_document(|d| d.get_attr(id, "id").unwrap_or("").to_owned())
+    })
+    .unwrap_or_default();
+    Ok(JsValue::from(js_string!(val)))
+}
+
+fn elem_id_set(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let value = arg_dom_string(args, 0, ctx);
+    let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, "id", &value)));
+    Ok(JsValue::undefined())
+}
+
+fn elem_class_name_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let val = with_bridge(|bridge| {
+        bridge.with_document(|d| d.get_attr(id, "class").unwrap_or("").to_owned())
+    })
+    .unwrap_or_default();
+    Ok(JsValue::from(js_string!(val)))
+}
+
+fn elem_class_name_set(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let value = arg_dom_string(args, 0, ctx);
+    let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, "class", &value)));
+    Ok(JsValue::undefined())
 }
 
 /// `textContent` getter (B2/D5): live read from the bridged
@@ -5613,6 +5687,37 @@ mod tests {
                 .eval("new TextDecoder().decode(new TextEncoder().encode('hi'))")
                 .expect("te"),
             "\"hi\""
+        );
+    }
+
+    #[test]
+    fn classname_and_id_accessors_mutate_dom() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc
+            .append_element(root, "html", vec![("class".into(), "no-js".into())])
+            .expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        engine.bridge().lock().unwrap().set_document(doc);
+        let res = engine
+            .eval(
+                "document.documentElement.className = \
+                 document.documentElement.className.replace(/(^|\\s)no-js(\\s|$)/, '$1js-enabled$2'); \
+                 document.body.id = 'app'; \
+                 document.documentElement.className + ':' + document.body.id",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"js-enabled:app\"");
+        let doc_after = engine.bridge().lock().unwrap().with_document(|d| {
+            (
+                d.get_attr(html, "class").map(str::to_owned),
+                d.get_attr(body, "id").map(str::to_owned),
+            )
+        });
+        assert_eq!(
+            doc_after,
+            (Some("js-enabled".to_owned()), Some("app".to_owned()))
         );
     }
 }
