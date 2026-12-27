@@ -327,45 +327,89 @@ pub enum Error {
 /// Strip top-level `import`/`export` statements from a module script
 /// so it can run as a classic script (forgiving fallback for bundles
 /// whose imports cannot be resolved by this engine). Handles:
-/// `import x from '...'`, `import '...'`, `import(...)` (dynamic —
-/// left alone, it is valid classic syntax), `export const/function/
-/// class/default ...`, `export { ... }`, `export * ...`.
-/// Brace-balanced for `export { }`/`export default function(){}`.
-/// Strings/comments are skipped conservatively (a `// import` in a
-/// string is not a statement start unless at line start).
+/// `import x from '...'`, `import '...'`, `import{...}`, `import*...`,
+/// `export const/function/class/default ...`, `export { ... }`,
+/// `export * ...`, and rewrites `import.meta` to a minimal classic
+/// object literal. Dynamic `import(...)` is left alone (valid classic
+/// syntax). Recognizes statement starts after newlines, `;`, comments,
+/// and top-level `}` so minified single-line bundles strip cleanly.
+/// Strings/comments are skipped and multi-byte UTF-8 is copied
+/// byte-exact (never `byte as char`).
 fn strip_module_syntax(script: &str) -> String {
     let bytes = script.as_bytes();
     let mut out = String::with_capacity(script.len());
     let mut i = 0usize;
-    let mut at_line_start = true;
+    let mut at_stmt_start = true;
+    let mut brace_depth = 0usize;
+    let mut prev_ident = false;
     while i < bytes.len() {
-        // Skip whitespace tracking line-start state.
-        if bytes[i] == b'\n' {
+        let b = bytes[i];
+        // Skip whitespace tracking statement-start state.
+        if b == b'\n' {
             out.push('\n');
             i += 1;
-            at_line_start = true;
+            at_stmt_start = true;
+            prev_ident = false;
             continue;
         }
-        if bytes[i].is_ascii_whitespace() {
-            out.push(bytes[i] as char);
+        if b.is_ascii_whitespace() {
+            out.push(b as char);
             i += 1;
             continue;
         }
+        // Comments: preserve text without resetting at_stmt_start so
+        // `/*banner*/import{...}` still strips cleanly.
+        if b == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                let start = i;
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                out.push_str(&script[start..i]);
+                prev_ident = false;
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                let start = i;
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                out.push_str(&script[start..i]);
+                prev_ident = false;
+                continue;
+            }
+        }
         let rest = &script[i..];
-        if at_line_start {
-            let low = rest.to_ascii_lowercase();
-            let is_import = low.starts_with("import ")
-                || low.starts_with("import\t")
-                || low.starts_with("import\'")
-                || low.starts_with("import\"")
-                || low.starts_with("import{")
-                || low.starts_with("import*");
-            let is_export = low.starts_with("export ")
-                || low.starts_with("export\t")
-                || low.starts_with("export{")
-                || low.starts_with("export*")
-                || low.starts_with("export\'")
-                || low.starts_with("export\"");
+        let rb = rest.as_bytes();
+        // Rewrite `import.meta` (invalid in classic scripts) outside
+        // property accesses (`x.import.meta` / `myimport.meta`).
+        if !prev_ident && rb.starts_with(b"import.meta") {
+            let after = rb.get(11).copied().unwrap_or(0);
+            let is_ident_cont = after.is_ascii_alphanumeric() || after == b'_' || after == b'$';
+            if !is_ident_cont {
+                out.push_str(
+                    "({url:String((globalThis.location&&globalThis.location.href)||\"\"),env:{}})",
+                );
+                i += 11;
+                at_stmt_start = false;
+                prev_ident = false;
+                continue;
+            }
+        }
+        if at_stmt_start && brace_depth == 0 {
+            let is_import = rb.starts_with(b"import")
+                && matches!(
+                    rb.get(6).copied(),
+                    Some(b' ' | b'\t' | b'\'' | b'"' | b'{' | b'*')
+                );
+            let is_export = rb.starts_with(b"export")
+                && matches!(
+                    rb.get(6).copied(),
+                    Some(b' ' | b'\t' | b'\'' | b'"' | b'{' | b'*')
+                );
             if is_import || is_export {
                 // Consume the statement: to the terminating ';' or
                 // newline at brace-depth 0 (import/export declarations
@@ -377,20 +421,16 @@ fn strip_module_syntax(script: &str) -> String {
                     out.push_str(keep_prefix);
                 }
                 i += consumed;
-                at_line_start = false;
+                at_stmt_start = keep_prefix.is_empty()
+                    || keep_prefix.ends_with(';')
+                    || keep_prefix.ends_with('\n');
+                prev_ident = false;
                 continue;
             }
         }
-        // Copy one non-statement chunk (string/comment aware enough:
-        // copy until newline or string end). Byte-wise copy via the
-        // original slice below (never `byte as char`): multi-byte
-        // UTF-8 in bundles (lingui messages, emoji) must survive
-        // byte-exact — `as char` Latin-1-expanded every >=0x80 byte
-        // and desynced all later indices (device SIGABRT:
-        // "byte index N is not a char boundary" on Gemini bundles).
-        let ch = bytes[i] as char;
-        if ch == '"' || ch == '\'' || ch == '`' {
-            let quote = bytes[i];
+        // Copy string/template literals byte-exact.
+        if b == b'"' || b == b'\'' || b == b'`' {
+            let quote = b;
             let start = i;
             i += 1;
             while i < bytes.len() {
@@ -405,19 +445,44 @@ fn strip_module_syntax(script: &str) -> String {
                 }
             }
             out.push_str(&script[start..i]);
-            at_line_start = false;
+            at_stmt_start = false;
+            prev_ident = false;
             continue;
         }
+        // Track braces & statement terminators at top level.
+        match b {
+            b'{' => {
+                brace_depth += 1;
+                out.push('{');
+                i += 1;
+                at_stmt_start = false;
+                prev_ident = false;
+                continue;
+            }
+            b'}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                out.push('}');
+                i += 1;
+                at_stmt_start = brace_depth == 0;
+                prev_ident = false;
+                continue;
+            }
+            b';' => {
+                out.push(';');
+                i += 1;
+                at_stmt_start = brace_depth == 0;
+                prev_ident = false;
+                continue;
+            }
+            _ => {}
+        }
         // Multi-byte scalar: copy the whole char, advance by its width.
-        let ch_len = script[i..]
-            .chars()
-            .next()
-            .map(|c| c.len_utf8())
-            .unwrap_or(1);
+        let ch_len = rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
         out.push_str(&script[i..i + ch_len]);
         i += ch_len;
-        if ch != ' ' && ch != '\t' && ch != '\r' {
-            at_line_start = false;
+        prev_ident = b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b == b'.';
+        if !b.is_ascii_whitespace() {
+            at_stmt_start = false;
         }
     }
     out
@@ -1776,6 +1841,62 @@ fn install_dom(context: &mut boa_engine::Context) {
 
 const WEB_API_SHIM: &str = r##"
 (function(g) {
+  // Window aliases (device-verified Facebook crash: `ReferenceError: self is not defined`).
+  if (typeof g.self === "undefined") g.self = g;
+  if (typeof g.parent === "undefined") g.parent = g;
+  if (typeof g.top === "undefined") g.top = g;
+  if (typeof g.frames === "undefined") g.frames = g;
+  // Performance API (device-verified GitHub: `ReferenceError: performance is not defined`).
+  if (typeof g.performance === "undefined") {
+    var _perfT0 = Date.now();
+    g.performance = {
+      timeOrigin: _perfT0,
+      now: function() { return Date.now() - _perfT0; },
+      mark: function() {},
+      measure: function() {},
+      clearMarks: function() {},
+      clearMeasures: function() {},
+      clearResourceTimings: function() {},
+      getEntries: function() { return []; },
+      getEntriesByName: function() { return []; },
+      getEntriesByType: function() { return []; },
+      timing: { navigationStart: _perfT0 }
+    };
+  }
+  // Minimal History API stub.
+  if (typeof g.history === "undefined") {
+    g.history = {
+      length: 1,
+      state: null,
+      scrollRestoration: "auto",
+      pushState: function(s) { this.state = s; },
+      replaceState: function(s) { this.state = s; },
+      back: function() {},
+      forward: function() {},
+      go: function() {}
+    };
+  }
+  // Standard DOM/WebIDL constructor stubs (device-verified ChatGPT:
+  // `ReferenceError: HTMLLinkElement is not defined`). Empty functions
+  // with prototype objects satisfy instanceof/prototype-patch guards.
+  var _domIfaces = [
+    "Node", "Element", "HTMLElement", "HTMLLinkElement", "HTMLScriptElement",
+    "HTMLStyleElement", "HTMLMetaElement", "HTMLInputElement", "HTMLButtonElement",
+    "HTMLAnchorElement", "HTMLImageElement", "HTMLDivElement", "HTMLSpanElement",
+    "HTMLFormElement", "HTMLSelectElement", "HTMLTextAreaElement",
+    "HTMLTemplateElement", "HTMLCanvasElement", "HTMLIFrameElement",
+    "HTMLHeadElement", "HTMLBodyElement", "SVGElement", "Document",
+    "DocumentFragment", "Text", "Comment", "DOMException", "ErrorEvent",
+    "MediaQueryList", "CSSStyleDeclaration", "NodeList", "HTMLCollection",
+    "DOMTokenList", "DOMRect", "ShadowRoot", "Range", "Selection",
+    "History", "Location", "Navigator"
+  ];
+  for (var _di = 0; _di < _domIfaces.length; _di++) {
+    var _dn = _domIfaces[_di];
+    if (typeof g[_dn] !== "function") {
+      g[_dn] = function() {};
+    }
+  }
   var nextTimer = 1;
   var timers = {};
   function schedule(fn, delay, repeat, extra) {
@@ -4471,6 +4592,49 @@ mod tests {
             .expect("io observe");
         engine.run_event_loop_turn();
         assert_eq!(engine.eval("globalThis.__io").expect("io"), "1");
+    }
+
+    #[test]
+    fn module_stripper_handles_minified_inline_and_import_meta() {
+        let src = "void 0;import{a}from\"./b.js\";/*c*/import*as m from\"./m.js\";export const x=1;export{x};const u=import.meta.url;const k=\"import{fake}from'x'\";globalThis.__mm=[x,typeof u,k].join('|');";
+        let stripped = strip_module_syntax(src);
+        assert!(
+            !stripped.contains("import{a}"),
+            "inline import not stripped: {stripped}"
+        );
+        assert!(
+            !stripped.contains("import*as"),
+            "comment-prefixed import* not stripped: {stripped}"
+        );
+        assert!(
+            !stripped.contains("export const"),
+            "inline export const not stripped: {stripped}"
+        );
+        assert!(
+            !stripped.contains("export{x}"),
+            "inline export list not stripped: {stripped}"
+        );
+        assert!(
+            stripped.contains("import{fake}from'x'"),
+            "string literal corrupted: {stripped}"
+        );
+        let mut engine = BoaEngine::new();
+        engine
+            .eval(&stripped)
+            .expect("minified stripped bundle evals");
+        assert_eq!(
+            engine.eval("globalThis.__mm").expect("mm"),
+            "\"1|string|import{fake}from'x'\""
+        );
+    }
+
+    #[test]
+    fn web_shim_exposes_self_performance_and_html_ctors() {
+        let mut engine = BoaEngine::new();
+        let res = engine
+            .eval("self === globalThis && typeof performance.now() === 'number' && typeof HTMLLinkElement === 'function' && typeof HTMLElement === 'function'")
+            .expect("shim check");
+        assert_eq!(res, "true");
     }
 
     #[test]
