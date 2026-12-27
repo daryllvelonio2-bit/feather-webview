@@ -3524,9 +3524,10 @@ impl WebView {
                     if let Err(e) = engine.eval(&transpiled) {
                         let msg = e.to_string();
                         let snippet = script_error_snippet(&transpiled, &msg);
+                        let short_url = short_console_url(mod_url);
                         tracing::warn!(
                             target: "feather_webview",
-                            "page module failed ({mod_url}): {msg}{snippet}"
+                            "page module failed: {msg}{snippet} | {short_url}"
                         );
                         engine
                             .bridge()
@@ -3534,9 +3535,18 @@ impl WebView {
                             .unwrap_or_else(|e| e.into_inner())
                             .push_console(
                                 "error",
-                                &format!("page script failed ({mod_url}): {msg}{snippet}"),
+                                &format!("page script failed: {msg}{snippet} | {short_url}"),
                             );
                     }
+                }
+                fn short_console_url(url: &str) -> String {
+                    let count = url.chars().count();
+                    if count <= 60 {
+                        return url.to_string();
+                    }
+                    let head: String = url.chars().take(25).collect();
+                    let tail: String = url.chars().skip(count - 34).collect();
+                    format!("{head}…{tail}")
                 }
                 fn script_error_snippet(source: &str, msg: &str) -> String {
                     let (line_no, col_no) = if let Some(pos) = msg.find("at line ") {
@@ -3584,11 +3594,11 @@ impl WebView {
                         return String::new();
                     };
                     let ci = col_no.saturating_sub(1).min(ln.len());
-                    let lo = (0..=ci.saturating_sub(45))
+                    let lo = (0..=ci.saturating_sub(80))
                         .rev()
                         .find(|&k| ln.is_char_boundary(k))
                         .unwrap_or(0);
-                    let hi = ((ci + 45).min(ln.len())..=ln.len())
+                    let hi = ((ci + 80).min(ln.len())..=ln.len())
                         .find(|&k| ln.is_char_boundary(k))
                         .unwrap_or(ln.len());
                     format!(" | src={:?}", &ln[lo..hi])
@@ -3608,9 +3618,10 @@ impl WebView {
                     } else if let Err(e) = engine.eval(script) {
                         let msg = e.to_string();
                         let snippet = script_error_snippet(script, &msg);
+                        let short_url = short_console_url(mod_url);
                         tracing::warn!(
                             target: "feather_webview",
-                            "page script failed ({mod_url}): {msg}{snippet}"
+                            "page script failed: {msg}{snippet} | {short_url}"
                         );
                         // E3/H3: page script errors are logged, never
                         // fatal (FR-B1); the host additionally gets a
@@ -3621,7 +3632,7 @@ impl WebView {
                             .unwrap_or_else(|e| e.into_inner())
                             .push_console(
                                 "error",
-                                &format!("page script failed ({mod_url}): {msg}{snippet}"),
+                                &format!("page script failed: {msg}{snippet} | {short_url}"),
                             );
                     }
                 }
