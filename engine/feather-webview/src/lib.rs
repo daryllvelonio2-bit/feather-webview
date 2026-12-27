@@ -3241,36 +3241,11 @@ impl WebView {
         // main-thread delivery). After the engine borrow above ends.
         self.drain_pending_fetches();
         self.drain_ipc_invokes();
-        // Post-load JS pump (ChatGPT/React hydration fidelity): page
-        // scripts register timers, rAF callbacks, and promise jobs
-        // that mount the real UI *after* synchronous execution
-        // (React deferred hydration, lazy chunks resolved via fetch
-        // promises). Without turns here, #root stays at its SSR
-        // skeleton forever. Bounded (<=8 turns / timer-budgeted
-        // inside run_event_loop_turn) and adopts mutations each turn
-        // exactly like the script path above. Only runs when JS is
-        // enabled and scripts existed (engine already created).
-        // NOTE: console events queued by pump-driven timers must NOT
-        // be drained here — the host-observable contract is that
-        // timer console output forwards on the host-driven turn
-        // (E3/H3, console_events.rs). run_event_loop_turn drains
-        // them itself; draining here would steal them from that
-        // turn's accounting (test would see ran==0 on its turn).
-        #[cfg(feature = "js")]
-        if self.javascript_enabled && self.js_engine.is_some() {
-            for _ in 0..8 {
-                let ran = self.run_event_loop_turn_inner(false);
-                self.drain_pending_fetches();
-                self.drain_ipc_invokes();
-                if ran == 0 {
-                    break;
-                }
-                // Timer-driven DOM mutations adopt inside
-                // run_event_loop_turn (document + styles refresh);
-                // re-point the tail at the adopted document.
-                doc = std::mem::take(&mut self.document);
-            }
-        }
+        // Deferred JS (timers/rAF/promises — React hydration) mounts
+        // on host-driven turns (Android nativePumpTurn per render),
+        // NOT here: pumping during load consumed the host turn's due
+        // timers and bridged an emptied document (mem::take), losing
+        // mutations. See run_event_loop_turn.
         let found_title = doc.title();
         self.document = doc;
         self.linked_layout.get_mut().take();
@@ -3400,17 +3375,6 @@ impl WebView {
     /// Timer-task console output is forwarded as
     /// [`WebViewEvent::Console`] (E3/H3) after the turn.
     pub fn run_event_loop_turn(&mut self) -> usize {
-        self.run_event_loop_turn_inner(true)
-    }
-
-    /// Event-loop turn with optional console forwarding. The public
-    /// host-driven turn drains console (E3/H3 contract: timer output
-    /// forwards on the host's explicit turn). The post-load pump in
-    /// `load_html` uses `forward_console=false` so deferred page
-    /// timers still run and mount UI, but their console output stays
-    /// queued for the next host turn instead of being stolen during
-    /// load (which broke the observable turn accounting).
-    fn run_event_loop_turn_inner(&mut self, forward_console: bool) -> usize {
         #[cfg(feature = "js")]
         {
             if !self.javascript_enabled {
@@ -3483,11 +3447,8 @@ impl WebView {
             }
             self.drain_pending_fetches();
             self.drain_ipc_invokes();
-            // E3/H3: timers may have queued console output. Skipped
-            // for the load-time pump (see run_event_loop_turn_inner).
-            if forward_console {
-                self.drain_console_events();
-            }
+            // E3/H3: timers may have queued console output.
+            self.drain_console_events();
             ran
         }
         #[cfg(not(feature = "js"))]
