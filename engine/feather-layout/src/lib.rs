@@ -134,7 +134,11 @@ fn len_px(len: Length, font_size: f32, containing_w: f32, vh: f32, vw: f32) -> f
 
 fn opt_len_px(len: Length, font_size: f32, containing_w: f32, vh: f32, vw: f32) -> Option<f32> {
     match len {
-        Length::Auto | Length::NoneKw => None,
+        Length::Auto
+        | Length::NoneKw
+        | Length::FitContent
+        | Length::MinContent
+        | Length::MaxContent => None,
         other => Some(len_px(other, font_size, containing_w, vh, vw)),
     }
 }
@@ -276,7 +280,12 @@ fn explicit_content_height(
     viewport_w: f32,
 ) -> Option<f32> {
     match style.height {
-        Length::Auto | Length::NoneKw | Length::Percent(_) => None,
+        Length::Auto
+        | Length::NoneKw
+        | Length::Percent(_)
+        | Length::FitContent
+        | Length::MinContent
+        | Length::MaxContent => None,
         other => {
             let raw = len_px(other, style.font_size, containing_w, viewport_h, viewport_w);
             if style.box_sizing == BoxSizing::BorderBox {
@@ -309,7 +318,14 @@ fn resolved_flex_basis(
         }
         other => other,
     };
-    if matches!(len, Length::Auto | Length::NoneKw) {
+    if matches!(
+        len,
+        Length::Auto
+            | Length::NoneKw
+            | Length::FitContent
+            | Length::MinContent
+            | Length::MaxContent
+    ) {
         return None;
     }
     let base = if vertical {
@@ -347,7 +363,10 @@ fn intrinsic_content_width(
         let trimmed = text.trim();
         if !trimmed.is_empty() {
             let w = feather_text::measure_text(trimmed, style.font_size, style.font_weight >= 600);
-            *max_w = max_w.max(w);
+            // Text runs are inline-level: they add alongside other
+            // inline siblings in row contexts, and take max only
+            // against stacked block siblings via the caller's max.
+            *max_w += w;
         }
         text.clear();
     };
@@ -369,7 +388,18 @@ fn intrinsic_content_width(
                 if cstyle.display == Display::None {
                     continue;
                 }
-                let cw = if let Some(w) = explicit_content_width(cstyle, 1e6, 800.0, 800.0) {
+                let cw = if matches!(
+                    cstyle.width,
+                    Length::Percent(_)
+                        | Length::FitContent
+                        | Length::MinContent
+                        | Length::MaxContent
+                ) {
+                    // Percentage/sizing-keyword widths have no fixed
+                    // intrinsic here: measure content instead of
+                    // resolving against a bogus 1e6 base.
+                    intrinsic_content_width(doc, styles, child, cstyle)
+                } else if let Some(w) = explicit_content_width(cstyle, 1e6, 800.0, 800.0) {
                     w
                 } else {
                     intrinsic_content_width(doc, styles, child, cstyle)
@@ -377,7 +407,35 @@ fn intrinsic_content_width(
                 let pad = paddings(cstyle, 1e6, 800.0, 800.0);
                 let border = border_widths(cstyle, 1e6, 800.0, 800.0);
                 let mar = margins(cstyle, 1e6, 800.0, 800.0);
-                max_w = max_w.max(cw + pad.3 + pad.1 + border.3 + border.1 + mar.3 + mar.1);
+                let outer = cw + pad.3 + pad.1 + border.3 + border.1 + mar.3 + mar.1;
+                // Inline-level siblings sit side-by-side (their widths
+                // ADD); block-level children stack (max wins). Flex/
+                // grid containers measure by their own rules below.
+                let child_inline = matches!(
+                    cstyle.display,
+                    Display::Inline
+                        | Display::InlineBlock
+                        | Display::InlineFlex
+                        | Display::InlineGrid
+                ) || text_run.is_empty()
+                    && !matches!(
+                        cstyle.display,
+                        Display::Block
+                            | Display::Flex
+                            | Display::Grid
+                            | Display::Table
+                            | Display::TableRow
+                            | Display::TableCell
+                    );
+                let parent_is_row_flex = matches!(
+                    style.display,
+                    Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+                );
+                if child_inline || parent_is_row_flex {
+                    max_w += outer;
+                } else {
+                    max_w = max_w.max(outer);
+                }
             }
             _ => {}
         }
@@ -620,70 +678,6 @@ fn layout_out_of_flow(
 /// already propagates the inherited value, so this is just the
 /// canonical check (case-insensitive; apply_declaration stores
 /// lowercase, but be defensive).
-fn txt_of(n: &feather_dom::Node) -> String {
-    match &n.data {
-        NodeData::Text(s) => s.clone(),
-        _ => String::new(),
-    }
-}
-
-/// Text-collection alias used by the display:contents path (mirrors
-/// the inline collector semantics: skips display:none/visibility
-/// hidden subtrees, joins with single spaces).
-fn append_visible_text_pub(
-    doc: &Document,
-    styles: &HashMap<NodeId, ComputedStyle>,
-    id: NodeId,
-    out: &mut String,
-) -> usize {
-    let Ok(node) = doc.node(id) else {
-        return 0;
-    };
-    if let NodeData::Text(txt) = &node.data {
-        let trimmed = txt.trim();
-        if trimmed.is_empty() {
-            return 0;
-        }
-        let starts_punct = trimmed.starts_with([
-            ',', '.', ':', ';', '!', '?', ')', ']', '}', '%', '\u{2019}', '\u{201D}',
-        ]);
-        let ends_opener = out.ends_with([' ', '(', '[', '{', '\u{2018}', '\u{201C}', '-', '/']);
-        if !out.is_empty() && !starts_punct && !ends_opener {
-            out.push(' ');
-        }
-        let before = out.len();
-        out.push_str(trimmed);
-        return out.len() - before;
-    }
-    if let NodeData::Element(el) = &node.data {
-        if el.tag.eq_ignore_ascii_case("script")
-            || el.tag.eq_ignore_ascii_case("style")
-            || el.tag.eq_ignore_ascii_case("template")
-            || el.tag.eq_ignore_ascii_case("head")
-            || el.tag.eq_ignore_ascii_case("title")
-        {
-            return 0;
-        }
-        if styles.get(&id).is_some_and(|s| s.display == Display::None) {
-            return 0;
-        }
-        if styles.get(&id).is_some_and(|s| !visibility_visible(s)) {
-            let mut added = 0usize;
-            for &c in doc.children_of(id) {
-                if matches!(doc.node(c).map(|n| &n.data), Ok(NodeData::Element(_))) {
-                    added += append_visible_text_pub(doc, styles, c, out);
-                }
-            }
-            return added;
-        }
-    }
-    let mut added = 0usize;
-    for &c in doc.children_of(id) {
-        added += append_visible_text_pub(doc, styles, c, out);
-    }
-    added
-}
-
 fn visibility_visible(style: &ComputedStyle) -> bool {
     !style.visibility.eq_ignore_ascii_case("hidden")
 }
@@ -736,10 +730,35 @@ fn layout_block_ctx(
     let pad_border_h = pad.3 + pad.1 + border.3 + border.1;
 
     let explicit_w = explicit_content_width(style, containing_w, viewport_h, viewport_w);
+    let shrink_to_fit = matches!(
+        style.width,
+        Length::FitContent | Length::MinContent | Length::MaxContent
+    ) || (matches!(
+        style.display,
+        Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
+    ) && explicit_w.is_none());
     let mut content_w = explicit_w
-        .unwrap_or_else(|| (containing_w - mar.3 - mar.1 - pad_border_h).max(0.0))
+        .unwrap_or_else(|| {
+            if matches!(style.width, Length::MinContent) {
+                min_content_width(doc, styles, id, style)
+            } else if shrink_to_fit {
+                intrinsic_content_width(doc, styles, id, style)
+            } else {
+                (containing_w - mar.3 - mar.1 - pad_border_h).max(0.0)
+            }
+        })
         .max(0.0);
-    if !matches!(style.max_width, Length::NoneKw | Length::Auto) {
+    if shrink_to_fit {
+        // Shrink-to-fit never exceeds the containing block.
+        content_w = content_w.min((containing_w - mar.3 - mar.1 - pad_border_h).max(0.0));
+    }
+    if matches!(style.max_width, Length::FitContent | Length::MaxContent) {
+        let cap = intrinsic_content_width(doc, styles, id, style);
+        content_w = content_w.min(cap.max(0.0));
+    } else if matches!(style.max_width, Length::MinContent) {
+        let cap = min_content_width(doc, styles, id, style);
+        content_w = content_w.min(cap.max(0.0));
+    } else if !matches!(style.max_width, Length::NoneKw | Length::Auto) {
         let max_w = len_px(
             style.max_width,
             style.font_size,
@@ -751,7 +770,13 @@ fn layout_block_ctx(
             content_w = content_w.min(max_w);
         }
     }
-    if !matches!(style.min_width, Length::NoneKw | Length::Auto) {
+    if matches!(style.min_width, Length::MinContent) {
+        let floor = min_content_width(doc, styles, id, style);
+        content_w = content_w.max(floor.max(0.0));
+    } else if matches!(style.min_width, Length::FitContent | Length::MaxContent) {
+        let floor = intrinsic_content_width(doc, styles, id, style);
+        content_w = content_w.max(floor.max(0.0));
+    } else if !matches!(style.min_width, Length::NoneKw | Length::Auto) {
         let min_w = len_px(
             style.min_width,
             style.font_size,
@@ -916,7 +941,14 @@ fn layout_block_ctx(
             }
         }
     }
-    if !matches!(style.max_height, Length::NoneKw | Length::Auto) {
+    if !matches!(
+        style.max_height,
+        Length::NoneKw
+            | Length::Auto
+            | Length::FitContent
+            | Length::MinContent
+            | Length::MaxContent
+    ) {
         let max_h = len_px(
             style.max_height,
             style.font_size,
@@ -928,7 +960,14 @@ fn layout_block_ctx(
             inner_h = inner_h.min(max_h);
         }
     }
-    if !matches!(style.min_height, Length::NoneKw | Length::Auto) {
+    if !matches!(
+        style.min_height,
+        Length::NoneKw
+            | Length::Auto
+            | Length::FitContent
+            | Length::MinContent
+            | Length::MaxContent
+    ) {
         let min_h = len_px(
             style.min_height,
             style.font_size,
@@ -1030,6 +1069,33 @@ fn align_offset(align: &str, available: f32, line_w: f32) -> f32 {
         "center" => ((available - line_w) / 2.0).max(0.0),
         "right" | "end" => (available - line_w).max(0.0),
         _ => 0.0,
+    }
+}
+
+/// Flattened child list for block flow: `display:contents` children
+/// are spliced in (recursively) instead of generating a box — their
+/// own dispatch (block/inline/flex/float...) then runs exactly as if
+/// they were direct children. Text nodes keep their ids.
+fn flattened_children(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    parent_id: NodeId,
+    out: &mut Vec<NodeId>,
+    depth: usize,
+) {
+    if depth > 32 {
+        return;
+    }
+    for &child in doc.children_of(parent_id) {
+        let Ok(node) = doc.node(child) else { continue };
+        if matches!(node.data, NodeData::Element(_)) {
+            let cs = styles.get(&child);
+            if cs.is_some_and(|s| s.display == Display::Contents) {
+                flattened_children(doc, styles, child, out, depth + 1);
+                continue;
+            }
+        }
+        out.push(child);
     }
 }
 
@@ -1235,7 +1301,12 @@ fn layout_block_children(
         *node = None;
     };
 
-    for &child_id in doc.children_of(parent_id) {
+    let flat_children = {
+        let mut v = Vec::new();
+        flattened_children(doc, styles, parent_id, &mut v, 0);
+        v
+    };
+    for &child_id in &flat_children {
         let Ok(child) = doc.node(child_id) else {
             continue;
         };
@@ -1261,48 +1332,6 @@ fn layout_block_children(
                 let default_style = ComputedStyle::default();
                 let child_ref = styles.get(&child_id).unwrap_or(&default_style);
                 if child_ref.display == Display::None {
-                    continue;
-                }
-                if child_ref.display == Display::Contents {
-                    // display:contents generates no box: children join
-                    // this flow directly (Primer/React wrappers).
-                    for &grandchild in doc.children_of(child_id) {
-                        if let Ok(gn) = doc.node(grandchild) {
-                            if matches!(gn.data, NodeData::Text(_)) {
-                                let txt = txt_of(gn);
-                                let tt = txt.trim();
-                                if !tt.is_empty() {
-                                    let starts_punct = tt.starts_with([
-                                        ',', '.', ':', ';', '!', '?', ')', ']', '}', '%',
-                                        '\u{2019}', '\u{201D}',
-                                    ]);
-                                    let ends_opener = inline_text.ends_with([
-                                        ' ', '(', '[', '{', '\u{2018}', '\u{201C}', '-', '/',
-                                    ]);
-                                    if !inline_text.is_empty() && !starts_punct && !ends_opener {
-                                        inline_text.push(' ');
-                                    }
-                                    inline_text.push_str(tt);
-                                    if inline_node.is_none() {
-                                        inline_node = Some(child_id);
-                                    }
-                                }
-                            } else if matches!(gn.data, NodeData::Element(_)) {
-                                // Recurse via a synthetic single-child
-                                // pass: push through the same inline
-                                // text collector used below.
-                                let _ = append_visible_text_pub(
-                                    doc,
-                                    styles,
-                                    grandchild,
-                                    &mut inline_text,
-                                );
-                                if inline_node.is_none() {
-                                    inline_node = Some(child_id);
-                                }
-                            }
-                        }
-                    }
                     continue;
                 }
                 let cm = margins(child_ref, content_w, viewport_h, viewport_w);
@@ -1349,7 +1378,14 @@ fn layout_block_children(
                     // has a definite width; clone only to force the
                     // intrinsic auto width on an owned copy.
                     let owned_float_style;
-                    let float_style = if matches!(child_ref.width, Length::Auto | Length::NoneKw) {
+                    let float_style = if matches!(
+                        child_ref.width,
+                        Length::Auto
+                            | Length::NoneKw
+                            | Length::FitContent
+                            | Length::MinContent
+                            | Length::MaxContent
+                    ) {
                         let intrinsic = intrinsic_content_width(doc, styles, child_id, child_ref);
                         let mut s = child_ref.clone();
                         s.box_sizing = BoxSizing::ContentBox;
@@ -1676,6 +1712,9 @@ struct FlexItem<'a> {
     explicit_h: Option<f32>,
     cross_content_w: f32,
     auto_width: bool,
+    /// Shrink floor (content-box): explicit min-width, else
+    /// min-content (0 when min-width:0). See apply_flex_factors.
+    min_floor: f32,
 }
 
 fn effective_align(container: &ComputedStyle, item: &ComputedStyle) -> AlignItems {
@@ -1731,6 +1770,58 @@ fn justify_spacing(justify: JustifyContent, free: f32, count: usize) -> (f32, f3
     }
 }
 
+/// Longest-word (min-content) width for text under `id`, using each
+/// descendant element's own font where available. Used as the flex
+/// shrink floor (min-width:auto semantics) so headers never compress
+/// below their longest word.
+#[allow(clippy::too_many_arguments)]
+fn min_content_width(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    id: NodeId,
+    style: &ComputedStyle,
+) -> f32 {
+    let mut best = 0.0f32;
+    fn walk(
+        doc: &Document,
+        styles: &HashMap<NodeId, ComputedStyle>,
+        id: NodeId,
+        style: &ComputedStyle,
+        best: &mut f32,
+        depth: usize,
+    ) {
+        if depth > 24 {
+            return;
+        }
+        for &child in doc.children_of(id) {
+            let Ok(node) = doc.node(child) else { continue };
+            match &node.data {
+                NodeData::Text(txt) => {
+                    let fs = style.font_size;
+                    let bold = style.font_weight >= 600;
+                    for word in txt.split_whitespace() {
+                        let w = feather_text::measure_text(word, fs, bold);
+                        if w > *best {
+                            *best = w;
+                        }
+                    }
+                }
+                NodeData::Element(_) => {
+                    let default_style = ComputedStyle::default();
+                    let cs = styles.get(&child).unwrap_or(&default_style);
+                    if cs.display == Display::None {
+                        continue;
+                    }
+                    walk(doc, styles, child, cs, best, depth + 1);
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(doc, styles, id, style, &mut best, 0);
+    best
+}
+
 fn apply_flex_factors(items: &mut [FlexItem<'_>], indices: &[usize], free: f32) {
     if free > 0.0 {
         let total_grow: f32 = indices.iter().map(|&i| items[i].grow).sum();
@@ -1748,7 +1839,10 @@ fn apply_flex_factors(items: &mut [FlexItem<'_>], indices: &[usize], free: f32) 
             for &i in indices {
                 let scaled = items[i].shrink * items[i].content_main.max(1.0);
                 let cut = (-free) * scaled / total_shrink;
-                let floor = items[i].content_main.min(28.0);
+                // Floor: explicit min-width wins; min-width:0 allows
+                // full shrink; otherwise automatic minimum =
+                // min-content (longest word), never below 0.
+                let floor = items[i].min_floor;
                 items[i].content_main = (items[i].content_main - cut).max(floor);
             }
         }
@@ -1774,8 +1868,12 @@ fn layout_grid(
     viewport_w: f32,
     children: &mut Vec<LayoutBox>,
 ) -> f32 {
-    let elems: Vec<NodeId> = doc
-        .children_of(parent_id)
+    let flat_children = {
+        let mut v = Vec::new();
+        flattened_children(doc, styles, parent_id, &mut v, 0);
+        v
+    };
+    let elems: Vec<NodeId> = flat_children
         .iter()
         .copied()
         .filter(|&cid| {
@@ -1854,8 +1952,12 @@ fn layout_table_row(
     viewport_w: f32,
     children: &mut Vec<LayoutBox>,
 ) -> f32 {
-    let cells: Vec<NodeId> = doc
-        .children_of(parent_id)
+    let flat_children = {
+        let mut v = Vec::new();
+        flattened_children(doc, styles, parent_id, &mut v, 0);
+        v
+    };
+    let cells: Vec<NodeId> = flat_children
         .iter()
         .copied()
         .filter(|&cid| {
@@ -1937,7 +2039,12 @@ fn layout_flex(
     let mut items: Vec<FlexItem<'_>> = Vec::new();
     let mut deferred: Vec<NodeId> = Vec::new();
     let default_style = ComputedStyle::default();
-    for &child_id in doc.children_of(parent_id) {
+    let flat_children = {
+        let mut v = Vec::new();
+        flattened_children(doc, styles, parent_id, &mut v, 0);
+        v
+    };
+    for &child_id in &flat_children {
         let Ok(child) = doc.node(child_id) else {
             continue;
         };
@@ -1982,6 +2089,23 @@ fn layout_flex(
             } else if let Some(h) = explicit_h {
                 h
             } else {
+                // Shrink floor: explicit min-width (px/rem/em/%/vw/vh via
+                // len_px with container base) wins; min-width:0 -> 0;
+                // otherwise automatic minimum = min-content.
+                let min_floor = {
+                    let mw = child_ref.min_width;
+                    if matches!(mw, Length::Px(0.0)) {
+                        0.0
+                    } else if let Some(v) =
+                        opt_len_px(mw, child_ref.font_size, content_w, viewport_h, viewport_w)
+                    {
+                        v.max(0.0)
+                    } else if matches!(mw, Length::Auto | Length::NoneKw) {
+                        min_content_width(doc, styles, child_id, child_ref)
+                    } else {
+                        0.0
+                    }
+                };
                 let probe_item = FlexItem {
                     id: child_id,
                     style: child_ref,
@@ -1995,6 +2119,7 @@ fn layout_flex(
                     explicit_h: None,
                     cross_content_w,
                     auto_width,
+                    min_floor,
                 };
                 let probe_style = compose_item_style(&probe_item, cross_content_w, None);
                 let probe = layout_block(
@@ -2022,6 +2147,23 @@ fn layout_flex(
         } else {
             cm.3 + cm.1 + cp.3 + cp.1 + cb.3 + cb.1
         };
+        // Shrink floor: explicit min-width (px/rem/em/%/vw/vh via
+        // len_px with container base) wins; min-width:0 -> 0;
+        // otherwise automatic minimum = min-content.
+        let min_floor = {
+            let mw = child_ref.min_width;
+            if matches!(mw, Length::Px(0.0)) {
+                0.0
+            } else if let Some(v) =
+                opt_len_px(mw, child_ref.font_size, content_w, viewport_h, viewport_w)
+            {
+                v.max(0.0)
+            } else if matches!(mw, Length::Auto | Length::NoneKw) {
+                min_content_width(doc, styles, child_id, child_ref)
+            } else {
+                0.0
+            }
+        };
         items.push(FlexItem {
             id: child_id,
             style: child_ref,
@@ -2035,6 +2177,7 @@ fn layout_flex(
             explicit_h,
             cross_content_w,
             auto_width,
+            min_floor,
         });
     }
     if reverse {
@@ -2594,7 +2737,7 @@ mod tests {
         // `wrap_first_line` slices line-by-line instead of
         // re-wrapping all remaining text per line. Geometry and
         // line texts must match the legacy re-wrap loop exactly:
-        // greedy packing across lines, char-broken long words,
+        // greedy packing across lines, whole-word overflow for long words,
         // justified/centered offsets, and float-shortened lines.
         let para = "one two three four five six seven eight nine ten eleven twelve";
         let (doc, lay) = build(&format!("<p>{para}</p>"), "p { width: 90px; margin: 0; }");
@@ -2621,17 +2764,14 @@ mod tests {
             .join(" ");
         assert_eq!(joined, para);
 
-        // Long single word: char-broken heads concatenate back.
+        // Long single word wider than the box: words overflow whole
+        // (CSS forbids char-breaking without break-word — pin the
+        // closeout4 behavior: one overflowing line, no char splits).
         let long = "abcdefghij".repeat(4);
         let (doc2, lay2) = build(&format!("<p>{long}</p>"), "p { width: 60px; margin: 0; }");
         let p2 = find(&lay2.root, "p", &doc2).expect("p2");
-        assert!(p2.children.len() > 1);
-        let joined2 = p2
-            .children
-            .iter()
-            .map(|b| b.text.as_str())
-            .collect::<String>();
-        assert_eq!(joined2, long);
+        assert_eq!(p2.children.len(), 1);
+        assert_eq!(p2.children[0].text, long);
 
         // Centered text still offsets within the line box.
         let (doc3, lay3) = build(

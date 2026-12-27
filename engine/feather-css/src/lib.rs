@@ -294,6 +294,14 @@ pub enum Length {
     Auto,
     /// `none` keyword (max-width etc.).
     NoneKw,
+    /// `fit-content` sizing keyword (shrink-to-fit; optional clamp
+    /// arg ignored in P0 subset — `fit-content(200px)` parses as
+    /// fit-content).
+    FitContent,
+    /// `min-content` sizing keyword.
+    MinContent,
+    /// `max-content` sizing keyword.
+    MaxContent,
 }
 
 impl Length {
@@ -307,7 +315,12 @@ impl Length {
             Length::Rem(v) => Some(v * font_size),
             Length::Vw(v) => Some(v * viewport_w / 100.0),
             Length::Vh(v) => Some(v * viewport_h / 100.0),
-            Length::Percent(_) | Length::Auto | Length::NoneKw => None,
+            Length::Percent(_)
+            | Length::Auto
+            | Length::NoneKw
+            | Length::FitContent
+            | Length::MinContent
+            | Length::MaxContent => None,
         }
     }
 }
@@ -1716,6 +1729,15 @@ pub fn parse_length(value: &str) -> Option<Length> {
     if kw_eq(v, "none") {
         return Some(Length::NoneKw);
     }
+    if kw_eq(v, "fit-content") || v.to_ascii_lowercase().starts_with("fit-content(") {
+        return Some(Length::FitContent);
+    }
+    if kw_eq(v, "min-content") {
+        return Some(Length::MinContent);
+    }
+    if kw_eq(v, "max-content") {
+        return Some(Length::MaxContent);
+    }
     if v.len() > 6 && v[..5].eq_ignore_ascii_case("calc(") && v.ends_with(')') {
         let px = eval_calc_px(&v[5..v.len() - 1], 16.0, 800.0, 1280.0)?;
         return Some(Length::Px(px));
@@ -1930,6 +1952,9 @@ pub fn expand_box_shorthand(property: &str, value: &str, important: bool) -> Vec
         Length::Vh(v) => format!("{v}vh"),
         Length::Auto => "auto".to_string(),
         Length::NoneKw => "none".to_string(),
+        Length::FitContent => "fit-content".to_string(),
+        Length::MinContent => "min-content".to_string(),
+        Length::MaxContent => "max-content".to_string(),
     };
     vec![
         Declaration {
@@ -2437,6 +2462,9 @@ fn format_length(len: Length) -> String {
         Length::Vh(v) => format!("{v}vh"),
         Length::Auto => "auto".to_string(),
         Length::NoneKw => "none".to_string(),
+        Length::FitContent => "fit-content".to_string(),
+        Length::MinContent => "min-content".to_string(),
+        Length::MaxContent => "max-content".to_string(),
     }
 }
 
