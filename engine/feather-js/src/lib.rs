@@ -1196,7 +1196,8 @@ impl BoaEngine {
         ACTIVE_BRIDGE.with(|cell| {
             *cell.borrow_mut() = Some(Arc::clone(&self.bridge));
         });
-        let result = context.eval(boa_engine::Source::from_bytes(script));
+        let safe_script = esm::workaround_boa_ctor_lexical(script);
+        let result = context.eval(boa_engine::Source::from_bytes(safe_script.as_ref()));
         // Drain microtasks/jobs (Promise `.then`, queueMicrotask)
         // so effects are visible before the next eval (B4).
         let _ = context.run_jobs();
@@ -6944,5 +6945,18 @@ mod tests {
             res,
             "\"2:POST:1:en:1:function:function:201:function:function\""
         );
+    }
+
+    #[test]
+    fn boa_ctor_lexical_issue_5351_does_not_panic() {
+        let mut engine = BoaEngine::new();
+        let res = engine
+            .eval(
+                "class A { constructor() { const x = 1; this.x = x; } } \
+                 var B = class { constructor(c) { const { getHasher } = c; this.fn = () => getHasher('ok'); } }; \
+                 new A().x + ':' + new B({ getHasher: (x) => x }).fn()",
+            )
+            .expect("no panic");
+        assert_eq!(res, "\"1:ok\"");
     }
 }

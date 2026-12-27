@@ -1126,6 +1126,217 @@ fn extract_var_binding_names(s: &str) -> Vec<String> {
     out
 }
 
+/// Workaround for boa-dev/boa#5351 in boa_engine 0.21.1:
+/// `PutLexicalValue` panics with `index out of bounds: the len is 0
+/// but the index is 0` when a class `constructor(...) { ... }` body
+/// declares top-level `const`/`let` bindings (hit directly by GitHub
+/// `core.js`). Rewriting those declarations to `var` avoids
+/// `PutLexicalValue` while preserving runtime behavior.
+pub(crate) fn workaround_boa_ctor_lexical(script: &str) -> std::borrow::Cow<'_, str> {
+    if !script.contains("constructor") {
+        return std::borrow::Cow::Borrowed(script);
+    }
+    let bytes = script.as_bytes();
+    let mut out = String::with_capacity(script.len());
+    let mut i = 0usize;
+    let mut brace_depth = 0usize;
+    let mut tpl_stack: Vec<usize> = Vec::new();
+    let mut ctor_depths: Vec<usize> = Vec::new();
+    let mut pending_ctor_open = false;
+    let mut can_start_regex = true;
+    let mut prev_dot = false;
+    let mut changed = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                let start = i;
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                out.push_str(&script[start..i]);
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                let start = i;
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                out.push_str(&script[start..i]);
+                continue;
+            }
+        }
+        if b == b'/' && can_start_regex {
+            let end = skip_regex_literal(bytes, i);
+            out.push_str(&script[i..end]);
+            i = end;
+            can_start_regex = false;
+            prev_dot = false;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            let end = skip_quoted_string(bytes, i);
+            out.push_str(&script[i..end]);
+            i = end;
+            can_start_regex = false;
+            prev_dot = false;
+            continue;
+        }
+        if b == b'`' {
+            let (end, interp) = scan_template_chunk(bytes, i + 1);
+            out.push_str(&script[i..end]);
+            if interp {
+                tpl_stack.push(brace_depth);
+                brace_depth += 1;
+                can_start_regex = true;
+            } else {
+                can_start_regex = false;
+            }
+            i = end;
+            prev_dot = false;
+            continue;
+        }
+        if is_ident_start(b) {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && is_ident_cont(bytes[i]) {
+                i += 1;
+            }
+            let word = &script[start..i];
+            if !prev_dot && word == "constructor" {
+                let p = skip_ws_and_comments(bytes, i);
+                if bytes.get(p) == Some(&b'(') {
+                    let mut j = p + 1;
+                    let mut pdepth = 1usize;
+                    while j < bytes.len() && pdepth > 0 {
+                        let c = bytes[j];
+                        if c == b'"' || c == b'\'' {
+                            j = skip_quoted_string(bytes, j);
+                            continue;
+                        }
+                        if c == b'(' {
+                            pdepth += 1;
+                        } else if c == b')' {
+                            pdepth = pdepth.saturating_sub(1);
+                        }
+                        j += 1;
+                    }
+                    let after_p = skip_ws_and_comments(bytes, j);
+                    if bytes.get(after_p) == Some(&b'{') {
+                        pending_ctor_open = true;
+                    }
+                }
+            }
+            let in_ctor_body = ctor_depths.last() == Some(&brace_depth);
+            if !prev_dot && in_ctor_body && (word == "const" || word == "let") {
+                let next_p = skip_ws_and_comments(bytes, i);
+                let nb = bytes.get(next_p).copied().unwrap_or(0);
+                if nb != b':'
+                    && nb != b'='
+                    && nb != b'('
+                    && nb != b'.'
+                    && nb != b','
+                    && nb != b')'
+                    && nb != b'}'
+                    && nb != b';'
+                {
+                    out.push_str("var");
+                    changed = true;
+                    can_start_regex = false;
+                    prev_dot = false;
+                    continue;
+                }
+            }
+            out.push_str(word);
+            can_start_regex = is_regex_preceding_keyword(word);
+            prev_dot = false;
+            continue;
+        }
+        match b {
+            b'{' => {
+                brace_depth += 1;
+                if pending_ctor_open {
+                    ctor_depths.push(brace_depth);
+                    pending_ctor_open = false;
+                }
+                out.push('{');
+                i += 1;
+                can_start_regex = true;
+                prev_dot = false;
+            }
+            b'}' => {
+                if ctor_depths.last() == Some(&brace_depth) {
+                    ctor_depths.pop();
+                }
+                brace_depth = brace_depth.saturating_sub(1);
+                if tpl_stack.last() == Some(&brace_depth) {
+                    tpl_stack.pop();
+                    out.push('}');
+                    let (end, interp) = scan_template_chunk(bytes, i + 1);
+                    out.push_str(&script[i + 1..end]);
+                    if interp {
+                        tpl_stack.push(brace_depth);
+                        brace_depth += 1;
+                        can_start_regex = true;
+                    } else {
+                        can_start_regex = false;
+                    }
+                    i = end;
+                } else {
+                    out.push('}');
+                    i += 1;
+                    can_start_regex = true;
+                }
+                prev_dot = false;
+            }
+            b'.' => {
+                out.push('.');
+                i += 1;
+                can_start_regex = false;
+                prev_dot = true;
+            }
+            b')' | b']' => {
+                out.push(b as char);
+                i += 1;
+                can_start_regex = false;
+                prev_dot = false;
+            }
+            b'(' | b'[' | b',' | b':' | b';' | b'?' | b'!' | b'=' | b'&' | b'|' | b'^' | b'~'
+            | b'+' | b'-' | b'*' | b'%' | b'<' | b'>' | b'/' => {
+                out.push(b as char);
+                i += 1;
+                can_start_regex = true;
+                prev_dot = false;
+            }
+            _ => {
+                let ch_len = script[i..]
+                    .chars()
+                    .next()
+                    .map(|c| c.len_utf8())
+                    .unwrap_or(1);
+                out.push_str(&script[i..i + ch_len]);
+                i += ch_len;
+                can_start_regex = false;
+                prev_dot = false;
+            }
+        }
+    }
+    if changed {
+        std::borrow::Cow::Owned(out)
+    } else {
+        std::borrow::Cow::Borrowed(script)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1195,5 +1406,14 @@ mod tests {
         let js = transpile_module_to_script(src, "https://gh/lp.js", |s| s.to_string());
         assert!(!js.contains("return new;"));
         assert!(js.contains("Object.defineProperty(__exports,\"__webpack_modules__\""));
+    }
+
+    #[test]
+    fn rewrites_const_and_let_in_class_constructor() {
+        let src = r#"class A{constructor(c){const{getHasher}=c;let x=1;const obj={let:2};this.f=()=>getHasher(x+obj.let);}}"#;
+        let out = workaround_boa_ctor_lexical(src);
+        assert!(out.contains("var{getHasher}=c;"));
+        assert!(out.contains("var x=1;"));
+        assert!(out.contains("obj={let:2}"));
     }
 }
