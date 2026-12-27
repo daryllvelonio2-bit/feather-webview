@@ -2273,6 +2273,44 @@ const WEB_API_SHIM: &str = r##"
           };
         };
       }
+      if (!g.document.location) {
+        try {
+          Object.defineProperty(g.document, "location", {
+            get: function() { return g.location; },
+            set: function(v) { if (g.location) g.location.href = String(v); },
+            configurable: true
+          });
+        } catch (_) {}
+      }
+      if (!g.document.implementation) {
+        g.document.implementation = {
+          hasFeature: function() { return true; },
+          createDocumentType: function(name, pubId, sysId) {
+            return { nodeType: 10, nodeName: String(name || ""), name: String(name || ""), publicId: String(pubId || ""), systemId: String(sysId || "") };
+          },
+          createHTMLDocument: function(title) {
+            var doc = Object.create(g.document);
+            try {
+              var html = g.document.createElement("html");
+              var head = g.document.createElement("head");
+              var body = g.document.createElement("body");
+              if (title !== undefined) {
+                var t = g.document.createElement("title");
+                t.textContent = String(title);
+                head.appendChild(t);
+              }
+              html.appendChild(head);
+              html.appendChild(body);
+              Object.defineProperty(doc, "documentElement", { value: html, configurable: true });
+              Object.defineProperty(doc, "head", { value: head, configurable: true });
+              Object.defineProperty(doc, "body", { value: body, configurable: true });
+              Object.defineProperty(doc, "title", { value: title === undefined ? "" : String(title), writable: true, configurable: true });
+            } catch (_) {}
+            return doc;
+          },
+          createDocument: function() { return g.document.implementation.createHTMLDocument(""); }
+        };
+      }
       if (!g.document.createTreeWalker) {
         g.document.createTreeWalker = function(root) {
           return { root: root, currentNode: root, nextNode: function() { return null; }, previousNode: function() { return null; }, parentNode: function() { return null; }, firstChild: function() { return null; }, lastChild: function() { return null; } };
@@ -2310,6 +2348,17 @@ const WEB_API_SHIM: &str = r##"
   if (!g.scroll) g.scroll = function() {};
   if (!g.scrollTo) g.scrollTo = function() {};
   if (!g.scrollBy) g.scrollBy = function() {};
+  if (g.scrollY === undefined) g.scrollY = 0;
+  if (g.scrollX === undefined) g.scrollX = 0;
+  if (g.pageYOffset === undefined) g.pageYOffset = 0;
+  if (g.pageXOffset === undefined) g.pageXOffset = 0;
+  if (typeof g.Promise === "function" && !g.Promise.withResolvers) {
+    g.Promise.withResolvers = function() {
+      var resolve, reject;
+      var promise = new g.Promise(function(res, rej) { resolve = res; reject = rej; });
+      return { promise: promise, resolve: resolve, reject: reject };
+    };
+  }
   if (!g.EventTarget) {
     g.EventTarget = function EventTarget() {
       this.__feListeners = Object.create(null);
@@ -2621,14 +2670,24 @@ const WEB_API_SHIM: &str = r##"
     g.DecompressionStream = function DecompressionStream() { this.readable = new g.ReadableStream(); this.writable = new g.WritableStream(); };
   }
   if (!g.Intl) {
-    g.Intl = {
-      ListFormat: function() { this.format = function(items) { return Array.isArray(items) ? items.join(", ") : ""; }; },
-      NumberFormat: function() { this.format = function(n) { return String(n); }; this.resolvedOptions = function() { return {}; }; },
-      DateTimeFormat: function() { this.format = function(d) { return String(d || ""); }; this.resolvedOptions = function() { return { timeZone: "UTC" }; }; },
-      RelativeTimeFormat: function() { this.format = function(v, u) { return v + " " + u; }; },
-      PluralRules: function() { this.select = function(n) { return n === 1 ? "one" : "other"; }; },
-      Collator: function() { this.compare = function(a, b) { return a < b ? -1 : a > b ? 1 : 0; }; }
+    var _supportedLocales = function(locales) {
+      if (locales === undefined || locales === null) return [];
+      return Array.isArray(locales) ? locales.map(String) : [String(locales)];
     };
+    g.Intl = {
+      getCanonicalLocales: _supportedLocales,
+      ListFormat: function() { this.format = function(items) { return Array.isArray(items) ? items.join(", ") : ""; }; },
+      NumberFormat: function() { this.format = function(n) { return String(n); }; this.formatToParts = function(n) { return [{ type: "integer", value: String(n) }]; }; this.resolvedOptions = function() { return { locale: "en-US" }; }; },
+      DateTimeFormat: function() { this.format = function(d) { return String(d || ""); }; this.formatToParts = function(d) { return [{ type: "literal", value: String(d || "") }]; }; this.resolvedOptions = function() { return { locale: "en-US", timeZone: "UTC" }; }; },
+      RelativeTimeFormat: function() { this.format = function(v, u) { return v + " " + u; }; this.resolvedOptions = function() { return { locale: "en-US" }; }; },
+      PluralRules: function() { this.select = function(n) { return n === 1 ? "one" : "other"; }; this.resolvedOptions = function() { return { locale: "en-US" }; }; },
+      Collator: function() { this.compare = function(a, b) { return a < b ? -1 : a > b ? 1 : 0; }; this.resolvedOptions = function() { return { locale: "en-US" }; }; },
+      Segmenter: function() { this.segment = function(s) { return Array.from(String(s || "")).map(function(ch, i) { return { segment: ch, index: i, input: String(s || "") }; }); }; this.resolvedOptions = function() { return { locale: "en-US" }; }; },
+      DisplayNames: function() { this.of = function(code) { return String(code || ""); }; this.resolvedOptions = function() { return { locale: "en-US" }; }; }
+    };
+    ["ListFormat","NumberFormat","DateTimeFormat","RelativeTimeFormat","PluralRules","Collator","Segmenter","DisplayNames"].forEach(function(k) {
+      g.Intl[k].supportedLocalesOf = _supportedLocales;
+    });
   }
   ["MouseEvent","KeyboardEvent","PointerEvent","FocusEvent","InputEvent","TouchEvent","WheelEvent","PopStateEvent","HashChangeEvent","StorageEvent","SubmitEvent","ClipboardEvent","TransitionEvent","AnimationEvent"].forEach(function(n) {
     if (!g[n]) g[n] = function(type, opts) { this.type = String(type || ""); this.bubbles = !!(opts && opts.bubbles); this.cancelable = !!(opts && opts.cancelable); this.defaultPrevented = false; this.preventDefault = function() { this.defaultPrevented = true; }; this.stopPropagation = function() {}; };
@@ -4213,6 +4272,16 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         false,
         ctx,
     )?;
+    for prop in [
+        "clientWidth",
+        "clientHeight",
+        "offsetWidth",
+        "offsetHeight",
+        "scrollTop",
+        "scrollLeft",
+    ] {
+        obj.set(js_string!(prop), JsValue::from(0_i32), false, ctx)?;
+    }
     obj.set(
         js_string!("focus"),
         native_fn(ctx, elem_noop, "focus"),
@@ -6958,5 +7027,26 @@ mod tests {
             )
             .expect("no panic");
         assert_eq!(res, "\"1:ok\"");
+    }
+
+    #[test]
+    fn intl_supported_locales_document_location_and_implementation() {
+        let mut engine = BoaEngine::new();
+        let res = engine
+            .eval(
+                "var d = document.implementation.createHTMLDocument('T'); \
+                 var p = Promise.withResolvers(); p.resolve(7); \
+                 var el = document.createElement('div'); \
+                 [Intl.NumberFormat.supportedLocalesOf('en-US')[0], \
+                  Intl.getCanonicalLocales(['en'])[0], \
+                  typeof Intl.Segmenter.supportedLocalesOf, \
+                  document.location === globalThis.location, \
+                  d.title, \
+                  typeof p.promise.then, \
+                  el.clientHeight, \
+                  window.scrollY].join(':')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"en-US:en:function:true:T:function:0:0\"");
     }
 }
