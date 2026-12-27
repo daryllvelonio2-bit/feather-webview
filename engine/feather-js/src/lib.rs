@@ -1205,17 +1205,17 @@ impl JsEngine for BoaEngine {
             Err(classic_err) => Err(classic_err),
         }
     }
+}
 
+impl BoaEngine {
+    /// Retained for the future loader-backed module leg; MUST NOT be
+    /// called on untrusted bundles today (Boa 0.21 module machinery
+    /// panics on production bundles — see `eval_module`).
     #[allow(dead_code)]
     fn eval_module_legacy(&mut self, script: &str) -> Result<String, Error> {
         match self.eval_module_impl(script) {
             Ok(v) => Ok(v),
             Err(module_err) => {
-                // Fallback: many production bundles are already
-                // transpiled to import-free payloads with a few
-                // residual export statements. Strip top-level
-                // import/export lines and run classic. If that also
-                // fails, surface the module error (logged by caller).
                 let stripped = strip_module_syntax(script);
                 if stripped != script {
                     match self.eval_internal(&stripped) {
