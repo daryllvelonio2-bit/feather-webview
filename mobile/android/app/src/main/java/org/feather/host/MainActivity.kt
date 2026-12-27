@@ -382,6 +382,7 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#1C1C1E"))
             background = null
             isSingleLine = true
+            setSelectAllOnFocus(true)
             imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_ENTER_ACTION
             setOnEditorActionListener { _, actionId, event ->
                 if (actionId == EditorInfo.IME_ACTION_GO ||
