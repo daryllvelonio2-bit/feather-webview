@@ -678,6 +678,16 @@ fn layout_out_of_flow(
 /// already propagates the inherited value, so this is just the
 /// canonical check (case-insensitive; apply_declaration stores
 /// lowercase, but be defensive).
+/// True when text under `style` must contribute nothing: the style
+/// itself is visibility:hidden with opacity 0 (closed-menu idiom:
+/// `opacity:0; visibility:hidden` together hide the subtree; a
+/// `visibility:visible` descendant still re-shows per CSS2.1).
+/// Opacity alone (ghost text, no visibility hiding) still measures
+/// (it paints transparently but keeps layout size in real engines).
+fn subtree_text_hidden(style: &ComputedStyle) -> bool {
+    !visibility_visible(style) && style.opacity <= 0.0
+}
+
 fn visibility_visible(style: &ComputedStyle) -> bool {
     !style.visibility.eq_ignore_ascii_case("hidden")
 }
@@ -1263,13 +1273,14 @@ fn layout_block_children(
                 color: parent_style.color,
                 font_size: parent_style.font_size,
                 bold: parent_style.font_weight >= 600,
-                // Group opacity: inline text inherits the nearest
-                // contributing element's opacity (the inline node
-                // that started this run), so opacity:0 inline
-                // subtrees paint nothing instead of leaking.
+                // Group opacity: inline text multiplies the
+                // contributing node's opacity by the parent's
+                // (the block that owns the run), so opacity:0
+                // ancestors (closed dropdowns) paint nothing even
+                // when an inline descendant is lifted into this run.
                 opacity: node
                     .and_then(|n| styles.get(&n))
-                    .map(|s| s.opacity.clamp(0.0, 1.0))
+                    .map(|s| s.opacity.clamp(0.0, 1.0) * parent_style.opacity.clamp(0.0, 1.0))
                     .unwrap_or_else(|| parent_style.opacity.clamp(0.0, 1.0)),
                 box_shadow: None,
                 visible: !line_str.is_empty()
@@ -1635,29 +1646,18 @@ fn layout_block_children(
                             {
                                 return 0;
                             }
-                            // display:none prunes; visibility:hidden
-                            // also contributes no text runs (a visible
-                            // descendant re-shows via its own cascade —
-                            // the walk recurses element-by-element, so
-                            // a `visibility:visible` child of a hidden
-                            // inline still lands here with visible style
-                            // and its text is kept).
-                            if styles.get(&id).is_some_and(|s| {
-                                s.display == Display::None || !visibility_visible(s)
-                            }) {
-                                // Still descend: a visible descendant
-                                // must paint (CSS2.1 visibility is
-                                // overridable, unlike display:none).
-                                let hidden_here =
-                                    styles.get(&id).is_some_and(|s| s.display != Display::None);
-                                if !hidden_here {
-                                    return 0;
-                                }
+                            // display:none prunes entirely. Closed
+                            // menus (opacity:0 + visibility:hidden)
+                            // contribute no text either — but a
+                            // visibility:visible descendant re-shows
+                            // (CSS2.1), so descend element-by-element
+                            // skipping direct text while hidden.
+                            if styles.get(&id).is_some_and(|s| s.display == Display::None) {
+                                return 0;
+                            }
+                            if styles.get(&id).is_some_and(subtree_text_hidden) {
                                 let mut added = 0usize;
                                 for &c in doc.children_of(id) {
-                                    // Skip direct text (parent hidden);
-                                    // element children re-check their
-                                    // own visibility on recursion.
                                     if matches!(
                                         doc.node(c).map(|n| &n.data),
                                         Ok(NodeData::Element(_))
@@ -2720,6 +2720,40 @@ mod tests {
             return Some(b);
         }
         b.children.iter().find_map(|c| find(c, tag, doc))
+    }
+
+    #[test]
+    fn closed_menu_inline_text_does_not_leak() {
+        // GitHub mobile header shape: inline ancestors (nav/li/a)
+        // wrapping a closed dropdown (opacity:0;visibility:hidden).
+        // The closed subtree's text must not appear in any painted
+        // (visible, opacity>0) Text box under the header.
+        let html = "<header><nav><ul><li><div class=wrap><button>Products</button><div class=dd><span>SecretWord</span></div></div></li></ul></nav></header><p>VisiblePara</p>";
+        let css = ".dd { opacity: 0; visibility: hidden; position: fixed; } p { margin: 0; }";
+        let (_doc, lay) = build(html, css);
+        fn texts(b: &LayoutBox, out: &mut Vec<String>) {
+            if b.kind == BoxKind::Text {
+                out.push(format!("{}|vis={}|op={}", b.text, b.visible, b.opacity));
+            }
+            for c in &b.children {
+                texts(c, out);
+            }
+        }
+        let mut all = Vec::new();
+        texts(&lay.root, &mut all);
+        // No VISIBLE text box may contain the secret word...
+        for line in &all {
+            if line.contains("SecretWord") {
+                assert!(
+                    line.contains("vis=false") || line.contains("op=0"),
+                    "leaked visible text: {line}"
+                );
+            }
+        }
+        // ...and the visible paragraph still paints.
+        assert!(all
+            .iter()
+            .any(|l| l.contains("VisiblePara") && l.contains("vis=true")));
     }
 
     #[test]
