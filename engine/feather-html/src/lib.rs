@@ -1634,7 +1634,7 @@ mod tests {
         );
         let (doc, _) = parse(html);
         fn has_ancestor_class(doc: &Document, needle_text: &str, class_sub: &str) -> bool {
-            for idx in 0..1000usize {
+            for idx in 0..1000u32 {
                 let Ok(node) = doc.node(idx) else { break };
                 if let NodeData::Text(t) = &node.data {
                     if t.contains(needle_text) {
