@@ -12,6 +12,7 @@ categories = ["rendering::engine"]
 
 [dependencies]
 feather-dom = { path = "../feather-dom", version = "0.1" }
+feather-html = { path = "../feather-html", version = "0.1" }
 boa_engine = { version = "0.21", default-features = false, features = [] }
 # `intl` (ICU data provider) is deliberately OFF: bundled ICU data
 # costs multiple MB against PERFORMANCE §1 budgets and breaks the

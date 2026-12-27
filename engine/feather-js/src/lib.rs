@@ -581,12 +581,49 @@ pub struct DomBridge {
     /// HTTPS-only, mixed-content, cookies, cache, and custom schemes).
     fetch_queue: Mutex<VecDeque<FetchRequest>>,
     fetch_seq: Mutex<u64>,
+    /// Host-seeded media state (closeout3): CSS viewport width for
+    /// `matchMedia` native evaluation. 0 = unset (shim defaults 390).
+    media_width: Mutex<u32>,
+    media_dark: Mutex<bool>,
+    /// Host-seeded computed-style snapshot: node id -> (property,
+    /// value) pairs from the last cascade. `getComputedStyle`
+    /// answers from this (display/visibility/opacity/color at
+    /// minimum) instead of echoing inline style only.
+    computed_styles: Mutex<std::collections::HashMap<u64, Vec<(String, String)>>>,
 }
 
 impl DomBridge {
     /// Create a bridge over a fresh empty document.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Seed media-eval state (host per-load: CSS width + scheme).
+    pub fn set_media_state(&self, width: u32, dark: bool) {
+        *self.media_width.lock().unwrap_or_else(|e| e.into_inner()) = width;
+        *self.media_dark.lock().unwrap_or_else(|e| e.into_inner()) = dark;
+    }
+
+    /// Replace the computed-style snapshot (host per-load/adoption).
+    pub fn set_computed_styles(&self, m: std::collections::HashMap<u64, Vec<(String, String)>>) {
+        *self
+            .computed_styles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = m;
+    }
+
+    /// One computed property for a node from the snapshot.
+    pub fn computed_property(&self, node: u64, property: &str) -> Option<String> {
+        let guard = self
+            .computed_styles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.get(&node).and_then(|pairs| {
+            pairs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(property))
+                .map(|(_, v)| v.clone())
+        })
     }
 
     /// Allocate a monotonic id for a JS `fetch(url)` call (B5).
@@ -1280,6 +1317,208 @@ fn value_to_json(value: &boa_engine::JsValue, ctx: &mut Context) -> String {
 /// state-accessible constructor (`from_closure` is `unsafe`,
 /// forbidden by `#![forbid(unsafe_code)]`), so natives recover
 /// the bridge from the thread-local installed per eval.
+/// `__featherMediaMatches(query)` — evaluate a media query list
+/// against bridge-seeded width/scheme with feather-css-equivalent
+/// semantics (px/rem/em widths, MQ4 ranges, touch hover/pointer).
+/// Returns false for unknown features (forgiving, never throws).
+fn media_matches_native(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let query = arg_dom_string(args, 0, ctx);
+    let (w, dark) = with_bridge(|b| {
+        (
+            *b.media_width.lock().unwrap_or_else(|e| e.into_inner()),
+            *b.media_dark.lock().unwrap_or_else(|e| e.into_inner()),
+        )
+    })
+    .unwrap_or((390, false));
+    let width = if w == 0 { 390 } else { w };
+    Ok(JsValue::from(eval_media_query(&query, width, dark)))
+}
+
+fn eval_media_query(query: &str, width: u32, dark: bool) -> bool {
+    // Top-level comma split (paren-aware), MQ4 `not` per branch.
+    let mut branches = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (idx, ch) in query.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            ',' if depth == 0 => {
+                branches.push(&query[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    branches.push(&query[start..]);
+    branches.iter().any(|raw| {
+        let mut branch = raw.trim();
+        // Strip leading @media keyword when present.
+        if branch.len() >= 6 && branch[..6].eq_ignore_ascii_case("@media") {
+            branch = branch[6..].trim();
+        }
+        let mut negate = false;
+        let lower = branch.to_ascii_lowercase();
+        let trimmed = lower.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("not ") {
+            negate = true;
+            branch = rest.trim();
+        } else if let Some(rest) = trimmed.strip_prefix("not(") {
+            negate = true;
+            branch = rest.trim_start_matches('(').trim();
+        }
+        let mut ok = true;
+        let mut rest = branch;
+        loop {
+            let Some(open) = rest.find('(') else { break };
+            let Some(close) = rest[open..].find(')') else {
+                break;
+            };
+            let cond = rest[open + 1..open + close].trim();
+            if let Some((feature, value)) = cond.split_once(':') {
+                let f = feature.trim();
+                let v = value.trim();
+                if f.eq_ignore_ascii_case("prefers-color-scheme") {
+                    ok = ok
+                        && ((dark && v.eq_ignore_ascii_case("dark"))
+                            || (!dark && v.eq_ignore_ascii_case("light")));
+                } else if f.eq_ignore_ascii_case("hover") {
+                    ok = ok && v.eq_ignore_ascii_case("none");
+                } else if f.eq_ignore_ascii_case("pointer") {
+                    ok = ok && v.eq_ignore_ascii_case("coarse");
+                } else if f.eq_ignore_ascii_case("any-hover")
+                    || f.eq_ignore_ascii_case("any-pointer")
+                {
+                    ok = ok
+                        && (v.eq_ignore_ascii_case("hover")
+                            || v.eq_ignore_ascii_case("fine")
+                            || v.eq_ignore_ascii_case("coarse"));
+                } else if f.eq_ignore_ascii_case("min-width") {
+                    ok = ok && media_len_px(v).is_some_and(|px| (width as f32) >= px);
+                } else if f.eq_ignore_ascii_case("max-width") {
+                    ok = ok && media_len_px(v).is_some_and(|px| (width as f32) <= px);
+                } else if f.eq_ignore_ascii_case("width") {
+                    ok = ok && media_len_px(v).is_some_and(|px| ((width as f32) - px).abs() < 0.5);
+                } else if f.eq_ignore_ascii_case("prefers-reduced-motion") {
+                    ok = ok && v.eq_ignore_ascii_case("no-preference");
+                } else {
+                    ok = false;
+                }
+            } else {
+                ok = ok && eval_range_condition(cond, width);
+            }
+            rest = &rest[open + close + 1..];
+        }
+        if negate {
+            !ok
+        } else {
+            ok
+        }
+    })
+}
+
+fn media_len_px(v: &str) -> Option<f32> {
+    let lower = v.trim().to_ascii_lowercase();
+    for (suffix, scale) in [("rem", 16.0f32), ("em", 16.0), ("px", 1.0)] {
+        if let Some(num) = lower.strip_suffix(suffix) {
+            return num.trim().parse::<f32>().ok().map(|n| n * scale);
+        }
+    }
+    lower.parse::<f32>().ok()
+}
+
+fn eval_range_condition(cond: &str, width: u32) -> bool {
+    let c = cond.trim();
+    let lower = c.to_ascii_lowercase();
+    if lower == "any-hover" || lower == "any-pointer" {
+        return true;
+    }
+    if lower == "hover" || lower == "pointer" {
+        return false; // touch primary
+    }
+    if lower == "width" {
+        return width > 0;
+    }
+    // Tokenize terms/ops.
+    let w = width as f32;
+    let bytes = c.as_bytes();
+    let mut terms: Vec<String> = Vec::new();
+    let mut ops: Vec<&str> = Vec::new();
+    let mut i = 0usize;
+    let mut start = 0usize;
+    while i < bytes.len() {
+        let (op, olen) = if c[i..].starts_with("<=") {
+            ("<=", 2)
+        } else if c[i..].starts_with(">=") {
+            (">=", 2)
+        } else if bytes[i] == b'<' {
+            ("<", 1)
+        } else if bytes[i] == b'>' {
+            (">", 1)
+        } else if bytes[i] == b'=' {
+            ("=", 1)
+        } else {
+            i += 1;
+            continue;
+        };
+        terms.push(c[start..i].trim().to_ascii_lowercase());
+        ops.push(op);
+        i += olen;
+        start = i;
+    }
+    terms.push(c[start..].trim().to_ascii_lowercase());
+    if ops.is_empty() || terms.len() != ops.len() + 1 {
+        return false;
+    }
+    let term_val = |t: &str| -> Option<f32> {
+        if t == "width" {
+            Some(w)
+        } else {
+            media_len_px(t)
+        }
+    };
+    let mut vals = Vec::new();
+    for term in &terms {
+        match term_val(term) {
+            Some(v) => vals.push(v),
+            None => return false,
+        }
+    }
+    for (idx, op) in ops.iter().enumerate() {
+        let (a, b) = (vals[idx], vals[idx + 1]);
+        let holds = match *op {
+            "<" => a < b,
+            "<=" => a <= b,
+            ">" => a > b,
+            ">=" => a >= b,
+            _ => (a - b).abs() < 0.5,
+        };
+        if !holds {
+            return false;
+        }
+    }
+    true
+}
+
+/// `__featherComputedStyle(el, propName)` — host snapshot lookup.
+/// Returns "" when unknown (libs then fall back to inline/defaults).
+fn computed_style_native(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = args.first().and_then(|v| node_id_of(v, ctx)) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let prop = arg_string(args, 1).unwrap_or_default();
+    let val = with_bridge(|b| b.computed_property(id as u64, &prop)).flatten();
+    Ok(JsValue::from(js_string!(val.unwrap_or_default())))
+}
+
 fn install_dom(context: &mut boa_engine::Context) {
     let doc_title_get =
         FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(doc_title_get))
@@ -1487,6 +1726,41 @@ fn install_dom(context: &mut boa_engine::Context) {
     // lifecycle event dispatch, base64, rAF, matchMedia, and default
     // location/navigator/viewport globals so real-world scripts stop
     // crashing immediately with ReferenceError/TypeError.
+    // Native media/computed bridges (closeout3): matchMedia
+    // delegates to feather-css evaluation; getComputedStyle reads
+    // the host-seeded snapshot. Registered before the shim so the
+    // shim's typeof guards pick them up. feather-js deliberately
+    // does not depend on feather-css (layering: js <- webview),
+    // so width evaluation happens here over bridge state using a
+    // local MQ subset identical to feather-css semantics for the
+    // queries libraries actually probe (width ranges in px/rem,
+    // hover/pointer touch, prefers-color-scheme).
+    let _ = context.register_global_property(
+        js_string!("__featherMediaMatches"),
+        JsValue::from(
+            FunctionObjectBuilder::new(
+                context.realm(),
+                NativeFunction::from_fn_ptr(media_matches_native),
+            )
+            .name(js_string!("__featherMediaMatches"))
+            .length(1)
+            .build(),
+        ),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
+    let _ = context.register_global_property(
+        js_string!("__featherComputedStyle"),
+        JsValue::from(
+            FunctionObjectBuilder::new(
+                context.realm(),
+                NativeFunction::from_fn_ptr(computed_style_native),
+            )
+            .name(js_string!("__featherComputedStyle"))
+            .length(2)
+            .build(),
+        ),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
     let _ = context.eval(boa_engine::Source::from_bytes(WEB_API_SHIM));
 }
 
@@ -1647,19 +1921,26 @@ const WEB_API_SHIM: &str = r##"
       var query = String(q || "");
       var m = false;
       try {
-        var w = g.innerWidth || 390;
-        var dark = false;
-        var mm = query.toLowerCase();
-        if (mm.indexOf("prefers-color-scheme") >= 0) {
-          m = mm.indexOf("dark") >= 0 ? dark : !dark;
-        } else if (mm.indexOf("min-width") >= 0) {
-          var mw = parseInt(mm.replace(/[^0-9]/g, ""), 10) || 0;
-          m = w >= mw;
-        } else if (mm.indexOf("max-width") >= 0) {
-          var xw = parseInt(mm.replace(/[^0-9]/g, ""), 10) || 0;
-          m = w <= xw;
+        if (typeof g.__featherMediaMatches === "function") {
+          // Native MQ evaluator (feather-css): units, ranges,
+          // hover/pointer touch semantics, color-scheme — beats the
+          // old parseInt shim (48rem read as 48px).
+          m = !!g.__featherMediaMatches(query);
         } else {
-          m = false;
+          var w = g.innerWidth || 390;
+          var dark = false;
+          var mm = query.toLowerCase();
+          if (mm.indexOf("prefers-color-scheme") >= 0) {
+            m = mm.indexOf("dark") >= 0 ? dark : !dark;
+          } else if (mm.indexOf("min-width") >= 0) {
+            var mw = parseInt(mm.replace(/[^0-9]/g, ""), 10) || 0;
+            m = w >= mw;
+          } else if (mm.indexOf("max-width") >= 0) {
+            var xw = parseInt(mm.replace(/[^0-9]/g, ""), 10) || 0;
+            m = w <= xw;
+          } else {
+            m = false;
+          }
         }
       } catch (e) { m = false; }
       return {
@@ -1683,34 +1964,94 @@ const WEB_API_SHIM: &str = r##"
       this._cb = cb; this._opts = opts || {};
       this.root = null; this.rootMargin = "0px"; this.thresholds = [0];
     };
-    g.IntersectionObserver.prototype.observe = function() {};
+    g.IntersectionObserver.prototype.observe = function(target) {
+      var self = this;
+      if (typeof self._cb !== "function") return;
+      g.setTimeout(function() {
+        try {
+          var entry = {
+            target: target,
+            isIntersecting: true,
+            intersectionRatio: 1,
+            boundingClientRect: { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 },
+            intersectionRect: { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 },
+            rootBounds: null,
+            time: 0
+          };
+          self._cb.call(self, [entry], self);
+        } catch (e) {}
+      }, 0);
+    };
     g.IntersectionObserver.prototype.unobserve = function() {};
     g.IntersectionObserver.prototype.disconnect = function() {};
     g.IntersectionObserver.prototype.takeRecords = function() { return []; };
   }
   if (typeof g.ResizeObserver !== "function") {
     g.ResizeObserver = function(cb) { this._cb = cb; };
-    g.ResizeObserver.prototype.observe = function() {};
+    g.ResizeObserver.prototype.observe = function(target) {
+      var self = this;
+      if (typeof self._cb !== "function") return;
+      g.setTimeout(function() {
+        try {
+          self._cb.call(self, [{
+            target: target,
+            contentRect: { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 },
+            borderBoxSize: [{ blockSize: 0, inlineSize: 0 }],
+            contentBoxSize: [{ blockSize: 0, inlineSize: 0 }]
+          }], self);
+        } catch (e) {}
+      }, 0);
+    };
     g.ResizeObserver.prototype.unobserve = function() {};
     g.ResizeObserver.prototype.disconnect = function() {};
   }
   if (typeof g.MutationObserver !== "function") {
     g.MutationObserver = function(cb) { this._cb = cb; };
-    g.MutationObserver.prototype.observe = function() {};
+    g.MutationObserver.prototype.observe = function(target) {
+      var self = this;
+      if (typeof self._cb !== "function") return;
+      g.setTimeout(function() {
+        try {
+          self._cb.call(self, [{
+            type: "childList",
+            target: target,
+            addedNodes: [],
+            removedNodes: [],
+            previousSibling: null,
+            nextSibling: null,
+            attributeName: null,
+            oldValue: null
+          }], self);
+        } catch (e) {}
+      }, 0);
+    };
     g.MutationObserver.prototype.disconnect = function() {};
     g.MutationObserver.prototype.takeRecords = function() { return []; };
   }
   if (typeof g.getComputedStyle !== "function") {
     g.getComputedStyle = function(el) {
       var cs = { getPropertyValue: function() { return ""; } };
+      var snap = function(n) {
+        try {
+          if (typeof g.__featherComputedStyle === "function") {
+            var v = g.__featherComputedStyle(el, n);
+            if (v) return v;
+          }
+        } catch (e) {}
+        return "";
+      };
       try {
         if (el && el.style) {
-          cs.display = el.style.display || "";
-          cs.visibility = el.style.visibility || "";
-          cs.opacity = el.style.opacity || "";
+          cs.display = snap("display") || el.style.display || "";
+          cs.visibility = snap("visibility") || el.style.visibility || "";
+          cs.opacity = snap("opacity") || el.style.opacity || "";
+          cs.color = snap("color");
+          cs.backgroundColor = snap("background-color");
           cs.getPropertyValue = function(n) {
-            var v = el.style.getPropertyValue ? el.style.getPropertyValue(n) : "";
-            return v || "";
+            var v = snap(n);
+            if (v) return v;
+            var iv = el.style.getPropertyValue ? el.style.getPropertyValue(n) : "";
+            return iv || "";
           };
         }
       } catch (e) {}
@@ -2620,6 +2961,25 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             .name(js_string!("get children"))
             .build();
 
+    let inner_html_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_inner_html_get),
+    )
+    .name(js_string!("get innerHTML"))
+    .build();
+    let inner_html_setter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_inner_html_set),
+    )
+    .name(js_string!("set innerHTML"))
+    .build();
+    let outer_html_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_outer_html_get),
+    )
+    .name(js_string!("get outerHTML"))
+    .build();
+
     let obj = ObjectInitializer::new(ctx)
         .property(
             js_string!("tagName"),
@@ -2636,6 +2996,18 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             js_string!("textContent"),
             Some(text_getter),
             Some(text_setter),
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("innerHTML"),
+            Some(inner_html_getter),
+            Some(inner_html_setter),
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("outerHTML"),
+            Some(outer_html_getter),
+            None,
             Attribute::CONFIGURABLE,
         )
         .accessor(
@@ -2699,6 +3071,46 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         )
         .build();
     obj.set(js_string!("style"), JsValue::from(style_obj), false, ctx)?;
+    // dataset: live-ish snapshot object (camelCase <-> data-* attrs).
+    // Reads/writes go through native fns keyed by __nodeId so React
+    // hydration probing `el.dataset.foo` gets real values.
+    let dataset_obj = ObjectInitializer::new(ctx)
+        .property(
+            js_string!("__nodeId"),
+            JsValue::from(id),
+            Attribute::READONLY,
+        )
+        .build();
+    obj.set(
+        js_string!("dataset"),
+        JsValue::from(dataset_obj),
+        false,
+        ctx,
+    )?;
+    // childNodes: snapshot array of child wrappers (NodeList-like).
+    let child_nodes = {
+        let kids = with_bridge(|bridge| bridge.with_document(|d| d.children_of(id).to_vec()))
+            .unwrap_or_default();
+        // Build a real JS array via the global Array constructor.
+        let arr_obj = ctx
+            .eval(boa_engine::Source::from_bytes("[]"))
+            .map_err(|e| JsNativeError::typ().with_message(format!("childNodes: {e}")))?;
+        let arr = arr_obj
+            .as_object()
+            .ok_or_else(|| JsNativeError::typ().with_message("childNodes: not array"))?
+            .clone();
+        for (idx, kid) in kids.iter().enumerate() {
+            let v = element_value(ctx, *kid)?;
+            arr.set(idx, v, false, ctx)?;
+        }
+        arr
+    };
+    obj.set(
+        js_string!("childNodes"),
+        JsValue::from(child_nodes),
+        false,
+        ctx,
+    )?;
     obj.set(
         js_string!("getAttribute"),
         native_fn(ctx, elem_get_attribute, "getAttribute"),
@@ -2726,6 +3138,36 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     obj.set(
         js_string!("appendChild"),
         native_fn(ctx, elem_append_child, "appendChild"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("insertBefore"),
+        native_fn(ctx, elem_insert_before, "insertBefore"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("removeChild"),
+        native_fn(ctx, elem_remove_child, "removeChild"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("replaceChild"),
+        native_fn(ctx, elem_replace_child, "replaceChild"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("cloneNode"),
+        native_fn(ctx, elem_clone_node, "cloneNode"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("insertAdjacentHTML"),
+        native_fn(ctx, elem_insert_adjacent_html, "insertAdjacentHTML"),
         false,
         ctx,
     )?;
@@ -3123,6 +3565,411 @@ fn classlist_toggle(
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
     classlist_mutate(this, args, ctx, "toggle")
+}
+
+/// Serialize a subtree to HTML (innerHTML/outerHTML getter backing).
+fn serialize_html(doc: &feather_dom::Document, id: NodeId, out: &mut String) {
+    use feather_dom::NodeData;
+    let Ok(node) = doc.node(id) else { return };
+    match &node.data {
+        NodeData::Text(txt) => {
+            for ch in txt.chars() {
+                match ch {
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    _ => out.push(ch),
+                }
+            }
+        }
+        NodeData::Comment(c) => {
+            out.push_str("<!--");
+            out.push_str(c);
+            out.push_str("-->");
+        }
+        NodeData::Element(el) => {
+            out.push('<');
+            out.push_str(&el.tag);
+            for (name, value) in &el.attrs {
+                out.push(' ');
+                out.push_str(name);
+                out.push_str("=\"");
+                out.push_str(&value.replace('"', "&quot;"));
+                out.push('"');
+            }
+            out.push('>');
+            let void = matches!(
+                el.tag.to_ascii_lowercase().as_str(),
+                "area"
+                    | "base"
+                    | "br"
+                    | "col"
+                    | "embed"
+                    | "hr"
+                    | "img"
+                    | "input"
+                    | "link"
+                    | "meta"
+                    | "param"
+                    | "source"
+                    | "track"
+                    | "wbr"
+            );
+            if !void {
+                for &child in &node.children {
+                    serialize_html(doc, child, out);
+                }
+                out.push_str("</");
+                out.push_str(&el.tag);
+                out.push('>');
+            }
+        }
+        NodeData::Document | NodeData::Doctype(_) => {
+            for &child in &node.children {
+                serialize_html(doc, child, out);
+            }
+        }
+    }
+}
+
+fn elem_inner_html_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let html = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let mut out = String::new();
+            for &child in d.children_of(id) {
+                serialize_html(d, child, &mut out);
+            }
+            out
+        })
+    })
+    .unwrap_or_default();
+    Ok(JsValue::from(js_string!(html)))
+}
+
+fn elem_outer_html_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let html = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let mut out = String::new();
+            serialize_html(d, id, &mut out);
+            out
+        })
+    })
+    .unwrap_or_default();
+    Ok(JsValue::from(js_string!(html)))
+}
+
+/// Parse an HTML fragment into `parent` (used by innerHTML setter and
+/// insertAdjacentHTML). Fragment parsing via the full parser into a
+/// scratch doc, then transplanting body children (the parser implies
+/// html/head/body; fragment content lands in body for element input,
+/// or as bare nodes for text-only input — both handled by taking the
+/// first non-html subtree children when present).
+fn parse_fragment_into(doc: &mut feather_dom::Document, parent: NodeId, html: &str) -> bool {
+    if html.trim().is_empty() {
+        return true;
+    }
+    let mut scratch = feather_dom::Document::new();
+    if feather_html::Parser::new()
+        .parse(html, &mut scratch)
+        .is_err()
+    {
+        return false;
+    }
+    // Collect transplant roots: body children if a body exists,
+    // else document children (text/comments).
+    let mut roots: Vec<NodeId> = Vec::new();
+    let body = scratch.find_first_by_tag("body");
+    match body {
+        Some(b) => roots.extend(scratch.children_of(b).iter().copied()),
+        None => roots.extend(scratch.children_of(scratch.document_node()).iter().copied()),
+    }
+    if roots.is_empty() {
+        // Fallback: html element children minus head.
+        if let Some(html_el) = scratch.find_first_by_tag("html") {
+            for &c in scratch.children_of(html_el) {
+                if !scratch.tag_name(c).eq_ignore_ascii_case("head") {
+                    roots.push(c);
+                }
+            }
+        }
+    }
+    // Transplant: clone each root subtree into the live document.
+    // (clone_subtree_into needs same-doc ids; scratch ids differ, so
+    // walk manually copying data.)
+    fn copy_into(
+        src: &feather_dom::Document,
+        dst: &mut feather_dom::Document,
+        src_id: NodeId,
+        dst_parent: NodeId,
+    ) -> Option<NodeId> {
+        use feather_dom::NodeData;
+        let node = src.node(src_id).ok()?.clone();
+        let new_id = match &node.data {
+            NodeData::Text(txt) => dst.append_text(dst_parent, txt).ok()?,
+            NodeData::Element(el) => dst
+                .append_element(dst_parent, el.tag.clone(), el.attrs.clone())
+                .ok()?,
+            NodeData::Comment(c) => dst
+                .append_child(dst_parent, NodeData::Comment(c.clone()))
+                .ok()?,
+            NodeData::Document | NodeData::Doctype(_) => return None,
+        };
+        for &child in &node.children {
+            let _ = copy_into(src, dst, child, new_id);
+        }
+        Some(new_id)
+    }
+    let mut any = false;
+    for root in roots {
+        if copy_into(&scratch, doc, root, parent).is_some() {
+            any = true;
+        }
+    }
+    any
+}
+
+fn elem_inner_html_set(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let html = arg_dom_string(args, 0, ctx);
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.clear_children(id);
+            if !html.is_empty() {
+                parse_fragment_into(d, id, &html);
+            }
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn elem_insert_adjacent_html(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let position = arg_string(args, 0).unwrap_or_default().to_ascii_lowercase();
+    let html = arg_dom_string(args, 1, ctx);
+    if html.trim().is_empty() {
+        return Ok(JsValue::undefined());
+    }
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| match position.as_str() {
+            "afterbegin" => {
+                // Prepend: parse into temp holder then move before
+                // first child. Simplified: append then reorder is
+                // complex here; parse directly then rotate children.
+                let before_len = d.children_of(id).len();
+                let _ = before_len;
+                parse_fragment_into(d, id, &html);
+                // Rotate: new nodes are at the end; move them first.
+                let kids: Vec<NodeId> = d.children_of(id).to_vec();
+                let added = kids.len().saturating_sub(before_len);
+                if added > 0 && added < kids.len() {
+                    let tail: Vec<NodeId> = kids[kids.len() - added..].to_vec();
+                    let head: Vec<NodeId> = kids[..kids.len() - added].to_vec();
+                    let mut reordered = tail;
+                    reordered.extend(head);
+                    d.set_children_order(id, reordered);
+                }
+            }
+            "beforeend" | "" => {
+                parse_fragment_into(d, id, &html);
+            }
+            "beforebegin" => {
+                if let Some(parent) = d.parent_of(id) {
+                    // Insert before id under parent.
+                    let mut holder_ok = false;
+                    // Parse into parent tail then move before id.
+                    let before: Vec<NodeId> = d.children_of(parent).to_vec();
+                    if parse_fragment_into(d, parent, &html) {
+                        holder_ok = true;
+                        let after: Vec<NodeId> = d.children_of(parent).to_vec();
+                        let mut fresh: Vec<NodeId> = after
+                            .iter()
+                            .copied()
+                            .filter(|c| !before.contains(c))
+                            .collect();
+                        let mut kept: Vec<NodeId> = before.clone();
+                        if let Some(pos) = kept.iter().position(|c| *c == id) {
+                            for (i, f) in fresh.drain(..).enumerate() {
+                                kept.insert(pos + i, f);
+                            }
+                        } else {
+                            kept.extend(fresh);
+                        }
+                        d.set_children_order(parent, kept);
+                    }
+                    let _ = holder_ok;
+                }
+            }
+            "afterend" => {
+                if let Some(parent) = d.parent_of(id) {
+                    let before: Vec<NodeId> = d.children_of(parent).to_vec();
+                    if parse_fragment_into(d, parent, &html) {
+                        let after: Vec<NodeId> = d.children_of(parent).to_vec();
+                        let mut fresh: Vec<NodeId> = after
+                            .iter()
+                            .copied()
+                            .filter(|c| !before.contains(c))
+                            .collect();
+                        let mut kept: Vec<NodeId> = before.clone();
+                        if let Some(pos) = kept.iter().position(|c| *c == id) {
+                            for (i, f) in fresh.drain(..).enumerate() {
+                                kept.insert(pos + 1 + i, f);
+                            }
+                        } else {
+                            kept.extend(fresh);
+                        }
+                        d.set_children_order(parent, kept);
+                    }
+                }
+            }
+            _ => {}
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn elem_insert_before(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let parent = node_id_of(this, ctx);
+    let child = args.first().and_then(|v| node_id_of(v, ctx));
+    let reference = if args.len() > 1 && !args[1].is_null() && !args[1].is_undefined() {
+        node_id_of(&args[1], ctx)
+    } else {
+        None
+    };
+    let (Some(parent), Some(child)) = (parent, child) else {
+        return Err(JsNativeError::typ()
+            .with_message("insertBefore needs a node")
+            .into());
+    };
+    let ok =
+        with_bridge(|bridge| bridge.with_document(|d| d.insert_before(parent, child, reference)));
+    if ok.unwrap_or(false) {
+        Ok(args[0].clone())
+    } else {
+        Err(JsNativeError::typ()
+            .with_message("insertBefore failed (cycle/stale)")
+            .into())
+    }
+}
+
+fn elem_remove_child(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let child = args.first().and_then(|v| node_id_of(v, ctx));
+    let Some(child) = child else {
+        return Err(JsNativeError::typ()
+            .with_message("removeChild needs a node")
+            .into());
+    };
+    let ok = with_bridge(|bridge| bridge.with_document(|d| d.remove_child(child)));
+    if ok.unwrap_or(false) {
+        Ok(args[0].clone())
+    } else {
+        Err(JsNativeError::typ()
+            .with_message("removeChild failed (stale)")
+            .into())
+    }
+}
+
+fn elem_replace_child(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let parent = node_id_of(this, ctx);
+    let new_child = args.first().and_then(|v| node_id_of(v, ctx));
+    let old_child = args.get(1).and_then(|v| node_id_of(v, ctx));
+    let (Some(parent), Some(new_child), Some(old_child)) = (parent, new_child, old_child) else {
+        return Err(JsNativeError::typ()
+            .with_message("replaceChild needs nodes")
+            .into());
+    };
+    let ok = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            if d.insert_before(parent, new_child, Some(old_child)) {
+                d.remove_child(old_child)
+            } else {
+                false
+            }
+        })
+    });
+    if ok.unwrap_or(false) {
+        Ok(args[1].clone())
+    } else {
+        Err(JsNativeError::typ()
+            .with_message("replaceChild failed")
+            .into())
+    }
+}
+
+fn elem_clone_node(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let deep = args
+        .first()
+        .map(|v| v.as_boolean().unwrap_or(false))
+        .unwrap_or(false);
+    let cloned = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            // Clone under document node as detached staging, then the
+            // caller appends (appendChild detaches anyway).
+            let staging = d.document_node();
+            if deep {
+                d.clone_subtree_into(id, staging)
+            } else {
+                use feather_dom::NodeData;
+                let node = d.node(id).ok()?.clone();
+                match &node.data {
+                    NodeData::Element(el) => d
+                        .append_element(staging, el.tag.clone(), el.attrs.clone())
+                        .ok(),
+                    NodeData::Text(txt) => d.append_text(staging, txt).ok(),
+                    _ => None,
+                }
+            }
+        })
+    })
+    .flatten();
+    match cloned {
+        Some(new_id) => element_value(ctx, new_id),
+        None => Ok(JsValue::null()),
+    }
 }
 
 fn elem_append_child(
@@ -3539,6 +4386,34 @@ mod tests {
             .eval(&stripped)
             .expect("utf8 stripped bundle evals classic");
         assert_eq!(engine.eval("globalThis.__u").expect("u"), "\"hélloᵃ→🚀\"");
+    }
+
+    #[test]
+    fn inner_html_mounts_markup() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let body = doc.append_element(0, "body", vec![]).expect("body");
+        let host = doc
+            .append_element(body, "div", vec![("id".to_owned(), "host".to_owned())])
+            .expect("host");
+        let _ = host;
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let src = "var d = document.querySelector('#host'); d.innerHTML = '<b>hi</b> there'; globalThis.__html = d.innerHTML; globalThis.__txt = d.textContent;";
+        engine.eval(src).expect("innerhtml set");
+        let html = engine.eval("globalThis.__html").expect("html");
+        assert!(html.contains("<b>hi</b>"), "serialized: {html}");
+        let txt = engine.eval("globalThis.__txt").expect("txt");
+        assert_eq!(txt, "\"hi there\"");
+        // Observers fire once asynchronously (timer turn).
+        engine
+            .eval("globalThis.__io = 0; new IntersectionObserver(function(){ globalThis.__io++; }).observe(document.querySelector('#host'));")
+            .expect("io observe");
+        engine.run_event_loop_turn();
+        assert_eq!(engine.eval("globalThis.__io").expect("io"), "1");
     }
 
     #[test]

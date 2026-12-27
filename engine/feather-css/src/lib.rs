@@ -175,6 +175,28 @@ pub enum Pseudo {
     Has(Vec<Compound>, bool),
     /// `:empty` — no element children and no non-empty text.
     Empty,
+    /// Attribute-presence state pseudos mapped to real attributes:
+    /// `:open` -> `open`, `:popover-open` -> `popover` present with a
+    /// non-`manual`?? No: popover-open matches when the element has a
+    /// `popover` attribute AND is open; this engine has no popover
+    /// open-state tracking, so `:popover-open` is modeled as
+    /// `popover` + `open`-style presence via `PopoverOpen` below.
+    /// `:checked` -> `checked` attr, `:disabled` -> `disabled` attr,
+    /// `:enabled` -> no `disabled` attr on form controls.
+    Open,
+    /// `:popover-open` — element with `popover` attr that is open.
+    /// Static model: has `popover` attribute (UA sheet hides closed
+    /// popovers via `[popover]`; authors show via `:popover-open`
+    /// rules). Matching on presence here would resurrect closed
+    /// popovers, so this instead requires `open` OR a `data-open`
+    /// marker — see compound_matches.
+    PopoverOpen,
+    /// `:checked` — `checked` attribute present.
+    Checked,
+    /// `:disabled` — `disabled` attribute present.
+    Disabled,
+    /// `:enabled` — form control without `disabled`.
+    Enabled,
     /// `:focus-visible` / `:focus-within` / `:active` / `:visited` —
     /// dynamic states that never match in static computation (same
     /// contract as `Hover`); kept so the rest of the compound still
@@ -315,6 +337,10 @@ pub enum Display {
     TableRow,
     /// `table-cell`.
     TableCell,
+    /// `contents` — the element generates no box; children join the
+    /// parent formatting context (transparent wrapper, React/Primer
+    /// idiom). Layout treats it as fully transparent.
+    Contents,
 }
 
 /// `box-sizing` computed value.
@@ -1018,6 +1044,12 @@ impl Display {
             Some(Self::TableRow)
         } else if kw_eq(v, "table-cell") {
             Some(Self::TableCell)
+        } else if kw_eq(v, "contents") {
+            Some(Self::Contents)
+        } else if kw_eq(v, "flow-root") {
+            // flow-root establishes a BFC; closest available analog
+            // here is block (no float escaping — forgiving subset).
+            Some(Self::Block)
         } else {
             None
         }
@@ -1048,6 +1080,8 @@ pub struct ComputedStyle {
     pub text_align: String,
     /// `visibility`: visible/hidden.
     pub visibility: String,
+    /// `white-space` (normalized keyword; default `normal`).
+    pub white_space: String,
     /// `width`.
     pub width: Length,
     /// `height`.
@@ -1235,6 +1269,7 @@ impl Default for ComputedStyle {
             line_height: 1.2,
             text_align: "left".to_string(),
             visibility: "visible".to_string(),
+            white_space: "normal".to_string(),
             width: Length::Auto,
             height: Length::Auto,
             margin_top: Length::Px(0.0),
@@ -1415,6 +1450,9 @@ pub fn parse_color(value: &str) -> Option<Color> {
         }
         return Some(c);
     }
+    if let Some(c) = parse_oklch_lab(v) {
+        return Some(c);
+    }
     if let Some(inner) =
         strip_ascii_case_insensitive_prefix(v, "light-dark(").and_then(|s| s.strip_suffix(')'))
     {
@@ -1432,6 +1470,120 @@ pub fn parse_color(value: &str) -> Option<Color> {
         return None;
     }
     named_color(v)
+}
+
+/// Parse `oklch()/oklab()/lab()/lch()` (CSS Color 4 subsets with
+/// space-separated components and optional `/ alpha`) into sRGB,
+/// gamma-encoded like the reference conversions:
+/// oklab -> lms (cbrt) -> linear sRGB -> gamma; lab/lch go through
+/// XYZ D65 -> linear sRGB -> gamma. Out-of-gamut clamps (forgiving).
+fn parse_oklch_lab(v: &str) -> Option<Color> {
+    let lower = v;
+    let (kind, inner) = if let Some(i) = strip_ascii_case_insensitive_prefix(lower, "oklch(") {
+        ("oklch", i.strip_suffix(')')?)
+    } else if let Some(i) = strip_ascii_case_insensitive_prefix(lower, "oklab(") {
+        ("oklab", i.strip_suffix(')')?)
+    } else if let Some(i) = strip_ascii_case_insensitive_prefix(lower, "lab(") {
+        ("lab", i.strip_suffix(')')?)
+    } else if let Some(i) = strip_ascii_case_insensitive_prefix(lower, "lch(") {
+        ("lch", i.strip_suffix(')')?)
+    } else {
+        return None;
+    };
+    let (main, alpha) = match inner.split_once('/') {
+        Some((l, r)) => (l.trim(), Some(r.trim())),
+        None => (inner.trim(), None),
+    };
+    let mut it = main.split_whitespace();
+    let a_raw = it.next()?;
+    let a: f32 = if let Some(pct) = a_raw.strip_suffix('%') {
+        pct.parse::<f32>().ok()? / 100.0
+    } else {
+        a_raw.parse().ok()?
+    };
+    let b: f32 = it.next()?.parse().ok()?;
+    let cthird = it.next()?;
+    if it.next().is_some() {
+        return None;
+    }
+    let alpha8 = match alpha {
+        Some(ap) => (parse_alpha(ap)? * 255.0).round() as u8,
+        None => 255,
+    };
+    let to8 = |x: f32| -> u8 { (x.clamp(0.0, 1.0) * 255.0).round() as u8 };
+    let gamma = |lin: f32| -> f32 {
+        if lin <= 0.0031308 {
+            12.92 * lin
+        } else {
+            1.055 * lin.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    let lin_to_color = |r: f32, g: f32, b: f32| Color {
+        r: to8(gamma(r)),
+        g: to8(gamma(g)),
+        b: to8(gamma(b)),
+        a: alpha8,
+    };
+    match kind {
+        "oklch" | "oklab" => {
+            let (l_val, ca, cb) = if kind == "oklch" {
+                // Components: L C H — chroma is the 2nd component
+                // (parsed into `b`), hue the 3rd (`cthrid`).
+                let chroma: f32 = b;
+                let hue_deg: f32 = cthird.trim_end_matches("deg").parse().ok().unwrap_or(0.0);
+                let hr = hue_deg.to_radians();
+                (a, chroma * hr.cos(), chroma * hr.sin())
+            } else {
+                let c2: f32 = cthird.parse().ok()?;
+                (a, b, c2)
+            };
+            let l = l_val;
+            let l_ = l + 0.396_337_8 * ca + 0.215_803_8 * cb;
+            let m_ = l - 0.105_561_35 * ca - 0.063_854_17 * cb;
+            let s_ = l - 0.089_484_18 * ca - 1.291_485_5 * cb;
+            let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+            let r = 4.076_741_7 * l3 - 3.307_711_6 * m3 + 0.230_969_93 * s3;
+            let g = -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_4 * s3;
+            let bl = -0.004_196_09 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3;
+            Some(lin_to_color(r, g, bl))
+        }
+        "lab" | "lch" => {
+            // L: percent form was normalized to 0-1 above; lab scale
+            // is 0-100. Plain numbers >1 are already on 0-100 scale.
+            let lp = if a <= 1.0 { a * 100.0 } else { a };
+            let (la, lb) = if kind == "lch" {
+                let chroma: f32 = b;
+                let hue_deg: f32 = cthird.trim_end_matches("deg").parse().ok().unwrap_or(0.0);
+                let hr = hue_deg.to_radians();
+                (chroma * hr.cos(), chroma * hr.sin())
+            } else {
+                let c2: f32 = cthird.parse().ok()?;
+                (b, c2)
+            };
+            let fy = (lp + 16.0) / 116.0;
+            let fx = fy + la / 500.0;
+            let fz = fy - lb / 200.0;
+            let f = |t: f32| -> f32 {
+                if t > 6.0 / 29.0 {
+                    t * t * t
+                } else {
+                    3.0 * (6.0 / 29.0) * (6.0 / 29.0) * (t - 16.0 / 116.0)
+                }
+            };
+            // D65 white point.
+            let (xn, yn, zn) = (0.950_47f32, 1.0f32, 1.088_83f32);
+            let (x, y, z) = (xn * f(fx), yn * f(fy), zn * f(fz));
+            let r = 3.240_454_2 * x - 1.537_138_5 * y - 0.498_531_4 * z;
+            let g = -0.969_266 * x + 1.876_010_8 * y + 0.041_556 * z;
+            let bl = 0.055_643_4 * x - 0.204_025_9 * y + 1.057_225_2 * z;
+            Some(lin_to_color(r, g, bl))
+        }
+        _ => None,
+    }
+    .map(|mut c: Color| {
+        c.a = alpha8;
+        c
+    })
 }
 
 fn parse_alpha(p: &str) -> Option<f32> {
@@ -1513,6 +1665,34 @@ fn named_color(v: &str) -> Option<Color> {
         (255, 192, 203)
     } else if kw_eq(v, "brown") {
         (165, 42, 42)
+    } else if kw_eq(v, "slate") || kw_eq(v, "gray-500") {
+        (100, 116, 139)
+    } else if kw_eq(v, "darkgray") || kw_eq(v, "darkgrey") {
+        (169, 169, 169)
+    } else if kw_eq(v, "lightgray") || kw_eq(v, "lightgrey") {
+        (211, 211, 211)
+    } else if kw_eq(v, "dimgray") || kw_eq(v, "dimgrey") {
+        (105, 105, 105)
+    } else if kw_eq(v, "gold") {
+        (255, 215, 0)
+    } else if kw_eq(v, "violet") {
+        (238, 130, 238)
+    } else if kw_eq(v, "indigo") {
+        (75, 0, 130)
+    } else if kw_eq(v, "coral") {
+        (255, 127, 80)
+    } else if kw_eq(v, "salmon") {
+        (250, 128, 114)
+    } else if kw_eq(v, "khaki") {
+        (240, 230, 140)
+    } else if kw_eq(v, "beige") {
+        (245, 245, 220)
+    } else if kw_eq(v, "ivory") {
+        (255, 255, 240)
+    } else if kw_eq(v, "crimson") {
+        (220, 20, 60)
+    } else if kw_eq(v, "tomato") {
+        (255, 99, 71)
     } else if kw_eq(v, "transparent") {
         return Some(Color {
             r: 0,
@@ -2834,11 +3014,16 @@ fn parse_compound(text: &str) -> Option<Compound> {
                         pseudos.push(Pseudo::Has(parse_inner_compounds(inner_arg), child_only));
                     }
                     "empty" => pseudos.push(Pseudo::Empty),
+                    "open" => pseudos.push(Pseudo::Open),
+                    "popover-open" => pseudos.push(Pseudo::PopoverOpen),
+                    "checked" => pseudos.push(Pseudo::Checked),
+                    "disabled" => pseudos.push(Pseudo::Disabled),
+                    "enabled" => pseudos.push(Pseudo::Enabled),
                     "focus" | "focus-visible" | "focus-within" | "active" | "visited" | "link"
-                    | "target" | "enabled" | "disabled" | "checked" | "required" | "optional"
-                    | "read-only" | "read-write" | "placeholder-shown" | "autofill"
-                    | "user-valid" | "user-invalid" | "in-range" | "out-of-range"
-                    | "indeterminate" | "default" | "valid" | "invalid" => {
+                    | "target" | "required" | "optional" | "read-only" | "read-write"
+                    | "placeholder-shown" | "autofill" | "user-valid" | "user-invalid"
+                    | "in-range" | "out-of-range" | "indeterminate" | "default" | "valid"
+                    | "invalid" => {
                         // Dynamic/form-state pseudo-classes: never match
                         // statically (like Hover), but do not poison the
                         // compound. `:link` is included here because the
@@ -3459,15 +3644,17 @@ fn media_matches(
                             || (value.eq_ignore_ascii_case("no-preference")
                                 && contrast == ContrastPreference::NoPreference));
                 } else if feature.eq_ignore_ascii_case("hover") {
-                    // Touch-capable host with a fine pointer: `hover`
-                    // and `hover:hover`/`hover:fine` match; `none`
-                    // never does. Values fold ASCII case.
-                    ok = ok
-                        && (value.eq_ignore_ascii_case("hover")
-                            || value.eq_ignore_ascii_case("fine"));
-                } else if feature.eq_ignore_ascii_case("pointer")
-                    || feature.eq_ignore_ascii_case("any-pointer")
-                {
+                    // Touch-first phone host (ADR-006): primary input
+                    // cannot hover, so `(hover: none)` matches and
+                    // `(hover: hover)` does not — hover-only desktop
+                    // closures must not leak onto mobile (device-
+                    // verified GitHub menu bug). `any-hover` still
+                    // reports a hover-capable secondary pointer.
+                    ok = ok && value.eq_ignore_ascii_case("none");
+                } else if feature.eq_ignore_ascii_case("pointer") {
+                    // Primary pointer is coarse (touch) on phones.
+                    ok = ok && value.eq_ignore_ascii_case("coarse");
+                } else if feature.eq_ignore_ascii_case("any-pointer") {
                     ok = ok
                         && (value.eq_ignore_ascii_case("fine")
                             || value.eq_ignore_ascii_case("coarse"));
@@ -3557,7 +3744,7 @@ fn parse_media_length_px(value: &str) -> Option<f32> {
 /// - `(width)` — true when width > 0 (feature present and non-zero)
 /// - `(width <op> LEN)` / `(LEN <op> width)` — single comparison
 /// - `(LEN1 <op1> width <op2> LEN2)` — chained range
-/// - bare `(hover)` / `(pointer)` — true (fine pointer present)
+/// - bare `(hover)` / `(pointer)` — false on touch-first phones; `(any-hover)`/`(any-pointer)` true
 ///
 /// Anything else (including `>=` in the wrong direction that would
 /// invert, `>`/`>=` chains with three terms, unknown features)
@@ -3572,8 +3759,15 @@ fn media_range_condition_matches(cond: &str, viewport_width: u32) -> bool {
     // `(width)` matches when the width is non-zero. MW4 boolean
     // context for `prefers-*` never matches here (needs a value).
     let lower = c.to_ascii_lowercase();
-    if lower == "hover" || lower == "any-hover" || lower == "pointer" || lower == "any-pointer" {
+    if lower == "any-hover" || lower == "any-pointer" {
+        // A hover-capable / fine secondary pointer may exist.
         return true;
+    }
+    if lower == "hover" || lower == "pointer" {
+        // Primary pointer is touch (coarse, no hover) on phones:
+        // bare `(hover)`/`(pointer)` mean "primary can hover / is
+        // fine" per MQ4 boolean context — false here.
+        return false;
     }
     if lower == "width" {
         return viewport_width > 0;
@@ -3775,6 +3969,37 @@ fn compound_matches(doc: &Document, id: NodeId, compound: &Compound) -> bool {
             }
             Pseudo::Hover => return false, // no pointer in static compute
             Pseudo::Never => return false, // dynamic/form state, static compute
+            Pseudo::Open => {
+                if doc.get_attr(id, "open").is_none() {
+                    return false;
+                }
+            }
+            Pseudo::PopoverOpen => {
+                // Open popover: `popover` present AND open state.
+                // Static model has no popover stack; treat explicit
+                // `open` attr (or JS-set `data-popover-open`) as open.
+                if doc.get_attr(id, "popover").is_none()
+                    || (doc.get_attr(id, "open").is_none()
+                        && doc.get_attr(id, "data-popover-open").is_none())
+                {
+                    return false;
+                }
+            }
+            Pseudo::Checked => {
+                if doc.get_attr(id, "checked").is_none() {
+                    return false;
+                }
+            }
+            Pseudo::Disabled => {
+                if doc.get_attr(id, "disabled").is_none() {
+                    return false;
+                }
+            }
+            Pseudo::Enabled => {
+                if doc.get_attr(id, "disabled").is_some() {
+                    return false;
+                }
+            }
             Pseudo::Where(list) | Pseudo::Is(list) => {
                 if !list.iter().any(|inner| compound_matches(doc, id, inner)) {
                     return false;
@@ -4097,7 +4322,14 @@ fn apply_declaration(
             }
         }
         "color" => {
-            if let Some(c) = parse_color(value) {
+            let v = value.trim();
+            if v.eq_ignore_ascii_case("currentcolor")
+                || v.eq_ignore_ascii_case("inherit")
+                || v.eq_ignore_ascii_case("unset")
+            {
+                // currentColor/inherit/unset resolve to the inherited
+                // color already copied into style before winners.
+            } else if let Some(c) = parse_color(v) {
                 style.color = c;
             }
         }
@@ -4174,6 +4406,15 @@ fn apply_declaration(
                 style.visibility = "visible".to_string();
             } else if kw_eq(value, "hidden") {
                 style.visibility = "hidden".to_string();
+            }
+        }
+        "white-space" => {
+            let v = value.trim().to_ascii_lowercase();
+            if matches!(
+                v.as_str(),
+                "normal" | "nowrap" | "pre" | "pre-wrap" | "pre-line" | "break-spaces"
+            ) {
+                style.white_space = v;
             }
         }
         "width" => {
@@ -5318,6 +5559,7 @@ pub fn compute_styles(
             style.line_height = parent.line_height;
             style.text_align = parent.text_align.clone();
             style.visibility = parent.visibility.clone();
+            style.white_space = parent.white_space.clone();
             style.direction = parent.direction;
             style.underline = parent.underline;
             style.line_through = parent.line_through;
@@ -5448,6 +5690,18 @@ pub fn compute_styles(
             if let Some(bg) = doc.get_attr(id, "bgcolor").and_then(parse_color) {
                 style.background_color = bg;
             }
+        }
+        // UA force-hide (HTML spec: `hidden` and closed `popover`
+        // elements never render, regardless of author `display`):
+        // the UA-sheet rules above lose to any author display, which
+        // resurrected closed menus/dialogs on real sites. Attribute
+        // presence is authoritative here.
+        let force_hidden = doc.get_attr(id, "hidden").is_some()
+            || (doc.get_attr(id, "popover").is_some()
+                && doc.get_attr(id, "open").is_none()
+                && doc.get_attr(id, "data-popover-open").is_none());
+        if force_hidden {
+            style.display = Display::None;
         }
         computed.insert(id, style);
     }
@@ -7010,7 +7264,7 @@ mod tests {
         let css = parse_stylesheet(
             "@media (width >= 768px) { div { color: red; } } \
              @media (width < 48rem) { div { color: blue; } } \
-             @media (hover:hover) { div { background-color: #00ff00; } } \
+             @media (hover:none) { div { background-color: #00ff00; } } \
              @media (600px <= width < 900px) { div { font-size: 20px; } }",
             800,
         );
@@ -7025,6 +7279,48 @@ mod tests {
         assert_ne!(
             cs2.get(&div).expect("div").color,
             parse_color("red").expect("red")
+        );
+    }
+
+    #[test]
+    fn closeout3_css_fidelity() {
+        // display:contents parses; white-space nowrap stored.
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let css = parse_stylesheet(
+            "div { display: contents; white-space: nowrap; color: oklch(0.6 0.15 250); }",
+            393,
+        );
+        let cs = compute_styles(&doc, &css, 393);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.display, Display::Contents);
+        assert_eq!(st.white_space, "nowrap");
+        // oklch blue-ish: B dominant, non-black.
+        assert!(st.color.b > st.color.r, "oklch resolves: {st:?}");
+        assert!(st.color.r > 0 || st.color.g > 0 || st.color.b > 0);
+        // touch media semantics at phone width.
+        assert!(media_query_matches("(hover:none)", 393));
+        assert!(!media_query_matches("(hover:hover)", 393));
+        assert!(media_query_matches("(pointer:coarse)", 393));
+        // [hidden] force-hide survives author display:flex.
+        let (mut doc2, _b2, _x) = doc_with_div(vec![], "y");
+        let hidden_el = doc2
+            .append_element(
+                doc2.children_of(doc2.document_node())
+                    .first()
+                    .copied()
+                    .unwrap_or(doc2.document_node()),
+                "section",
+                vec![("hidden".into(), "".into()), ("class".into(), "m".into())],
+            )
+            .expect("section");
+        // Ensure section parented under html found above; force-hide
+        // is checked on the element itself regardless of tree place.
+        let css2 = parse_stylesheet(".m { display: flex; }", 393);
+        let cs2 = compute_styles(&doc2, &css2, 393);
+        assert_eq!(
+            cs2.get(&hidden_el).expect("section").display,
+            Display::None,
+            "hidden survives author display"
         );
     }
 
