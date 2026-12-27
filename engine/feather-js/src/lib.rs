@@ -1314,10 +1314,15 @@ impl JsEngine for BoaEngine {
         // and degrades forgivingly otherwise. eval_module_impl is
         // retained for the future loader-backed leg but MUST NOT be
         // called until a real SimpleModuleLoader is registered.
-        match self.eval_internal(&strip_module_syntax(script)) {
-            Ok(v) => Ok(v),
-            Err(classic_err) => Err(classic_err),
-        }
+        // Wrap in a function scope so sibling ES modules with
+        // top-level `const`/`let` declarations do not collide in
+        // Boa's shared classic global scope (device-verified GitHub:
+        // "duplicate lexical declaration at line 1, col 1").
+        // Leading/trailing newlines guard against trailing `//`
+        // comments swallowing the closing brace.
+        let stripped = strip_module_syntax(script);
+        let scoped = format!("(function(){{\n{stripped}\n}})();");
+        self.eval_internal(&scoped)
     }
 }
 
@@ -4811,6 +4816,12 @@ mod tests {
             .eval_module("export const z = 7; globalThis.__modz = z;")
             .expect("module eval");
         assert_eq!(engine.eval("globalThis.__modz").expect("modz"), "7");
+        // Sibling modules declaring the same top-level lexical binding
+        // must not collide (GitHub duplicate lexical declaration).
+        engine
+            .eval_module("export const z = 9; globalThis.__modz2 = z;//eof")
+            .expect("sibling module eval");
+        assert_eq!(engine.eval("globalThis.__modz2").expect("modz2"), "9");
     }
 
     use super::*;

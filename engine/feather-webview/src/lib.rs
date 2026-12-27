@@ -3129,7 +3129,7 @@ impl WebView {
             if self.javascript_enabled && !self.page_scripts.is_empty() {
                 use feather_js::JsEngine as _;
                 let viewport_w = self.css_viewport_width();
-                let viewport_h = self.size.1;
+                let viewport_h = self.css_viewport_height().round().max(1.0) as u32;
                 let density = self.density;
                 // Seed real window.location + viewport dimensions before
                 // page scripts execute (JSON-encoded strings prevent
@@ -6697,40 +6697,49 @@ fn collect_images(
         if !serialize_svg_node(doc, svg_id, &current_hex, root_wh, true, 0, &mut xml) {
             continue;
         }
-        if let Ok(data) = feather_paint::decode_svg(xml.as_bytes()) {
-            let iw = data.width as f32;
-            let ih = data.height as f32;
-            if let Some(style) = styles.get_mut(&svg_id) {
-                if style.display == feather_css::Display::Inline {
-                    style.display = feather_css::Display::InlineBlock;
+        match feather_paint::decode_svg(xml.as_bytes()) {
+            Ok(data) => {
+                let iw = data.width as f32;
+                let ih = data.height as f32;
+                if let Some(style) = styles.get_mut(&svg_id) {
+                    if style.display == feather_css::Display::Inline {
+                        style.display = feather_css::Display::InlineBlock;
+                    }
+                    let attr_w = doc
+                        .get_attr(svg_id, "width")
+                        .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+                        .filter(|v| v.is_finite() && *v > 0.0);
+                    let attr_h = doc
+                        .get_attr(svg_id, "height")
+                        .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+                        .filter(|v| v.is_finite() && *v > 0.0);
+                    if matches!(
+                        style.width,
+                        feather_css::Length::Auto | feather_css::Length::NoneKw
+                    ) {
+                        style.width = feather_css::Length::Px(attr_w.unwrap_or(iw));
+                    }
+                    if matches!(
+                        style.height,
+                        feather_css::Length::Auto | feather_css::Length::NoneKw
+                    ) {
+                        let h = match (attr_h, attr_w) {
+                            (Some(h), _) => h,
+                            (None, Some(w)) if iw > 0.0 => w * ih / iw,
+                            (None, _) => ih,
+                        };
+                        style.height = feather_css::Length::Px(h);
+                    }
                 }
-                let attr_w = doc
-                    .get_attr(svg_id, "width")
-                    .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
-                    .filter(|v| v.is_finite() && *v > 0.0);
-                let attr_h = doc
-                    .get_attr(svg_id, "height")
-                    .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
-                    .filter(|v| v.is_finite() && *v > 0.0);
-                if matches!(
-                    style.width,
-                    feather_css::Length::Auto | feather_css::Length::NoneKw
-                ) {
-                    style.width = feather_css::Length::Px(attr_w.unwrap_or(iw));
-                }
-                if matches!(
-                    style.height,
-                    feather_css::Length::Auto | feather_css::Length::NoneKw
-                ) {
-                    let h = match (attr_h, attr_w) {
-                        (Some(h), _) => h,
-                        (None, Some(w)) if iw > 0.0 => w * ih / iw,
-                        (None, _) => ih,
-                    };
-                    style.height = feather_css::Length::Px(h);
-                }
+                out.insert(svg_id, Arc::new(data));
             }
-            out.insert(svg_id, Arc::new(data));
+            Err(e) => {
+                tracing::warn!(
+                    target: "feather_webview",
+                    "inline svg decode failed (node={svg_id}, len={}): {e}",
+                    xml.len()
+                );
+            }
         }
     }
     out
