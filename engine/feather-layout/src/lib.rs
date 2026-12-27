@@ -1715,6 +1715,10 @@ struct FlexItem<'a> {
     /// Shrink floor (content-box): explicit min-width, else
     /// min-content (0 when min-width:0). See apply_flex_factors.
     min_floor: f32,
+    /// Anonymous text item payload (bare text child of a flex
+    /// container): the text node id/value drives Text-box emission
+    /// in the final row/column pass instead of layout_block.
+    text: Option<String>,
 }
 
 fn effective_align(container: &ComputedStyle, item: &ComputedStyle) -> AlignItems {
@@ -1724,6 +1728,68 @@ fn effective_align(container: &ComputedStyle, item: &ComputedStyle) -> AlignItem
         AlignSelf::FlexStart => AlignItems::FlexStart,
         AlignSelf::FlexEnd => AlignItems::FlexEnd,
         AlignSelf::Center => AlignItems::Center,
+    }
+}
+
+/// Anonymous flex text item box: single Text run at (x,y) sized to
+/// the item`s resolved main size (row: width=content_main, height=
+/// line height; column: width=cross, height by wrap at full width).
+fn flex_text_box(
+    item: &FlexItem<'_>,
+    text: &str,
+    x: f32,
+    y: f32,
+    cross_h: f32,
+    vertical: bool,
+) -> LayoutBox {
+    let st = item.style;
+    let line_h = feather_text::line_height_px(st.font_size, st.line_height);
+    let (w, h) = if vertical {
+        (item.cross_content_w.max(0.0), cross_h.max(0.0))
+    } else {
+        (item.content_main.max(0.0), line_h)
+    };
+    LayoutBox {
+        kind: BoxKind::Text,
+        rect: Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        },
+        children: Vec::new(),
+        node: item.id,
+        text: text.to_string(),
+        margin: (0.0, 0.0, 0.0, 0.0),
+        padding: (0.0, 0.0, 0.0, 0.0),
+        border: (0.0, 0.0, 0.0, 0.0),
+        border_color: (
+            Color::default(),
+            Color::default(),
+            Color::default(),
+            Color::default(),
+        ),
+        background: Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        },
+        color: st.color,
+        font_size: st.font_size,
+        bold: st.font_weight >= 600,
+        opacity: st.opacity.clamp(0.0, 1.0),
+        box_shadow: None,
+        visible: visibility_visible(st),
+        text_align: st.text_align.clone(),
+        transform: feather_css::Affine2::IDENTITY,
+        transform_origin: (0.5, 0.5),
+        direction: st.direction,
+        border_radius: 0.0,
+        overflow_hidden: false,
+        underline: st.underline,
+        line_through: st.line_through,
+        z_index: None,
     }
 }
 
@@ -2048,6 +2114,50 @@ fn layout_flex(
         let Ok(child) = doc.node(child_id) else {
             continue;
         };
+        if let NodeData::Text(raw) = &child.data {
+            // Anonymous flex items for bare text (closeout5): every
+            // non-whitespace run becomes a flex item with parent
+            // style. Whitespace-only text contributes nothing.
+            // (Spliced display:contents text lands here too.)
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let item_style: &ComputedStyle = parent_style;
+            let main_w = feather_text::measure_text(
+                trimmed,
+                item_style.font_size,
+                item_style.font_weight >= 600,
+            );
+            let line_h = feather_text::line_height_px(item_style.font_size, item_style.line_height);
+            let longest = trimmed
+                .split_whitespace()
+                .map(|w| {
+                    feather_text::measure_text(
+                        w,
+                        item_style.font_size,
+                        item_style.font_weight >= 600,
+                    )
+                })
+                .fold(0.0f32, f32::max);
+            items.push(FlexItem {
+                id: child_id,
+                style: item_style,
+                margin: (0.0, 0.0, 0.0, 0.0),
+                pad: (0.0, 0.0, 0.0, 0.0),
+                border: (0.0, 0.0, 0.0, 0.0),
+                content_main: if vertical { line_h } else { main_w },
+                outer_extra_main: 0.0,
+                grow: 0.0,
+                shrink: 1.0,
+                explicit_h: None,
+                cross_content_w: if vertical { content_w } else { main_w },
+                auto_width: true,
+                min_floor: if vertical { 0.0 } else { longest },
+                text: Some(trimmed.to_string()),
+            });
+            continue;
+        }
         if !matches!(child.data, NodeData::Element(_)) {
             continue;
         }
@@ -2120,6 +2230,7 @@ fn layout_flex(
                     cross_content_w,
                     auto_width,
                     min_floor,
+                    text: None,
                 };
                 let probe_style = compose_item_style(&probe_item, cross_content_w, None);
                 let probe = layout_block(
@@ -2178,6 +2289,7 @@ fn layout_flex(
             cross_content_w,
             auto_width,
             min_floor,
+            text: None,
         });
     }
     if reverse {
@@ -2308,6 +2420,13 @@ fn layout_flex_row(
         let mut probe_heights: Vec<f32> = Vec::with_capacity(line.len());
         for &i in line {
             let item = &items[i];
+            if item.text.is_some() {
+                probe_heights.push(feather_text::line_height_px(
+                    item.style.font_size,
+                    item.style.line_height,
+                ));
+                continue;
+            }
             let probe_style = compose_item_style(item, item.content_main, None);
             let probe = layout_block(
                 doc,
@@ -2355,17 +2474,21 @@ fn layout_flex_row(
                 AlignItems::Center => (line_cross - outer_h).max(0.0) / 2.0,
                 AlignItems::FlexEnd => (line_cross - outer_h).max(0.0),
             };
-            let b = layout_block(
-                doc,
-                styles,
-                item.id,
-                &final_style,
-                cursor_x,
-                line_y + cross_offset,
-                content_w,
-                viewport_h,
-                viewport_w,
-            );
+            let b = if let Some(txt) = &item.text {
+                flex_text_box(item, txt, cursor_x, line_y + cross_offset, 0.0, false)
+            } else {
+                layout_block(
+                    doc,
+                    styles,
+                    item.id,
+                    &final_style,
+                    cursor_x,
+                    line_y + cross_offset,
+                    content_w,
+                    viewport_h,
+                    viewport_w,
+                )
+            };
             cursor_x += outer_main_of(item) + gap + col_gap;
             children.push(b);
         }
@@ -2488,17 +2611,31 @@ fn layout_flex_column(
                 AlignItems::Center => (line_cross - outer_w).max(0.0) / 2.0,
                 AlignItems::FlexEnd => (line_cross - outer_w).max(0.0),
             };
-            let b = layout_block(
-                doc,
-                styles,
-                item.id,
-                &final_style,
-                line_x + cross_offset,
-                cursor_y,
-                content_w,
-                viewport_h,
-                viewport_w,
-            );
+            let b = if let Some(txt) = &item.text {
+                let mut text_item = item.clone();
+                text_item.cross_content_w = cross_w;
+                text_item.content_main = item.content_main;
+                flex_text_box(
+                    &text_item,
+                    txt,
+                    line_x + cross_offset,
+                    cursor_y,
+                    item.content_main,
+                    true,
+                )
+            } else {
+                layout_block(
+                    doc,
+                    styles,
+                    item.id,
+                    &final_style,
+                    line_x + cross_offset,
+                    cursor_y,
+                    content_w,
+                    viewport_h,
+                    viewport_w,
+                )
+            };
             cursor_y += outer_main_of(item) + gap_y + row_gap;
             children.push(b);
         }

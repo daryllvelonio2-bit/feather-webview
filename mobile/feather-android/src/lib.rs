@@ -279,7 +279,6 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeRender(
 /// cadence while a page is shown, so deferred hydration (React
 /// commits scheduled via setTimeout/rAF) lands without a reload.
 /// Returns tasks run (>=0) or a negative error code.
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativePumpTurn(
     mut _env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -297,7 +296,6 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativePumpTurn(
     })
 }
 
-#[unsafe(no_mangle)]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeDebugDump(
     mut env: JNIEnv<'_>,
@@ -326,6 +324,7 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeDebugDump(
         .unwrap_or(std::ptr::null_mut())
 }
 
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -495,7 +494,6 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetZoom(
 }
 
 #[unsafe(no_mangle)]
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativePresentScale(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -515,6 +513,7 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativePresentScale(
     result.unwrap_or(1.0)
 }
 
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeGetZoom(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
