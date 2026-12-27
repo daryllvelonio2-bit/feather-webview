@@ -64,6 +64,35 @@ fn jstring_to_string(env: &mut JNIEnv<'_>, value: jstring) -> Option<String> {
     Some(java_str.to_str().ok()?.to_owned())
 }
 
+#[cfg(target_os = "android")]
+fn install_panic_log_hook() {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(
+            prio: std::ffi::c_int,
+            tag: *const std::ffi::c_char,
+            text: *const std::ffi::c_char,
+        ) -> std::ffi::c_int;
+    }
+    ONCE.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let msg = format!("{info}");
+            if let Ok(cmsg) = std::ffi::CString::new(msg.replace('\0', "")) {
+                let tag = c"FeatherPanic";
+                // SAFETY: valid C strings passed to Android logcat sink.
+                unsafe {
+                    __android_log_write(6, tag.as_ptr(), cmsg.as_ptr());
+                }
+            }
+        }));
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+fn install_panic_log_hook() {}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeCreate(
     mut env: JNIEnv<'_>,
@@ -71,6 +100,7 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeCreate(
     width: jint,
     height: jint,
 ) -> jlong {
+    install_panic_log_hook();
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let size = (
             u32::try_from(width).unwrap_or(360),
