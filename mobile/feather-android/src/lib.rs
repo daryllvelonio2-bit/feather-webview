@@ -21,7 +21,7 @@ use jni::sys::{jbyteArray, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
 
 const MAX_CONSOLE_ENTRIES: usize = 200;
-const MAX_CONSOLE_CHARS: usize = 400;
+const MAX_CONSOLE_CHARS: usize = 1200;
 
 /// Wrap a [`WebView`] for JNI lifetime. Leaked intentionally: the Activity
 /// calls `nativeDestroy` exactly once; double-destroy is a no-op via the
