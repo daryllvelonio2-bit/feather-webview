@@ -209,6 +209,12 @@ pub fn build_paint_list_with_images(
         clip: Option<Rect>,
     ) {
         let opacity = inherited_opacity * b.opacity.clamp(0.0, 1.0);
+        // Fully transparent subtrees paint nothing (opacity:0 menus,
+        // closed dropdowns): skip the entire subtree. Children still
+        // multiply to 0 — correct per spec (opacity forms a group).
+        if opacity <= 0.0 {
+            return;
+        }
         // A9: pure translations keep the historical bounds-translation
         // path byte-identical. Any scale/rotate/skew component (own or
         // inherited) switches this subtree to one composed affine

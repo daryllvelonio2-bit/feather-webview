@@ -901,6 +901,23 @@ impl Loader {
             }
             out.insert(url, bytes);
         }
+        // Retry pass: any requested URL the parallel batch missed
+        // (thread error, TLS hiccup, CDN rate-limit on one chunk) gets
+        // one sequential retry through the full loader path — a
+        // single missing stylesheet (e.g. the header module sheet)
+        // must not silently drop its rules.
+        let missing: Vec<String> = urls
+            .iter()
+            .filter(|u| !out.contains_key(u.as_str()))
+            .cloned()
+            .collect();
+        for raw in missing {
+            if let Ok(resp) = self.get_for_top_site(&raw, top_url, &[]) {
+                if resp.body.len() as u64 <= max_bytes {
+                    out.insert(raw, resp.body);
+                }
+            }
+        }
         out
     }
 
