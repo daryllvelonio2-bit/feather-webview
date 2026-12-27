@@ -481,6 +481,31 @@ fn consume_module_stmt(rest: &str, is_export: bool) -> (usize, &str) {
     (i, payload)
 }
 
+/// Remove top-level `import ...` declaration lines only (exports
+/// preserved). Companion to [`strip_module_syntax`] for the module
+/// parse path, where `export` is legal but unresolvable `import`
+/// specifiers panic Boa's linker (no module loader registered).
+fn strip_import_declarations(script: &str) -> String {
+    let mut out = String::with_capacity(script.len());
+    for line in script.lines() {
+        let trimmed = line.trim_start();
+        let low = trimmed.to_ascii_lowercase();
+        let is_import = low.starts_with("import ")
+            || low.starts_with("import\t")
+            || low.starts_with("import\'")
+            || low.starts_with("import\"")
+            || low.starts_with("import{")
+            || low.starts_with("import*");
+        if is_import {
+            out.push('\n');
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// The scripting engine behind which Boa (MVP) or a future VM sits.
 pub trait JsEngine {
     /// Evaluate `script`, returning its completion value as JSON text.
@@ -1101,9 +1126,15 @@ impl BoaEngine {
         ACTIVE_BRIDGE.with(|cell| {
             *cell.borrow_mut() = Some(Arc::clone(&self.bridge));
         });
+        // Pre-strip `import` declarations: this engine has no module
+        // loader, and Boa's linker panics on unresolvable specifiers
+        // (release panic=abort => SIGABRT). Exports stay (legal module
+        // syntax the parser accepts).
+        let stripped_imports = strip_import_declarations(script);
+        let effective: &str = &stripped_imports;
         let result = (|| -> Result<String, Error> {
             let module = boa_engine::module::Module::parse(
-                boa_engine::Source::from_bytes(script),
+                boa_engine::Source::from_bytes(effective),
                 None,
                 context,
             )
@@ -1157,9 +1188,20 @@ impl JsEngine for BoaEngine {
     }
 
     fn eval_module(&mut self, script: &str) -> Result<String, Error> {
-        match self.eval_module_impl(script) {
-            Ok(v) => Ok(v),
-            Err(module_err) => {
+        // Guard the module path: Boa's module loader panics
+        // (`no entry found for key`) when scripts import specifiers
+        // with no registered loader instead of returning Err — and
+        // the release profile's panic=abort turns that into SIGABRT
+        // (device-verified on github.com, engine thread crash).
+        // catch_unwind contains it in unwind profiles; scripts with
+        // external imports are pre-stripped so the loader never sees
+        // unresolvable specifiers in the first place.
+        let guarded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.eval_module_impl(script)
+        }));
+        match guarded {
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(module_err)) => {
                 // Fallback: many production bundles are already
                 // transpiled to import-free payloads with a few
                 // residual export statements. Strip top-level
@@ -1174,6 +1216,12 @@ impl JsEngine for BoaEngine {
                 } else {
                     Err(module_err)
                 }
+            }
+            Err(_panic) => {
+                // Module loader panicked on unresolvable imports:
+                // classic-eval the import-stripped source.
+                let stripped = strip_module_syntax(script);
+                self.eval_internal(&stripped)
             }
         }
     }
