@@ -212,7 +212,13 @@ pub fn build_paint_list_with_images(
         // Fully transparent subtrees paint nothing (opacity:0 menus,
         // closed dropdowns): skip the entire subtree. Children still
         // multiply to 0 — correct per spec (opacity forms a group).
+        // visibility:hidden + opacity:0 together also prune (closed
+        // mobile menus whose text was lifted into an ancestor run —
+        // CSS2.1 visible-descendant re-show is handled at layout).
         if opacity <= 0.0 {
+            return;
+        }
+        if !b.visible && inherited_opacity <= 0.0 {
             return;
         }
         // A9: pure translations keep the historical bounds-translation
