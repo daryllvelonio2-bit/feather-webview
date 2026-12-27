@@ -1188,20 +1188,29 @@ impl JsEngine for BoaEngine {
     }
 
     fn eval_module(&mut self, script: &str) -> Result<String, Error> {
-        // Guard the module path: Boa's module loader panics
-        // (`no entry found for key`) when scripts import specifiers
-        // with no registered loader instead of returning Err — and
-        // the release profile's panic=abort turns that into SIGABRT
-        // (device-verified on github.com, engine thread crash).
-        // catch_unwind contains it in unwind profiles; scripts with
-        // external imports are pre-stripped so the loader never sees
-        // unresolvable specifiers in the first place.
-        let guarded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.eval_module_impl(script)
-        }));
-        match guarded {
-            Ok(Ok(v)) => Ok(v),
-            Ok(Err(module_err)) => {
+        // SAFETY (device-verified crash, github.com): Boa 0.21's
+        // module machinery (parse/link/evaluate) PANICS with
+        // 'no entry found for key' on production bundles even after
+        // import pre-stripping — and release panic=abort turns any
+        // panic into SIGABRT on the engine thread. catch_unwind is
+        // inert under panic=abort. The only safe path is classic
+        // evaluation of the import/export-stripped source, which
+        // executes self-contained bundles (the overwhelmingly common
+        // Vite/Rollup shape, where bundlers already rewired imports)
+        // and degrades forgivingly otherwise. eval_module_impl is
+        // retained for the future loader-backed leg but MUST NOT be
+        // called until a real SimpleModuleLoader is registered.
+        match self.eval_internal(&strip_module_syntax(script)) {
+            Ok(v) => Ok(v),
+            Err(classic_err) => Err(classic_err),
+        }
+    }
+
+    #[allow(dead_code)]
+    fn eval_module_legacy(&mut self, script: &str) -> Result<String, Error> {
+        match self.eval_module_impl(script) {
+            Ok(v) => Ok(v),
+            Err(module_err) => {
                 // Fallback: many production bundles are already
                 // transpiled to import-free payloads with a few
                 // residual export statements. Strip top-level
@@ -1216,12 +1225,6 @@ impl JsEngine for BoaEngine {
                 } else {
                     Err(module_err)
                 }
-            }
-            Err(_panic) => {
-                // Module loader panicked on unresolvable imports:
-                // classic-eval the import-stripped source.
-                let stripped = strip_module_syntax(script);
-                self.eval_internal(&stripped)
             }
         }
     }
