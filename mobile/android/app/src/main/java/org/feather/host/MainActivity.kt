@@ -2056,7 +2056,12 @@ class MainActivity : Activity() {
     override fun onPause() {
         savePrefs()
         super.onPause()
-        activeTab?.let { if (it.handle != 0L) nativeSetPaused(it.handle, 1) }
+        // Deliberately do NOT pause the engine here: on a screen-off
+        // virtual display (scrcpy --new-display, physical screen off)
+        // onResume may never fire while the activity stays STOPPED,
+        // and a latched engine pause blanked every frame. The engine
+        // paused flag remains available via nativeSetPaused for hosts
+        // that manage their own lifecycle; default stays unpaused.
     }
 
     override fun onResume() {

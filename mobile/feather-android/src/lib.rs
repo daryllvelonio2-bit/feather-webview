@@ -285,9 +285,10 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativePumpTurn(
         let Some(webview) = state.webview.as_mut() else {
             return -1;
         };
-        if webview.is_paused() {
-            return 0;
-        }
+        // No paused gate: screen-off/paused activities on virtual
+        // displays (scrcpy --new-display with physical screen off)
+        // still host-drive turns; pausing is host CPU policy, not an
+        // engine correctness gate. run_event_loop_turn is bounded.
         webview.run_event_loop_turn() as jint
     })
 }
@@ -302,9 +303,10 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeRenderInto(
         let Some(webview) = state.webview.as_ref() else {
             return -1;
         };
-        if webview.is_paused() {
-            return -4;
-        }
+        // Paused renders still paint the current document (screen-off
+        // virtual-display verification + backgrounded hosts): the
+        // engine paused flag is advisory CPU policy for the HOST,
+        // never a blank-frame gate. See WebView::set_paused.
         let (_w, _h, rgba) = webview.render_offscreen();
         // Copy into the host buffer; truncation is reported, not UB.
         let cur = env.get_array_length(&out).unwrap_or(0);
