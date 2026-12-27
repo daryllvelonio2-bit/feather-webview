@@ -851,8 +851,91 @@ fn layout_block_ctx(
         BoxKind::Block
     };
     let mut children: Vec<LayoutBox> = Vec::new();
+    let is_select = doc.tag_name(id).eq_ignore_ascii_case("select");
 
-    let content_h = if is_flex {
+    let content_h = if is_select {
+        // Render only the selected option (or first option) plus a
+        // dropdown glyph instead of stacking every <option> on screen
+        // (fixes Wikipedia's language picker overflow).
+        let mut first_opt: Option<String> = None;
+        let mut selected_opt: Option<String> = None;
+        for &cid in doc.children_of(id) {
+            if doc.tag_name(cid).eq_ignore_ascii_case("option") {
+                let txt = doc.text_content(cid).trim().to_string();
+                if first_opt.is_none() && !txt.is_empty() {
+                    first_opt = Some(txt.clone());
+                }
+                if doc.get_attr(cid, "selected").is_some() && !txt.is_empty() {
+                    selected_opt = Some(txt);
+                    break;
+                }
+            } else if doc.tag_name(cid).eq_ignore_ascii_case("optgroup") {
+                for &gc in doc.children_of(cid) {
+                    if doc.tag_name(gc).eq_ignore_ascii_case("option") {
+                        let txt = doc.text_content(gc).trim().to_string();
+                        if first_opt.is_none() && !txt.is_empty() {
+                            first_opt = Some(txt.clone());
+                        }
+                        if doc.get_attr(gc, "selected").is_some() && !txt.is_empty() {
+                            selected_opt = Some(txt);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let label = selected_opt.or(first_opt).unwrap_or_default();
+        let display_text = if label.is_empty() {
+            "▾".to_string()
+        } else {
+            format!("{label} ▾")
+        };
+        let lh = feather_text::line_height_px(style.font_size, style.line_height);
+        let tw = feather_text::measure_text(&display_text, style.font_size, false);
+        children.push(LayoutBox {
+            kind: BoxKind::Text,
+            rect: Rect {
+                x: content_x,
+                y: content_y,
+                width: tw.min(content_w.max(tw)),
+                height: lh,
+            },
+            children: Vec::new(),
+            node: id,
+            text: display_text,
+            margin: (0.0, 0.0, 0.0, 0.0),
+            padding: (0.0, 0.0, 0.0, 0.0),
+            border: (0.0, 0.0, 0.0, 0.0),
+            border_color: (
+                Color::default(),
+                Color::default(),
+                Color::default(),
+                Color::default(),
+            ),
+            background: Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+            color: style.color,
+            font_size: style.font_size,
+            bold: false,
+            opacity: style.opacity.clamp(0.0, 1.0),
+            box_shadow: None,
+            visible: visibility_visible(style),
+            text_align: style.text_align.clone(),
+            transform: feather_css::Affine2::IDENTITY,
+            transform_origin: (0.5, 0.5),
+            direction: style.direction,
+            border_radius: 0.0,
+            overflow_hidden: false,
+            underline: false,
+            line_through: false,
+            z_index: None,
+        });
+        lh
+    } else if is_flex {
         layout_flex(
             doc,
             styles,
@@ -1691,6 +1774,10 @@ fn layout_block_children(
                                 || el.tag.eq_ignore_ascii_case("svg")
                                 || el.tag.eq_ignore_ascii_case("defs")
                                 || el.tag.eq_ignore_ascii_case("symbol")
+                                || el.tag.eq_ignore_ascii_case("select")
+                                || el.tag.eq_ignore_ascii_case("option")
+                                || el.tag.eq_ignore_ascii_case("optgroup")
+                                || el.tag.eq_ignore_ascii_case("datalist")
                             {
                                 return 0;
                             }
@@ -2862,6 +2949,32 @@ mod tests {
             return Some(b);
         }
         b.children.iter().find_map(|c| find(c, tag, doc))
+    }
+
+    #[test]
+    fn select_renders_only_selected_option() {
+        let html = "<select><option>Afrikaans</option><option selected>English</option><option>Shqip</option></select>";
+        let (_doc, lay) = build(html, "select { display: inline-block; }");
+        fn collect(b: &LayoutBox, out: &mut Vec<String>) {
+            if b.kind == BoxKind::Text {
+                out.push(b.text.clone());
+            }
+            for c in &b.children {
+                collect(c, out);
+            }
+        }
+        let mut texts = Vec::new();
+        collect(&lay.root, &mut texts);
+        assert!(
+            texts.iter().any(|t| t.contains("English")),
+            "selected option missing: {texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.contains("Afrikaans") || t.contains("Shqip")),
+            "unselected options leaked: {texts:?}"
+        );
     }
 
     #[test]

@@ -6262,6 +6262,218 @@ fn collect_images(
         &mut gathered,
     );
 
+    // Inline `<svg>` rasterization (Google wordmark/icons, GitHub
+    // octicons, Wikipedia/ChatGPT/Gemini/YouTube UI icons): serialize
+    // visible inline `<svg>` subtrees and decode via resvg (already
+    // enabled on feather-paint). Promote inline display to inline-block
+    // so layout emits a box that PaintOp::Image draws into.
+    const MAX_INLINE_SVGS: usize = 60;
+    const MAX_INLINE_SVG_BYTES: usize = 64 * 1024;
+    fn svg_attr_name(name: &str) -> &str {
+        match name {
+            "viewbox" => "viewBox",
+            "preserveaspectratio" => "preserveAspectRatio",
+            "gradientunits" => "gradientUnits",
+            "gradienttransform" => "gradientTransform",
+            "clippathunits" => "clipPathUnits",
+            "patternunits" => "patternUnits",
+            "patterntransform" => "patternTransform",
+            "spreadmethod" => "spreadMethod",
+            "stddeviation" => "stdDeviation",
+            "maskunits" => "maskUnits",
+            "maskcontentunits" => "maskContentUnits",
+            "filterunits" => "filterUnits",
+            "primitiveunits" => "primitiveUnits",
+            "markerwidth" => "markerWidth",
+            "markerheight" => "markerHeight",
+            "refx" => "refX",
+            "refy" => "refY",
+            "textlength" => "textLength",
+            "lengthadjust" => "lengthAdjust",
+            "startoffset" => "startOffset",
+            other => other,
+        }
+    }
+    fn svg_tag_name(name: &str) -> &str {
+        match name {
+            "lineargradient" => "linearGradient",
+            "radialgradient" => "radialGradient",
+            "clippath" => "clipPath",
+            "textpath" => "textPath",
+            "foreignobject" => "foreignObject",
+            "fegaussianblur" => "feGaussianBlur",
+            "fecolormatrix" => "feColorMatrix",
+            "feoffset" => "feOffset",
+            "feblend" => "feBlend",
+            "fecomposite" => "feComposite",
+            "feflood" => "feFlood",
+            "femerge" => "feMerge",
+            "femergenode" => "feMergeNode",
+            "fecomponenttransfer" => "feComponentTransfer",
+            other => other,
+        }
+    }
+    fn xml_escape_into(out: &mut String, s: &str, is_attr: bool) {
+        for ch in s.chars() {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' if is_attr => out.push_str("&quot;"),
+                other => out.push(other),
+            }
+        }
+    }
+    fn sanitize_svg_attr(raw: &str, current_hex: &str, is_style: bool) -> String {
+        let mut val = raw.to_string();
+        if val.contains("currentColor") || val.contains("currentcolor") {
+            let mut out = String::with_capacity(val.len());
+            let low = val.to_ascii_lowercase();
+            let mut i = 0usize;
+            while let Some(pos) = low[i..].find("currentcolor") {
+                out.push_str(&val[i..i + pos]);
+                out.push_str(current_hex);
+                i += pos + 12;
+            }
+            out.push_str(&val[i..]);
+            val = out;
+        }
+        if is_style && val.contains("var(") {
+            let kept: Vec<&str> = val
+                .split(';')
+                .filter(|decl| !decl.contains("var("))
+                .collect();
+            val = kept.join(";");
+        } else if val.trim_start().starts_with("var(") {
+            return String::new();
+        }
+        val
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn serialize_svg_node(
+        doc: &feather_dom::Document,
+        id: feather_dom::NodeId,
+        current_hex: &str,
+        root_wh: Option<(f32, f32)>,
+        is_root: bool,
+        depth: usize,
+        out: &mut String,
+    ) -> bool {
+        if depth > 24 || out.len() > MAX_INLINE_SVG_BYTES {
+            return false;
+        }
+        let Ok(node) = doc.node(id) else {
+            return true;
+        };
+        match &node.data {
+            feather_dom::NodeData::Text(t) => {
+                xml_escape_into(out, t, false);
+                true
+            }
+            feather_dom::NodeData::Element(el) => {
+                let tag = svg_tag_name(&el.tag);
+                if tag.eq_ignore_ascii_case("script")
+                    || tag.eq_ignore_ascii_case("style")
+                    || tag.eq_ignore_ascii_case("foreignObject")
+                {
+                    return true;
+                }
+                out.push('<');
+                out.push_str(tag);
+                let mut has_xmlns = false;
+                let mut has_w = false;
+                let mut has_h = false;
+                for (k, v) in &el.attrs {
+                    let ak = svg_attr_name(k);
+                    if ak == "xmlns" {
+                        has_xmlns = true;
+                    } else if ak == "width" {
+                        has_w = true;
+                    } else if ak == "height" {
+                        has_h = true;
+                    }
+                    let sv = sanitize_svg_attr(v, current_hex, ak == "style");
+                    if sv.is_empty() && v.contains("var(") {
+                        continue;
+                    }
+                    out.push(' ');
+                    out.push_str(ak);
+                    out.push_str("=\"");
+                    xml_escape_into(out, &sv, true);
+                    out.push('"');
+                }
+                if is_root {
+                    if !has_xmlns {
+                        out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
+                    }
+                    if let Some((w, h)) = root_wh {
+                        if !has_w && w > 0.0 {
+                            out.push_str(&format!(" width=\"{w}\""));
+                        }
+                        if !has_h && h > 0.0 {
+                            out.push_str(&format!(" height=\"{h}\""));
+                        }
+                    }
+                }
+                let children = doc.children_of(id);
+                if children.is_empty() {
+                    out.push_str("/>");
+                } else {
+                    out.push('>');
+                    for &c in children {
+                        if !serialize_svg_node(doc, c, current_hex, None, false, depth + 1, out) {
+                            return false;
+                        }
+                    }
+                    out.push_str("</");
+                    out.push_str(tag);
+                    out.push('>');
+                }
+                true
+            }
+            _ => true,
+        }
+    }
+    fn gather_inline_svgs(
+        doc: &feather_dom::Document,
+        id: feather_dom::NodeId,
+        styles: &HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+        in_hidden: bool,
+        out: &mut Vec<feather_dom::NodeId>,
+    ) {
+        if out.len() >= MAX_INLINE_SVGS {
+            return;
+        }
+        let st = styles.get(&id);
+        let hidden = in_hidden
+            || st.is_some_and(|s| {
+                s.display == feather_css::Display::None
+                    || s.visibility.eq_ignore_ascii_case("hidden")
+                    || s.opacity <= 0.0
+            })
+            || doc.get_attr(id, "hidden").is_some();
+        if hidden {
+            return;
+        }
+        let tag = doc.tag_name(id);
+        if tag.eq_ignore_ascii_case("svg") {
+            let w0 = doc.get_attr(id, "width").map(|v| v.trim()) == Some("0");
+            let h0 = doc.get_attr(id, "height").map(|v| v.trim()) == Some("0");
+            if !w0 && !h0 {
+                out.push(id);
+            }
+            return;
+        }
+        if tag.eq_ignore_ascii_case("defs") || tag.eq_ignore_ascii_case("symbol") {
+            return;
+        }
+        for &c in doc.children_of(id) {
+            gather_inline_svgs(doc, c, styles, hidden, out);
+        }
+    }
+    let mut inline_svgs: Vec<feather_dom::NodeId> = Vec::new();
+    gather_inline_svgs(doc, doc.document_node(), styles, false, &mut inline_svgs);
+
     // Batch-fetch through the loader in parallel (stylesheets/scripts
     // pattern). data:/protocol/file refs go through
     // `fetch_subresource` individually below.
@@ -6394,6 +6606,73 @@ fn collect_images(
                 }
                 out.insert(*id, Arc::new(data));
             }
+        }
+    }
+    for svg_id in inline_svgs {
+        if out.contains_key(&svg_id) {
+            continue;
+        }
+        let (current_hex, root_wh) = match styles.get(&svg_id) {
+            Some(s) => {
+                let c = s.color;
+                let hex = format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+                let cw = match s.width {
+                    feather_css::Length::Px(px) if px > 0.0 => px,
+                    _ => 0.0,
+                };
+                let ch = match s.height {
+                    feather_css::Length::Px(px) if px > 0.0 => px,
+                    _ => 0.0,
+                };
+                (
+                    hex,
+                    if cw > 0.0 && ch > 0.0 {
+                        Some((cw, ch))
+                    } else {
+                        None
+                    },
+                )
+            }
+            None => ("#000000".to_string(), None),
+        };
+        let mut xml = String::new();
+        if !serialize_svg_node(doc, svg_id, &current_hex, root_wh, true, 0, &mut xml) {
+            continue;
+        }
+        if let Ok(data) = feather_paint::decode_svg(xml.as_bytes()) {
+            let iw = data.width as f32;
+            let ih = data.height as f32;
+            if let Some(style) = styles.get_mut(&svg_id) {
+                if style.display == feather_css::Display::Inline {
+                    style.display = feather_css::Display::InlineBlock;
+                }
+                let attr_w = doc
+                    .get_attr(svg_id, "width")
+                    .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0);
+                let attr_h = doc
+                    .get_attr(svg_id, "height")
+                    .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0);
+                if matches!(
+                    style.width,
+                    feather_css::Length::Auto | feather_css::Length::NoneKw
+                ) {
+                    style.width = feather_css::Length::Px(attr_w.unwrap_or(iw));
+                }
+                if matches!(
+                    style.height,
+                    feather_css::Length::Auto | feather_css::Length::NoneKw
+                ) {
+                    let h = match (attr_h, attr_w) {
+                        (Some(h), _) => h,
+                        (None, Some(w)) if iw > 0.0 => w * ih / iw,
+                        (None, _) => ih,
+                    };
+                    style.height = feather_css::Length::Px(h);
+                }
+            }
+            out.insert(svg_id, Arc::new(data));
         }
     }
     out
