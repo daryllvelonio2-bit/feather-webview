@@ -376,6 +376,31 @@ const EXECUTABLE_EXTENSIONS: &[&str] = &[
 /// prefix slice is byte-identical to the old
 /// `value.to_ascii_lowercase().starts_with(prefix)` for ASCII
 /// prefixes, which every call site here uses.
+fn display_css_name(d: feather_css::Display) -> String {
+    match d {
+        feather_css::Display::None => "none".to_string(),
+        feather_css::Display::Block => "block".to_string(),
+        feather_css::Display::Inline => "inline".to_string(),
+        feather_css::Display::InlineBlock => "inline-block".to_string(),
+        feather_css::Display::Flex => "flex".to_string(),
+        feather_css::Display::InlineFlex => "inline-flex".to_string(),
+        feather_css::Display::Grid => "grid".to_string(),
+        feather_css::Display::InlineGrid => "inline-grid".to_string(),
+        feather_css::Display::Table => "table".to_string(),
+        feather_css::Display::TableRow => "table-row".to_string(),
+        feather_css::Display::TableCell => "table-cell".to_string(),
+        feather_css::Display::Contents => "contents".to_string(),
+    }
+}
+
+fn rgb_css(c: feather_css::Color) -> String {
+    if c.a == 255 {
+        format!("rgb({}, {}, {})", c.r, c.g, c.b)
+    } else {
+        format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, c.a as f32 / 255.0)
+    }
+}
+
 fn starts_with_ignore_case(value: &str, prefix: &str) -> bool {
     value.len() >= prefix.len() && value[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
@@ -3119,6 +3144,26 @@ impl WebView {
                 // Bridge the freshly parsed document so scripts see
                 // the page (mutation reflects in layout/paint, FR-B2).
                 let bridge_doc = doc.clone_without_listeners();
+                // Closeout3 seeds computed BEFORE the engine borrow
+                // (plain values; css_viewport_width borrows &self).
+                let seed_media_w = self.css_viewport_width();
+                let seed_dark = self.color_scheme == feather_css::ColorScheme::Dark;
+                let seed_computed: std::collections::HashMap<u64, Vec<(String, String)>> = self
+                    .styles
+                    .iter()
+                    .map(|(&nid, st)| {
+                        (
+                            nid as u64,
+                            vec![
+                                ("display".to_string(), display_css_name(st.display)),
+                                ("visibility".to_string(), st.visibility.clone()),
+                                ("opacity".to_string(), st.opacity.to_string()),
+                                ("color".to_string(), rgb_css(st.color)),
+                                ("background-color".to_string(), rgb_css(st.background_color)),
+                            ],
+                        )
+                    })
+                    .collect();
                 let engine = self
                     .js_engine
                     .get_or_insert_with(feather_js::BoaEngine::new);
@@ -3129,6 +3174,14 @@ impl WebView {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .set_document(bridge_doc);
+                // Closeout3: seed matchMedia width/scheme + computed
+                // snapshot so hydration probes answer correctly.
+                {
+                    let bridge_arc = engine.bridge();
+                    let guard = bridge_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.set_media_state(seed_media_w, seed_dark);
+                    guard.set_computed_styles(seed_computed);
+                }
                 engine
                     .bridge()
                     .lock()

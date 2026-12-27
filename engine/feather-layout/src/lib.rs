@@ -620,6 +620,70 @@ fn layout_out_of_flow(
 /// already propagates the inherited value, so this is just the
 /// canonical check (case-insensitive; apply_declaration stores
 /// lowercase, but be defensive).
+fn txt_of(n: &feather_dom::Node) -> String {
+    match &n.data {
+        NodeData::Text(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Text-collection alias used by the display:contents path (mirrors
+/// the inline collector semantics: skips display:none/visibility
+/// hidden subtrees, joins with single spaces).
+fn append_visible_text_pub(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    id: NodeId,
+    out: &mut String,
+) -> usize {
+    let Ok(node) = doc.node(id) else {
+        return 0;
+    };
+    if let NodeData::Text(txt) = &node.data {
+        let trimmed = txt.trim();
+        if trimmed.is_empty() {
+            return 0;
+        }
+        let starts_punct = trimmed.starts_with([
+            ',', '.', ':', ';', '!', '?', ')', ']', '}', '%', '\u{2019}', '\u{201D}',
+        ]);
+        let ends_opener = out.ends_with([' ', '(', '[', '{', '\u{2018}', '\u{201C}', '-', '/']);
+        if !out.is_empty() && !starts_punct && !ends_opener {
+            out.push(' ');
+        }
+        let before = out.len();
+        out.push_str(trimmed);
+        return out.len() - before;
+    }
+    if let NodeData::Element(el) = &node.data {
+        if el.tag.eq_ignore_ascii_case("script")
+            || el.tag.eq_ignore_ascii_case("style")
+            || el.tag.eq_ignore_ascii_case("template")
+            || el.tag.eq_ignore_ascii_case("head")
+            || el.tag.eq_ignore_ascii_case("title")
+        {
+            return 0;
+        }
+        if styles.get(&id).is_some_and(|s| s.display == Display::None) {
+            return 0;
+        }
+        if styles.get(&id).is_some_and(|s| !visibility_visible(s)) {
+            let mut added = 0usize;
+            for &c in doc.children_of(id) {
+                if matches!(doc.node(c).map(|n| &n.data), Ok(NodeData::Element(_))) {
+                    added += append_visible_text_pub(doc, styles, c, out);
+                }
+            }
+            return added;
+        }
+    }
+    let mut added = 0usize;
+    for &c in doc.children_of(id) {
+        added += append_visible_text_pub(doc, styles, c, out);
+    }
+    added
+}
+
 fn visibility_visible(style: &ComputedStyle) -> bool {
     !style.visibility.eq_ignore_ascii_case("hidden")
 }
@@ -1043,12 +1107,26 @@ fn layout_block_children(
             // legacy loop trimmed the remainder and consumed
             // `line.text.len()` bytes; the normalized fallback
             // reproduces the legacy single-space join exactly.
-            let Some((line_text, line_w, exact)) = feather_text::wrap_first_line(
+            let nowrap = matches!(
+                parent_style.white_space.as_str(),
+                "nowrap" | "pre" | "pre-wrap"
+            );
+            let whole_w = feather_text::measure_text(
                 remaining,
                 parent_style.font_size,
                 parent_style.font_weight >= 600,
-                avail,
-            ) else {
+            );
+            let wrapped = if nowrap {
+                Some((remaining, whole_w, true))
+            } else {
+                feather_text::wrap_first_line(
+                    remaining,
+                    parent_style.font_size,
+                    parent_style.font_weight >= 600,
+                    avail,
+                )
+            };
+            let Some((line_text, line_w, exact)) = wrapped else {
                 break;
             };
             if line_text.is_empty() {
@@ -1183,6 +1261,48 @@ fn layout_block_children(
                 let default_style = ComputedStyle::default();
                 let child_ref = styles.get(&child_id).unwrap_or(&default_style);
                 if child_ref.display == Display::None {
+                    continue;
+                }
+                if child_ref.display == Display::Contents {
+                    // display:contents generates no box: children join
+                    // this flow directly (Primer/React wrappers).
+                    for &grandchild in doc.children_of(child_id) {
+                        if let Ok(gn) = doc.node(grandchild) {
+                            if matches!(gn.data, NodeData::Text(_)) {
+                                let txt = txt_of(gn);
+                                let tt = txt.trim();
+                                if !tt.is_empty() {
+                                    let starts_punct = tt.starts_with([
+                                        ',', '.', ':', ';', '!', '?', ')', ']', '}', '%',
+                                        '\u{2019}', '\u{201D}',
+                                    ]);
+                                    let ends_opener = inline_text.ends_with([
+                                        ' ', '(', '[', '{', '\u{2018}', '\u{201C}', '-', '/',
+                                    ]);
+                                    if !inline_text.is_empty() && !starts_punct && !ends_opener {
+                                        inline_text.push(' ');
+                                    }
+                                    inline_text.push_str(tt);
+                                    if inline_node.is_none() {
+                                        inline_node = Some(child_id);
+                                    }
+                                }
+                            } else if matches!(gn.data, NodeData::Element(_)) {
+                                // Recurse via a synthetic single-child
+                                // pass: push through the same inline
+                                // text collector used below.
+                                let _ = append_visible_text_pub(
+                                    doc,
+                                    styles,
+                                    grandchild,
+                                    &mut inline_text,
+                                );
+                                if inline_node.is_none() {
+                                    inline_node = Some(child_id);
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
                 let cm = margins(child_ref, content_w, viewport_h, viewport_w);

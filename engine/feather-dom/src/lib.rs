@@ -444,6 +444,141 @@ impl Document {
         true
     }
 
+    /// Remove `child` from its parent (detach). Bumps version.
+    /// Returns false for stale ids / document node.
+    pub fn remove_child(&mut self, child: NodeId) -> bool {
+        if child == self.document_node() || self.node(child).is_err() {
+            return false;
+        }
+        let Some(parent) = self.parent_of(child) else {
+            return false;
+        };
+        if let Ok(parent_node) = self.node_mut(parent) {
+            parent_node.children.retain(|c| *c != child);
+        }
+        if let Ok(child_node) = self.node_mut(child) {
+            child_node.parent = None;
+        }
+        self.version = self.version.wrapping_add(1);
+        true
+    }
+
+    /// Insert `child` under `parent` before `reference` (None = append).
+    /// Detaches from any previous parent first (DOM move semantics).
+    /// Cycle/stale guarded like [`Self::append_existing`].
+    pub fn insert_before(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+        reference: Option<NodeId>,
+    ) -> bool {
+        if self.node(parent).is_err() || self.node(child).is_err() {
+            return false;
+        }
+        let mut cursor = Some(parent);
+        while let Some(id) = cursor {
+            if id == child {
+                return false;
+            }
+            cursor = self.parent_of(id);
+        }
+        if let Some(r) = reference {
+            if self.parent_of(r) != Some(parent) {
+                return false;
+            }
+        }
+        if reference == Some(child) {
+            return true;
+        }
+        if let Some(old) = self.parent_of(child) {
+            if let Ok(old_node) = self.node_mut(old) {
+                old_node.children.retain(|c| *c != child);
+            }
+        }
+        if let Ok(child_node) = self.node_mut(child) {
+            child_node.parent = Some(parent);
+        }
+        let Ok(parent_node) = self.node_mut(parent) else {
+            return false;
+        };
+        match reference {
+            Some(r) => {
+                if let Some(pos) = parent_node.children.iter().position(|c| *c == r) {
+                    parent_node.children.insert(pos, child);
+                } else {
+                    parent_node.children.push(child);
+                }
+            }
+            None => {
+                if !parent_node.children.contains(&child) {
+                    parent_node.children.push(child);
+                }
+            }
+        }
+        self.version = self.version.wrapping_add(1);
+        true
+    }
+
+    /// Replace the child order/list of `id` wholesale (insertAdjacentHTML
+    /// reordering backing). Parents of moved children stay `id` when
+    /// already children; detached fresh nodes keep their parent.
+    pub fn set_children_order(&mut self, id: NodeId, kids: Vec<NodeId>) -> bool {
+        if self.node(id).is_err() {
+            return false;
+        }
+        for &k in &kids {
+            if let Ok(n) = self.node_mut(k) {
+                n.parent = Some(id);
+            }
+        }
+        if let Ok(n) = self.node_mut(id) {
+            n.children = kids;
+        }
+        self.version = self.version.wrapping_add(1);
+        true
+    }
+
+    /// Clear all children of `id` (innerHTML="" semantics for the
+    /// child list; the node itself stays). Bumps version.
+    pub fn clear_children(&mut self, id: NodeId) -> bool {
+        if self.node(id).is_err() {
+            return false;
+        }
+        let kids: Vec<NodeId> = self.children_of(id).to_vec();
+        for kid in kids {
+            if let Ok(k) = self.node_mut(kid) {
+                k.parent = None;
+            }
+        }
+        if let Ok(n) = self.node_mut(id) {
+            n.children.clear();
+        }
+        self.version = self.version.wrapping_add(1);
+        true
+    }
+
+    /// Deep-clone subtree `id` into fresh nodes appended under
+    /// `new_parent` (cloneNode(deep=true) for elements; new text
+    /// node for text). Listeners are not copied (JS handlers live
+    /// outside the arena). Returns the new root id.
+    pub fn clone_subtree_into(&mut self, id: NodeId, new_parent: NodeId) -> Option<NodeId> {
+        let node = self.node(id).ok()?.clone();
+        let new_id = match &node.data {
+            NodeData::Text(txt) => self.append_text(new_parent, txt).ok()?,
+            NodeData::Element(el) => self
+                .append_element(new_parent, el.tag.clone(), el.attrs.clone())
+                .ok()?,
+            NodeData::Comment(c) => self
+                .append_child(new_parent, NodeData::Comment(c.clone()))
+                .ok()?,
+            NodeData::Document | NodeData::Doctype(_) => return None,
+        };
+        for &child in &node.children {
+            let _ = self.clone_subtree_into(child, new_id);
+        }
+        Some(new_id)
+    }
+
     /// First element (depth-first, document order) with `tag`, if any.
     pub fn find_first_by_tag(&self, tag: &str) -> Option<NodeId> {
         fn walk(doc: &Document, id: NodeId, tag: &str) -> Option<NodeId> {
