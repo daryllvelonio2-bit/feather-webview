@@ -1811,7 +1811,10 @@ class MainActivity : Activity() {
         val tab = activeTab ?: return
         val raw = nativeFindRects(tab.handle).orEmpty()
         if (raw.isBlank()) return
-        val zoom = nativeGetZoom(tab.handle)
+        // CSS-px rects -> device px via present scale (= zoom when
+        // uncapped; surface/css when capped) — mirrors the engine
+        // paint scale exactly, else highlights drift off-text.
+        val zoom = nativePresentScale(tab.handle)
         val scroll = nativeScrollOffset(tab.handle)
         val canvas = android.graphics.Canvas(bitmap)
         val fill = android.graphics.Paint().apply { style = android.graphics.Paint.Style.FILL }
@@ -2113,6 +2116,7 @@ class MainActivity : Activity() {
     private external fun nativeSetTextScale(handle: Long, scale: Float): Int
     private external fun nativeSetZoom(handle: Long, scale: Float): Int
     private external fun nativeGetZoom(handle: Long): Float
+    private external fun nativePresentScale(handle: Long): Float
     private external fun nativeFind(handle: Long, query: String): String?
     private external fun nativeFindStep(handle: Long, backward: Int): String?
     private external fun nativeClearFind(handle: Long): Int

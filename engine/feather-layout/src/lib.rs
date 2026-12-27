@@ -393,17 +393,36 @@ pub fn layout(
     styles: &HashMap<NodeId, ComputedStyle>,
     viewport_width: f32,
 ) -> Layout {
+    layout_with_viewport_height(doc, styles, viewport_width, viewport_width)
+}
+
+/// Layout with an explicit viewport height (CSS px): `vh` units and
+/// fixed/absolute containing blocks resolve against the real surface
+/// height instead of the width-as-height fallback (which made
+/// `100vh` heroes/full-height SPA shells clip at 393px on phones).
+/// Non-positive heights fall back to the width (legacy behavior).
+pub fn layout_with_viewport_height(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> Layout {
     let html = doc.find_first_by_tag("html").unwrap_or(doc.document_node());
     let vw = if viewport_width > 0.0 {
         viewport_width
     } else {
         800.0
     };
+    let vh = if viewport_height > 0.0 && viewport_height.is_finite() {
+        viewport_height
+    } else {
+        vw
+    };
     let default_style = ComputedStyle::default();
     let root_style = styles.get(&html).unwrap_or(&default_style);
-    let mut root = layout_block(doc, styles, html, root_style, 0.0, 0.0, vw, vw, vw);
+    let mut root = layout_block(doc, styles, html, root_style, 0.0, 0.0, vw, vh, vw);
     let page_height = (root.rect.y + root.rect.height).max(0.0);
-    apply_relative_offsets(&mut root, styles, doc, vw, vw);
+    apply_relative_offsets(&mut root, styles, doc, vh, vw);
     apply_transforms(&mut root, styles, 16.0);
     Layout {
         root,
