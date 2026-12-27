@@ -2430,7 +2430,7 @@ fn expand_shorthand(property: &str, value: &str, important: bool) -> Vec<Declara
 
 /// Format a parsed color back to a declaration value.
 fn format_color(c: Color) -> String {
-    format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a)
+    format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
 }
 
 fn parse_border_style(value: &str) -> Option<BorderStyle> {
