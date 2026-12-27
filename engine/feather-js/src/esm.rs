@@ -399,9 +399,7 @@ fn scan_module(
                 prev_dot = false;
             }
             b'}' => {
-                if brace_depth > 0 {
-                    brace_depth -= 1;
-                }
+                brace_depth = brace_depth.saturating_sub(1);
                 if tpl_brace_stack.last() == Some(&brace_depth) {
                     tpl_brace_stack.pop();
                     if emit {

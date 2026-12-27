@@ -3381,7 +3381,11 @@ impl WebView {
                             break;
                         }
                         let fetched_map = if let Some(loader) = self.loader.as_mut() {
-                            loader.get_many_for_top_site(&to_fetch, &url, MAX_SINGLE_SCRIPT_BYTES)
+                            loader.get_many_for_top_site(
+                                &to_fetch,
+                                &url,
+                                MAX_SINGLE_SCRIPT_BYTES as u64,
+                            )
                         } else {
                             HashMap::new()
                         };
