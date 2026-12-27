@@ -4367,9 +4367,7 @@ fn elem_closest(
             let matching = query_selector_all(d, &selector);
             let mut cur = Some(id);
             for _ in 0..256 {
-                let Some(nid) = cur else {
-                    return None;
-                };
+                let nid = cur?;
                 if matching.contains(&nid) {
                     return Some(nid);
                 }
