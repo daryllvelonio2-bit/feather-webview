@@ -3511,44 +3511,7 @@ impl WebView {
                     });
                     if let Err(e) = engine.eval(&transpiled) {
                         let msg = e.to_string();
-                        let snippet = if let Some(pos) = msg.find("at line ") {
-                            let rest = &msg[pos + 8..];
-                            let mut parts = rest.split(',');
-                            let line_no = parts
-                                .next()
-                                .and_then(|s| s.trim().parse::<usize>().ok())
-                                .unwrap_or(0);
-                            let col_no = parts
-                                .next()
-                                .and_then(|s| {
-                                    s.trim()
-                                        .strip_prefix("col ")
-                                        .and_then(|c| c.split_whitespace().next())
-                                        .and_then(|c| c.parse::<usize>().ok())
-                                })
-                                .unwrap_or(0);
-                            if line_no > 0 {
-                                if let Some(ln) = transpiled.lines().nth(line_no - 1) {
-                                    let ci = col_no.saturating_sub(1).min(ln.len());
-                                    let lo = ci.saturating_sub(45);
-                                    let hi = (ci + 45).min(ln.len());
-                                    let lo = (0..=lo)
-                                        .rev()
-                                        .find(|&k| ln.is_char_boundary(k))
-                                        .unwrap_or(0);
-                                    let hi = (hi..=ln.len())
-                                        .find(|&k| ln.is_char_boundary(k))
-                                        .unwrap_or(ln.len());
-                                    format!(" | src={:?}", &ln[lo..hi])
-                                } else {
-                                    String::new()
-                                }
-                            } else {
-                                String::new()
-                            }
-                        } else {
-                            String::new()
-                        };
+                        let snippet = script_error_snippet(&transpiled, &msg);
                         tracing::warn!(
                             target: "feather_webview",
                             "page module failed ({mod_url}): {msg}{snippet}"
@@ -3563,6 +3526,61 @@ impl WebView {
                             );
                     }
                 }
+                fn script_error_snippet(source: &str, msg: &str) -> String {
+                    let (line_no, col_no) = if let Some(pos) = msg.find("at line ") {
+                        let rest = &msg[pos + 8..];
+                        let mut parts = rest.split(',');
+                        let l = parts
+                            .next()
+                            .and_then(|s| s.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        let c = parts
+                            .next()
+                            .and_then(|s| {
+                                s.trim()
+                                    .strip_prefix("col ")
+                                    .and_then(|x| x.split_whitespace().next())
+                                    .and_then(|x| x.parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        (l, c)
+                    } else if let Some(pos) = msg.find("unknown at :") {
+                        let rest = &msg[pos + 12..];
+                        let mut parts = rest.split(':');
+                        let l = parts
+                            .next()
+                            .and_then(|s| s.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        let c = parts
+                            .next()
+                            .and_then(|s| {
+                                s.trim()
+                                    .trim_end_matches(')')
+                                    .split_whitespace()
+                                    .next()
+                                    .and_then(|x| x.parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        (l, c)
+                    } else {
+                        (0, 0)
+                    };
+                    if line_no == 0 {
+                        return String::new();
+                    }
+                    let Some(ln) = source.lines().nth(line_no - 1) else {
+                        return String::new();
+                    };
+                    let ci = col_no.saturating_sub(1).min(ln.len());
+                    let lo = (0..=ci.saturating_sub(45))
+                        .rev()
+                        .find(|&k| ln.is_char_boundary(k))
+                        .unwrap_or(0);
+                    let hi = ((ci + 45).min(ln.len())..=ln.len())
+                        .find(|&k| ln.is_char_boundary(k))
+                        .unwrap_or(ln.len());
+                    format!(" | src={:?}", &ln[lo..hi])
+                }
                 let mut executed_modules = std::collections::HashSet::new();
                 let mut visiting_modules = std::collections::HashSet::new();
                 for (script, is_module, mod_url) in &self.page_scripts {
@@ -3576,7 +3594,12 @@ impl WebView {
                             engine,
                         );
                     } else if let Err(e) = engine.eval(script) {
-                        tracing::warn!(target: "feather_webview", "page script failed: {e}");
+                        let msg = e.to_string();
+                        let snippet = script_error_snippet(script, &msg);
+                        tracing::warn!(
+                            target: "feather_webview",
+                            "page script failed ({mod_url}): {msg}{snippet}"
+                        );
                         // E3/H3: page script errors are logged, never
                         // fatal (FR-B1); the host additionally gets a
                         // console error + error event (FR-E2).
@@ -3584,7 +3607,10 @@ impl WebView {
                             .bridge()
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .push_console("error", &format!("page script failed: {e}"));
+                            .push_console(
+                                "error",
+                                &format!("page script failed ({mod_url}): {msg}{snippet}"),
+                            );
                     }
                 }
                 let _ = engine.eval(

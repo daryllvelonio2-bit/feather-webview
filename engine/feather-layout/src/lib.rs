@@ -1453,6 +1453,9 @@ fn layout_block_children(
         };
         match &child.data {
             NodeData::Text(text) => {
+                if matches!(parent_style.text_indent, Length::Px(v) if v <= -500.0) {
+                    continue;
+                }
                 if inline_node.is_none() {
                     inline_node = Some(child_id);
                 }
