@@ -1137,43 +1137,58 @@ impl<'a> TreeBuilder<'a> {
             "table",
             "ul",
         ];
+        const BUTTON_SCOPE: &[&str] = &[
+            "applet", "button", "caption", "html", "marquee", "object", "table", "td", "template",
+            "th",
+        ];
+        const LIST_ITEM_SCOPE: &[&str] = &[
+            "applet", "button", "caption", "html", "marquee", "menu", "object", "ol", "table",
+            "td", "template", "th", "ul",
+        ];
+        const DL_SCOPE: &[&str] = &[
+            "applet", "button", "caption", "dl", "html", "marquee", "object", "table", "td",
+            "template", "th",
+        ];
+        const OPTION_SCOPE: &[&str] = &["datalist", "html", "optgroup", "select", "template"];
+        const TABLE_SCOPE: &[&str] = &["html", "table", "tbody", "template", "tfoot", "thead"];
+        const ROW_SCOPE: &[&str] = &["html", "table", "tbody", "template", "tfoot", "thead", "tr"];
         if p_closers.contains(&tag) {
-            self.pop_to_tag("p");
+            self.pop_to_tag_in_scope("p", BUTTON_SCOPE);
         }
         match tag {
-            "li" => self.pop_to_tag("li"),
+            "li" => self.pop_to_tag_in_scope("li", LIST_ITEM_SCOPE),
             "dt" | "dd" => {
-                self.pop_to_tag("dt");
-                self.pop_to_tag("dd");
+                self.pop_to_tag_in_scope("dt", DL_SCOPE);
+                self.pop_to_tag_in_scope("dd", DL_SCOPE);
             }
-            "option" => self.pop_to_tag("option"),
+            "option" => self.pop_to_tag_in_scope("option", OPTION_SCOPE),
             "tr" => {
-                self.pop_to_tag("tr");
-                self.pop_to_tag("td");
-                self.pop_to_tag("th");
+                self.pop_to_tag_in_scope("tr", TABLE_SCOPE);
+                self.pop_to_tag_in_scope("td", TABLE_SCOPE);
+                self.pop_to_tag_in_scope("th", TABLE_SCOPE);
             }
             "td" | "th" => {
-                self.pop_to_tag("td");
-                self.pop_to_tag("th");
+                self.pop_to_tag_in_scope("td", ROW_SCOPE);
+                self.pop_to_tag_in_scope("th", ROW_SCOPE);
             }
             _ => {}
         }
     }
 
-    /// Pop open elements until one with `tag` has been popped.
-    ///
-    /// If no matching element is open, the stack is left untouched: a `<div>`
-    /// start tag must not close an open ancestor `<div>` just because no
-    /// `<p>` is open (the p-closer rule only applies when a `<p>` is open).
-    fn pop_to_tag(&mut self, tag: &str) {
-        let Some(idx) = self
-            .stack
-            .iter()
-            .rposition(|&id| self.doc.tag_name(id) == tag)
-        else {
-            return;
-        };
-        self.stack.truncate(idx);
+    /// Pop open elements until one with `tag` has been popped, stopping
+    /// at any HTML scope boundary so nested lists/tables/dropdowns/etc.
+    /// never close an ancestor element in an outer scope.
+    fn pop_to_tag_in_scope(&mut self, tag: &str, scope_boundaries: &[&str]) {
+        for idx in (0..self.stack.len()).rev() {
+            let name = self.doc.tag_name(self.stack[idx]);
+            if name == tag {
+                self.stack.truncate(idx);
+                return;
+            }
+            if scope_boundaries.contains(&name) {
+                return;
+            }
+        }
     }
 
     fn end_tag(&mut self, tag: &str) -> Result<(), Error> {
@@ -1599,5 +1614,74 @@ mod tests {
         let (doc, _) = parse("<div/><p>after</p>");
         let dump = doc.dump();
         assert!(dump.contains("\"after\""), "dump: {dump}");
+    }
+
+    #[test]
+    fn nested_list_item_does_not_close_outer_dropdown() {
+        // GitHub header regression: nested <ul><li> inside a closed
+        // dropdown previously popped the outer <li>, closing the
+        // dropdown, menu, and <header> and ejecting Secure /
+        // Developers / Documentation straight into <body>.
+        let html = concat!(
+            "<header><div class='menu'><ul>",
+            "<li><div class='container'><button>Products</button>",
+            "<div class='dropdown'><ul class='groups'>",
+            "<li class='cell'><ul><li>Codespaces</li></ul></li>",
+            "<li class='cell'><span>Secure</span><ul><li>Vulnerability</li></ul></li>",
+            "</ul></div></div></li>",
+            "<li><button>Developers</button><div class='dropdown'><ul><li>Documentation</li></ul></div></li>",
+            "</ul></div></header>",
+        );
+        let (doc, _) = parse(html);
+        fn has_ancestor_class(doc: &Document, needle_text: &str, class_sub: &str) -> bool {
+            for idx in 0..1000usize {
+                let Ok(node) = doc.node(idx) else { break };
+                if let NodeData::Text(t) = &node.data {
+                    if t.contains(needle_text) {
+                        let mut cur = doc.parent_of(idx);
+                        while let Some(pid) = cur {
+                            if doc
+                                .get_attr(pid, "class")
+                                .is_some_and(|c| c.contains(class_sub))
+                            {
+                                return true;
+                            }
+                            cur = doc.parent_of(pid);
+                        }
+                        return false;
+                    }
+                }
+            }
+            false
+        }
+        assert!(
+            has_ancestor_class(&doc, "Secure", "dropdown"),
+            "Secure escaped .dropdown: {}",
+            doc.dump()
+        );
+        assert!(
+            has_ancestor_class(&doc, "Vulnerability", "dropdown"),
+            "Vulnerability escaped .dropdown: {}",
+            doc.dump()
+        );
+        assert!(
+            has_ancestor_class(&doc, "Documentation", "dropdown"),
+            "Documentation escaped .dropdown: {}",
+            doc.dump()
+        );
+        assert!(
+            has_ancestor_class(&doc, "Developers", "menu"),
+            "Developers escaped .menu: {}",
+            doc.dump()
+        );
+    }
+
+    #[test]
+    fn nested_table_and_p_respect_scope_boundaries() {
+        let html = "<p>outer<table><tr><td><p>inner<div>after</div></td></tr></table><p>tail</p>";
+        let (doc, _) = parse(html);
+        let dump = doc.dump();
+        assert!(dump.contains("\"after\""), "dump: {dump}");
+        assert!(dump.contains("\"tail\""), "dump: {dump}");
     }
 }
