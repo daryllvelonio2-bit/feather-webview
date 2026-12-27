@@ -1081,6 +1081,12 @@ pub struct ComputedStyle {
     /// First `url(...)` of `background-image`/`background` (raw
     /// reference, unresolved), if any (CSS Images 3 leg).
     pub background_image_url: Option<String>,
+    /// `background-position` x/y offsets in px (for CSS sprite cropping).
+    pub background_position_x: f32,
+    /// `background-position` y offset in px (for CSS sprite cropping).
+    pub background_position_y: f32,
+    /// `background-size` first-axis percentage (e.g. `100%` -> `Some(1.0)`).
+    pub background_size_pct_w: Option<f32>,
     /// `font-size`.
     pub font_size: f32,
     /// `font-weight` (400 normal, 700 bold typical).
@@ -1276,6 +1282,9 @@ impl Default for ComputedStyle {
                 a: 0,
             },
             background_image_url: None,
+            background_position_x: 0.0,
+            background_position_y: 0.0,
+            background_size_pct_w: None,
             font_size: 16.0,
             font_weight: 400,
             font_family: String::new(),
@@ -4386,6 +4395,53 @@ fn apply_declaration(
                 }
             } else if let Some(c) = parse_color(value) {
                 style.background_color = c;
+            }
+        }
+        "background-position" => {
+            let mut toks = value.split_whitespace();
+            let parse_pos = |t: &str, fs: f32| -> Option<f32> {
+                let s = t.trim();
+                if s == "0" || s.eq_ignore_ascii_case("left") || s.eq_ignore_ascii_case("top") {
+                    return Some(0.0);
+                }
+                if let Some(p) = s.strip_suffix("px") {
+                    p.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+                } else if let Some(r) = s.strip_suffix("rem") {
+                    r.trim()
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .map(|v| v * 16.0)
+                } else if let Some(e) = s.strip_suffix("em") {
+                    e.trim()
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .map(|v| v * fs)
+                } else {
+                    None
+                }
+            };
+            if let Some(tx) = toks.next() {
+                if let Some(px) = parse_pos(tx, style.font_size) {
+                    style.background_position_x = px;
+                }
+            }
+            if let Some(ty) = toks.next() {
+                if let Some(py) = parse_pos(ty, style.font_size) {
+                    style.background_position_y = py;
+                }
+            }
+        }
+        "background-size" => {
+            if let Some(first) = value.split_whitespace().next() {
+                if let Some(pct) = first.strip_suffix('%') {
+                    if let Ok(v) = pct.trim().parse::<f32>() {
+                        if v.is_finite() && v > 0.0 {
+                            style.background_size_pct_w = Some(v / 100.0);
+                        }
+                    }
+                }
             }
         }
         "font-size" => {

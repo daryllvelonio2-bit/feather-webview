@@ -328,6 +328,14 @@ fn resolved_flex_basis(
     ) {
         return None;
     }
+    // CSS Flexbox §9.2: in a column flex container with indefinite
+    // height, a percentage flex-basis/height (including `flex: 1`'s
+    // `flex-basis: 0%`) computes to `auto` (content height), NOT 0px.
+    // Without this, Google's `#n0tgWb { flex: 1 }` collapsed to 0px
+    // and slammed `<footer>` right on top of the logo and search bar.
+    if vertical && container_h.is_none() && matches!(len, Length::Percent(_)) {
+        return None;
+    }
     let base = if vertical {
         container_h.unwrap_or(container_w)
     } else {
@@ -2949,6 +2957,39 @@ mod tests {
             return Some(b);
         }
         b.children.iter().find_map(|c| find(c, tag, doc))
+    }
+
+    #[test]
+    fn column_flex_indefinite_height_treats_flex1_basis_percent_as_auto() {
+        // Google regression: #gb-main { flex-direction: column } with
+        // indefinite height and #n0tgWb { flex: 1 } (flex-basis: 0%).
+        // Footer must sit BELOW the main content, never at y=0 over it.
+        let html = "<div class=col><div class=main><p>Hero</p><p>Search</p></div><footer class=foot>Footer</footer></div>";
+        let css = ".col { display: flex; flex-direction: column; } .main { flex: 1; } p { margin: 0; font-size: 20px; line-height: 1.5; } .foot { margin: 0; }";
+        let (doc, lay) = build(html, css);
+        let main_b = find_by_class(&lay.root, "main", &doc).expect("main box");
+        let foot_b = find_by_class(&lay.root, "foot", &doc).expect("foot box");
+        assert!(
+            main_b.rect.height >= 40.0,
+            "flex:1 main collapsed to {}: {main_b:?}",
+            main_b.rect.height
+        );
+        assert!(
+            foot_b.rect.y >= main_b.rect.y + main_b.rect.height - 0.5,
+            "footer overlaps main: main={:?} foot={:?}",
+            main_b.rect,
+            foot_b.rect
+        );
+    }
+
+    fn find_by_class<'a>(b: &'a LayoutBox, cls: &str, doc: &Document) -> Option<&'a LayoutBox> {
+        if doc
+            .get_attr(b.node, "class")
+            .is_some_and(|c| c.split_whitespace().any(|t| t == cls))
+        {
+            return Some(b);
+        }
+        b.children.iter().find_map(|c| find_by_class(c, cls, doc))
     }
 
     #[test]
