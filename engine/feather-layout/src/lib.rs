@@ -2283,6 +2283,7 @@ fn layout_grid(
         flattened_children(doc, styles, parent_id, &mut v, 0);
         v
     };
+    let base_len = children.len();
     let mut items: Vec<NodeId> = Vec::new();
     let mut deferred: Vec<(usize, NodeId)> = Vec::new();
     for &cid in &flat_children {
@@ -2421,7 +2422,6 @@ fn layout_grid(
     } else {
         (y - content_y - row_gap).max(0.0)
     };
-    let base_len = children.len();
     for (inserted, (dom_idx, cid)) in deferred.into_iter().enumerate() {
         let default_style = ComputedStyle::default();
         let child_ref = styles.get(&cid).unwrap_or(&default_style);
@@ -2538,6 +2538,7 @@ fn layout_flex(
     );
     let wrap = parent_style.flex_wrap == FlexWrap::Wrap;
 
+    let base_len = children.len();
     let mut items: Vec<FlexItem<'_>> = Vec::new();
     let mut deferred: Vec<(usize, NodeId)> = Vec::new();
     let default_style = ComputedStyle::default();
@@ -2779,7 +2780,6 @@ fn layout_flex(
     // approximation; containing-block threading through flex is the
     // follow-up leg). Inserted back at original DOM order so first-
     // child backdrops paint behind later in-flow siblings.
-    let base_len = children.len();
     for (inserted, (dom_idx, child_id)) in deferred.into_iter().enumerate() {
         let default_style = ComputedStyle::default();
         let child_ref = styles.get(&child_id).unwrap_or(&default_style);
