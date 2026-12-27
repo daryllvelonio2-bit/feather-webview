@@ -2000,22 +2000,33 @@ class MainActivity : Activity() {
             nativePumpTurn(tab.handle)
             nativeRenderInto(tab.handle, buffer)
         }
-        // Closeout6 debug dump (frames 1 + 12): early dump proves
-        // SSR cascade; late dump catches hydration mutations.
-        // Includes text-node ancestry for leaked menu strings.
+        // Closeout debug dump (frames 1 + 12): writes to filesDir
+        // (lossless, immune to EMUI Log.i filtering) and emits via
+        // Log.e in chunks. Includes console/script errors.
         tab.renderFrames += 1
         if (tab.renderFrames == 1 || tab.renderFrames == 12) {
             val label = if (tab.renderFrames == 1) "EARLY" else "LATE"
             try {
                 val dump = synchronized(tab.engineLock) {
-                    "=== $label DROPDOWN ===\n" + (nativeDebugDump(tab.handle, "Dropdown__") ?: "") +
+                    "=== $label URL ===\n${tab.url}\n" +
+                        "=== $label CONSOLE ===\n" + (nativeDebugDump(tab.handle, "console") ?: "") +
+                        "\n=== $label HEADER ===\n" + (nativeDebugDump(tab.handle, "tag:header") ?: "") +
+                        "\n=== $label DROPDOWN ===\n" + (nativeDebugDump(tab.handle, "Dropdown__") ?: "") +
                         "\n=== $label MENU ===\n" + (nativeDebugDump(tab.handle, "menu__") ?: "") +
                         "\n=== $label TEXT Leak ===\n" + (nativeDebugDump(tab.handle, "text:Vulnerability") ?: "") +
+                        "\n=== $label TEXT Secure ===\n" + (nativeDebugDump(tab.handle, "text:Secure") ?: "") +
                         "\n=== $label TEXT Documentation ===\n" + (nativeDebugDump(tab.handle, "text:Documentation") ?: "") +
                         "\n=== $label TEXT Open app ===\n" + (nativeDebugDump(tab.handle, "text:Open app") ?: "") +
                         "\n=== $label BUTTON ===\n" + (nativeDebugDump(tab.handle, "tag:button") ?: "")
                 }
-                android.util.Log.i("FeatherDump", dump)
+                val fname = if (tab.renderFrames == 1) "feather_dump_early.txt" else "feather_dump_late.txt"
+                java.io.File(filesDir, fname).writeText(dump)
+                var pos = 0
+                while (pos < dump.length) {
+                    val end = (pos + 3000).coerceAtMost(dump.length)
+                    android.util.Log.e("FeatherDump", dump.substring(pos, end))
+                    pos = end
+                }
             } catch (e: Exception) {
                 android.util.Log.w("FeatherDump", "dump failed: $e")
             }

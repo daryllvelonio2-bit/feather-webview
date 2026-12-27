@@ -11,18 +11,33 @@
 //! M1 atom list reaches the wgpu/ANativeWindow leg.
 
 #![cfg_attr(not(target_os = "android"), allow(unused))]
+use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex};
 
-use feather_webview::{ColorScheme, WebView, WebViewBuilder};
+use feather_webview::{ColorScheme, WebView, WebViewBuilder, WebViewEvent};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jbyteArray, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
+
+const MAX_CONSOLE_ENTRIES: usize = 200;
+const MAX_CONSOLE_CHARS: usize = 400;
 
 /// Wrap a [`WebView`] for JNI lifetime. Leaked intentionally: the Activity
 /// calls `nativeDestroy` exactly once; double-destroy is a no-op via the
 /// null-checked take in `native_destroy`.
 struct HostState {
     webview: Option<WebView>,
+    console_log: Arc<Mutex<VecDeque<String>>>,
+}
+
+fn push_host_log(log: &Arc<Mutex<VecDeque<String>>>, line: String) {
+    let mut guard = log.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= MAX_CONSOLE_ENTRIES {
+        guard.pop_front();
+    }
+    let clipped: String = line.chars().take(MAX_CONSOLE_CHARS).collect();
+    guard.push_back(clipped);
 }
 
 fn guard<F: FnOnce(&mut HostState) -> i32>(state: *mut HostState, f: F) -> i32 {
@@ -61,8 +76,19 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeCreate(
             u32::try_from(width).unwrap_or(360),
             u32::try_from(height).unwrap_or(640),
         );
+        let console_log: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let event_log = Arc::clone(&console_log);
         let mut builder = WebViewBuilder::new();
         builder.size = size;
+        builder.on_event = Some(Box::new(move |event| match event {
+            WebViewEvent::Console { level, text } => {
+                push_host_log(&event_log, format!("[{level:?}] {text}"));
+            }
+            WebViewEvent::Error { kind, message } => {
+                push_host_log(&event_log, format!("[ERR:{kind:?}] {message}"));
+            }
+            _ => {}
+        }));
         match builder.build() {
             Ok(mut webview) => {
                 // Mobile-first (ADR-006): phones lay out at CSS pixel
@@ -77,6 +103,7 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeCreate(
                 webview.set_viewport(393, 1.0);
                 let state = HostState {
                     webview: Some(webview),
+                    console_log,
                 };
                 Box::into_raw(Box::new(state)) as jlong
             }
@@ -136,6 +163,11 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeLoadUrl(
         let Some(webview) = state.webview.as_mut() else {
             return -1;
         };
+        state
+            .console_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         // Map engine errors to distinct JNI codes so the Kotlin shell
         // can show a specific notice instead of a generic failure:
         // -6 blocked scheme (above), -7 network, -8 invalid URL,
@@ -316,6 +348,15 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeDebugDump(
             .get_string(&needle)
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if needle_str == "console" {
+            let guard = state.console_log.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = String::new();
+            for line in guard.iter() {
+                out.push_str(line);
+                out.push('\n');
+            }
+            return out;
+        }
         webview.debug_dump_matching(&needle_str)
     }));
     let text = result.unwrap_or_default();
