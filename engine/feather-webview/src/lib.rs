@@ -3486,6 +3486,14 @@ impl WebView {
                         self.web_storage.clone(),
                     );
                 let _ = engine.eval(&seed_js);
+                if !import_map.exact.is_empty() || !import_map.prefixes.is_empty() {
+                    let map_json = serde_json::json!({
+                        "exact": import_map.exact,
+                        "prefixes": import_map.prefixes,
+                    })
+                    .to_string();
+                    let _ = engine.eval(&format!("globalThis.__featherImportMap = {map_json};"));
+                }
                 fn eval_module_graph(
                     mod_url: &str,
                     module_sources: &HashMap<String, String>,

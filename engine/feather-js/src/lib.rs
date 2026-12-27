@@ -12,7 +12,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod esm;
-pub use esm::{collect_module_specifiers, transpile_module_to_script};
+pub use esm::{collect_module_specifiers, rewrite_dynamic_import, transpile_module_to_script};
 
 use boa_engine::{
     js_string,
@@ -1200,7 +1200,8 @@ impl BoaEngine {
         ACTIVE_BRIDGE.with(|cell| {
             *cell.borrow_mut() = Some(Arc::clone(&self.bridge));
         });
-        let safe_script = esm::workaround_boa_ctor_lexical(script);
+        let safe_ctor = esm::workaround_boa_ctor_lexical(script);
+        let safe_script = esm::rewrite_dynamic_import(safe_ctor.as_ref());
         let result = context.eval(boa_engine::Source::from_bytes(safe_script.as_ref()));
         // Drain microtasks/jobs (Promise `.then`, queueMicrotask)
         // so effects are visible before the next eval (B4).
@@ -1863,7 +1864,142 @@ fn install_dom(context: &mut boa_engine::Context) {
         ),
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
+    let _ = context.register_global_property(
+        js_string!("__featherTranspileModule"),
+        JsValue::from(
+            FunctionObjectBuilder::new(
+                context.realm(),
+                NativeFunction::from_fn_ptr(transpile_module_native),
+            )
+            .name(js_string!("__featherTranspileModule"))
+            .length(3)
+            .build(),
+        ),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
     let _ = context.eval(boa_engine::Source::from_bytes(WEB_API_SHIM));
+}
+
+fn resolve_module_with_map(
+    spec: &str,
+    base_url: &str,
+    map_val: Option<&serde_json::Value>,
+) -> String {
+    let s = spec.trim();
+    if let Some(m) = map_val {
+        if let Some(hit) = m
+            .get("exact")
+            .and_then(|v| v.as_object())
+            .and_then(|o| o.get(s))
+            .and_then(|v| v.as_str())
+        {
+            return hit.to_owned();
+        }
+        if let Some(arr) = m.get("prefixes").and_then(|v| v.as_array()) {
+            for pair in arr {
+                if let (Some(p), Some(t)) = (
+                    pair.get(0).and_then(|v| v.as_str()),
+                    pair.get(1).and_then(|v| v.as_str()),
+                ) {
+                    if let Some(rest) = s.strip_prefix(p) {
+                        return format!("{t}{rest}");
+                    }
+                }
+            }
+        }
+    }
+    if s.starts_with("http://") || s.starts_with("https://") {
+        return s.to_owned();
+    }
+    if (s.starts_with("./") || s.starts_with("../") || s.starts_with('/'))
+        && (base_url.starts_with("http://") || base_url.starts_with("https://"))
+    {
+        if let Some(scheme_end) = base_url.find("://") {
+            let after = &base_url[scheme_end + 3..];
+            let origin_end = after
+                .find('/')
+                .map(|i| scheme_end + 3 + i)
+                .unwrap_or(base_url.len());
+            let origin = &base_url[..origin_end];
+            if s.starts_with('/') {
+                return format!("{origin}{s}");
+            }
+            let dir_end = base_url[origin_end..]
+                .rfind('/')
+                .map(|i| origin_end + i + 1)
+                .unwrap_or(origin_end);
+            let mut segs: Vec<&str> = base_url[origin_end..dir_end]
+                .split('/')
+                .filter(|x| !x.is_empty())
+                .collect();
+            for part in s.split('/') {
+                if part == "." || part.is_empty() {
+                    continue;
+                } else if part == ".." {
+                    segs.pop();
+                } else {
+                    segs.push(part);
+                }
+            }
+            return format!("{origin}/{}", segs.join("/"));
+        }
+    }
+    s.to_owned()
+}
+
+fn transpile_module_native(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let source = arg_string(args, 0).unwrap_or_default();
+    let module_url = arg_string(args, 1).unwrap_or_default();
+    let map_json = arg_string(args, 2).unwrap_or_default();
+    let map_val = serde_json::from_str::<serde_json::Value>(&map_json).ok();
+    let deps = esm::collect_module_specifiers(&source);
+    let code = esm::transpile_module_to_script(&source, &module_url, |spec| {
+        resolve_module_with_map(spec, &module_url, map_val.as_ref())
+    });
+    let resolved_deps: Vec<String> = deps
+        .into_iter()
+        .map(|spec| resolve_module_with_map(&spec, &module_url, map_val.as_ref()))
+        .collect();
+    let out = serde_json::json!({ "code": code, "deps": resolved_deps }).to_string();
+    Ok(JsValue::from(js_string!(out)))
+}
+
+fn node_list_item(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let idx = args.first().and_then(|v| v.to_i32(ctx).ok()).unwrap_or(-1);
+    if idx < 0 {
+        return Ok(JsValue::null());
+    }
+    let Some(obj) = this.as_object() else {
+        return Ok(JsValue::null());
+    };
+    let val = obj.get(idx as u32, ctx)?;
+    if val.is_undefined() {
+        Ok(JsValue::null())
+    } else {
+        Ok(val)
+    }
+}
+
+fn wrap_node_list(values: Vec<JsValue>, ctx: &mut boa_engine::Context) -> JsResult<JsValue> {
+    let arr = boa_engine::object::builtins::JsArray::from_iter(values, ctx);
+    let val = JsValue::from(arr);
+    if let Some(obj) = val.as_object() {
+        let _ = obj.set(
+            js_string!("item"),
+            native_fn(ctx, node_list_item, "item"),
+            false,
+            ctx,
+        );
+    }
+    Ok(val)
 }
 
 const WEB_API_SHIM: &str = r##"
@@ -2144,6 +2280,69 @@ const WEB_API_SHIM: &str = r##"
   if (!g.__featherModules) {
     g.__featherModules = Object.create(null);
   }
+  if (!g.__featherImportMap) {
+    g.__featherImportMap = { exact: {}, prefixes: [] };
+  }
+  if (!g.__featherLoadedModules) {
+    g.__featherLoadedModules = Object.create(null);
+  }
+  if (!g.__featherPendingImports) {
+    g.__featherPendingImports = Object.create(null);
+  }
+  g.__featherResolveModule = function(spec, baseUrl) {
+    var s = String(spec || "").trim();
+    if (!s) return "";
+    var map = g.__featherImportMap || {};
+    if (map.exact && Object.prototype.hasOwnProperty.call(map.exact, s)) return map.exact[s];
+    if (Array.isArray(map.prefixes)) {
+      for (var i = 0; i < map.prefixes.length; i++) {
+        var pair = map.prefixes[i];
+        if (s.indexOf(pair[0]) === 0) return pair[1] + s.slice(pair[0].length);
+      }
+    }
+    if (/^https?:\/\//i.test(s)) return s;
+    try {
+      return new g.URL(s, baseUrl || (g.location && g.location.href) || "about:blank").href;
+    } catch (_) {
+      return s;
+    }
+  };
+  g.__featherDynamicImport = function(spec, baseUrl) {
+    var url = g.__featherResolveModule(spec, baseUrl);
+    if (!url || !/^https?:\/\//i.test(url)) {
+      return Promise.reject(new TypeError("Cannot resolve module: " + spec));
+    }
+    if (g.__featherLoadedModules[url]) {
+      return Promise.resolve(g.__featherModules[url] || {});
+    }
+    if (g.__featherPendingImports[url]) {
+      return g.__featherPendingImports[url];
+    }
+    var p = g.fetch(url).then(function(resp) {
+      if (!resp || !resp.ok) throw new TypeError("Failed to fetch module: " + url);
+      return resp.text();
+    }).then(function(src) {
+      var mapJson = "{}";
+      try { mapJson = JSON.stringify(g.__featherImportMap || {}); } catch (_) {}
+      var info = JSON.parse(g.__featherTranspileModule(src, url, mapJson));
+      var deps = Array.isArray(info.deps) ? info.deps : [];
+      var depPromises = [];
+      for (var i = 0; i < deps.length; i++) {
+        var d = deps[i];
+        if (d && d !== url && !g.__featherLoadedModules[d]) {
+          depPromises.push(g.__featherDynamicImport(d, url));
+        }
+      }
+      return Promise.all(depPromises).then(function() {
+        g.__featherLoadedModules[url] = true;
+        (0, eval)(info.code);
+        return g.__featherModules[url] || {};
+      });
+    });
+    g.__featherPendingImports[url] = p;
+    p.then(function() { delete g.__featherPendingImports[url]; }, function() { delete g.__featherPendingImports[url]; });
+    return p;
+  };
   if (!g.customElements) {
     var __ceReg = Object.create(null);
     var __ceWait = Object.create(null);
@@ -3628,17 +3827,13 @@ fn doc_query_selector_all(
         with_bridge(|bridge| bridge.with_document(|d| query_selector_all(d, &selector)))
     });
     let Some(ids) = ids else {
-        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
-            ctx,
-        )));
+        return wrap_node_list(Vec::new(), ctx);
     };
     let mut values = Vec::with_capacity(ids.len());
     for id in ids {
         values.push(element_value(ctx, id)?);
     }
-    Ok(JsValue::from(
-        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
-    ))
+    wrap_node_list(values, ctx)
 }
 
 fn doc_get_element_by_id(
@@ -3672,9 +3867,7 @@ fn doc_get_elements_by_tag_name(
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
     let Some(tag) = arg_string(args, 0).filter(|s| !s.is_empty()) else {
-        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
-            ctx,
-        )));
+        return wrap_node_list(Vec::new(), ctx);
     };
     let wildcard = tag == "*";
     let ids = with_bridge(|bridge| {
@@ -3698,9 +3891,7 @@ fn doc_get_elements_by_tag_name(
     for id in ids {
         values.push(element_value(ctx, id)?);
     }
-    Ok(JsValue::from(
-        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
-    ))
+    wrap_node_list(values, ctx)
 }
 
 fn doc_get_elements_by_class_name(
@@ -3709,9 +3900,7 @@ fn doc_get_elements_by_class_name(
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
     let Some(cls) = arg_string(args, 0).filter(|s| !s.trim().is_empty()) else {
-        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
-            ctx,
-        )));
+        return wrap_node_list(Vec::new(), ctx);
     };
     let want: Vec<&str> = cls.split_whitespace().collect();
     let ids = with_bridge(|bridge| {
@@ -3734,9 +3923,7 @@ fn doc_get_elements_by_class_name(
     for id in ids {
         values.push(element_value(ctx, id)?);
     }
-    Ok(JsValue::from(
-        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
-    ))
+    wrap_node_list(values, ctx)
 }
 
 fn doc_title_get(
@@ -4587,9 +4774,7 @@ fn elem_child_nodes_get(
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
     let Some(id) = node_id_of(this, ctx) else {
-        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
-            ctx,
-        )));
+        return wrap_node_list(Vec::new(), ctx);
     };
     let kids = with_bridge(|bridge| bridge.with_document(|d| d.children_of(id).to_vec()))
         .unwrap_or_default();
@@ -4597,9 +4782,7 @@ fn elem_child_nodes_get(
     for cid in kids {
         vals.push(element_value(ctx, cid)?);
     }
-    Ok(JsValue::from(
-        boa_engine::object::builtins::JsArray::from_iter(vals, ctx),
-    ))
+    wrap_node_list(vals, ctx)
 }
 
 fn elem_value_get(
@@ -4804,14 +4987,10 @@ fn elem_get_elements_by_tag_name(
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
     let Some(root) = node_id_of(this, ctx) else {
-        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
-            ctx,
-        )));
+        return wrap_node_list(Vec::new(), ctx);
     };
     let Some(tag) = arg_string(args, 0).filter(|s| !s.is_empty()) else {
-        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
-            ctx,
-        )));
+        return wrap_node_list(Vec::new(), ctx);
     };
     let wildcard = tag == "*";
     let ids = with_bridge(|bridge| {
@@ -4835,9 +5014,7 @@ fn elem_get_elements_by_tag_name(
     for id in ids {
         values.push(element_value(ctx, id)?);
     }
-    Ok(JsValue::from(
-        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
-    ))
+    wrap_node_list(values, ctx)
 }
 
 fn elem_get_elements_by_class_name(
@@ -4846,17 +5023,13 @@ fn elem_get_elements_by_class_name(
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
     let Some(root) = node_id_of(this, ctx) else {
-        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
-            ctx,
-        )));
+        return wrap_node_list(Vec::new(), ctx);
     };
     let wanted: Vec<String> = arg_string(args, 0)
         .map(|s| s.split_whitespace().map(str::to_owned).collect())
         .unwrap_or_default();
     if wanted.is_empty() {
-        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
-            ctx,
-        )));
+        return wrap_node_list(Vec::new(), ctx);
     }
     let ids = with_bridge(|bridge| {
         bridge.with_document(|d| {
@@ -4883,9 +5056,7 @@ fn elem_get_elements_by_class_name(
     for id in ids {
         values.push(element_value(ctx, id)?);
     }
-    Ok(JsValue::from(
-        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
-    ))
+    wrap_node_list(values, ctx)
 }
 
 fn elem_query_selector(
@@ -4917,9 +5088,7 @@ fn elem_query_selector_all(
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
     let Some(root) = node_id_of(this, ctx) else {
-        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
-            ctx,
-        )));
+        return wrap_node_list(Vec::new(), ctx);
     };
     let ids = arg_string(args, 0)
         .and_then(|selector| {
@@ -4937,9 +5106,7 @@ fn elem_query_selector_all(
     for id in ids {
         values.push(element_value(ctx, id)?);
     }
-    Ok(JsValue::from(
-        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
-    ))
+    wrap_node_list(values, ctx)
 }
 
 fn is_descendant_of(d: &Document, node: NodeId, ancestor: NodeId) -> bool {
@@ -5073,9 +5240,7 @@ fn elem_children_get(
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
     let Some(id) = node_id_of(this, ctx) else {
-        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
-            ctx,
-        )));
+        return wrap_node_list(Vec::new(), ctx);
     };
     let kids = with_bridge(|bridge| {
         bridge.with_document(|d| {
@@ -5091,9 +5256,7 @@ fn elem_children_get(
     for cid in kids {
         vals.push(element_value(ctx, cid)?);
     }
-    Ok(JsValue::from(
-        boa_engine::object::builtins::JsArray::from_iter(vals, ctx),
-    ))
+    wrap_node_list(vals, ctx)
 }
 
 fn style_css_text_get(
@@ -7546,5 +7709,26 @@ mod tests {
             )
             .expect("eval");
         assert_eq!(res, "\"true:true:false:true:false:3:true:true\"");
+    }
+
+    #[test]
+    fn nodelist_item_and_dynamic_import_resolve() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        doc.append_element(body, "p", vec![("class".into(), "x".into())])
+            .expect("p");
+        engine.bridge().lock().unwrap().set_document(doc);
+        let res = engine
+            .eval(
+                "var list = document.querySelectorAll('.x'); \
+                 globalThis.__featherImportMap = { exact: { 'app:entry': 'https://ex.test/entry.js' }, prefixes: [] }; \
+                 var tr = JSON.parse(globalThis.__featherTranspileModule('export const v = 7;', 'https://ex.test/entry.js', JSON.stringify(globalThis.__featherImportMap))); \
+                 [list.length, list.item(0).tagName, list.item(99) === null, globalThis.__featherResolveModule('app:entry', ''), tr.deps.length].join(':')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"1:P:true:https://ex.test/entry.js:0\"");
     }
 }
