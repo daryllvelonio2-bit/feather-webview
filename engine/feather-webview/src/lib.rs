@@ -3485,6 +3485,18 @@ impl WebView {
                         return;
                     }
                     let Some(src) = module_sources.get(mod_url) else {
+                        tracing::warn!(
+                            target: "feather_webview",
+                            "missing module dependency: {mod_url}"
+                        );
+                        engine
+                            .bridge()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push_console(
+                                "error",
+                                &format!("missing module dependency: {mod_url}"),
+                            );
                         return;
                     };
                     visiting.insert(mod_url.to_string());
