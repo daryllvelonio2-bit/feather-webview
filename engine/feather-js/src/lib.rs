@@ -1950,7 +1950,7 @@ fn resolve_module_with_map(
 fn transpile_module_native(
     _this: &JsValue,
     args: &[JsValue],
-    ctx: &mut boa_engine::Context,
+    _ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
     let source = arg_string(args, 0).unwrap_or_default();
     let module_url = arg_string(args, 1).unwrap_or_default();
