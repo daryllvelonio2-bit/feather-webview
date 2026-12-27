@@ -2070,6 +2070,10 @@ const WEB_API_SHIM: &str = r##"
     try {
       if (t.fn) { t.fn.apply(g, t.args || []); }
       else if (t.code) { (0, eval)(t.code); }
+    } catch (e) {
+      var _src = String(t.fn || t.code || "").replace(/\s+/g, " ").slice(0, 140);
+      try { g.console && g.console.error("timer task failed: " + String(e) + " | fn=" + _src); } catch (_) {}
+      throw e;
     } finally {
       if (t.repeat && !t.cleared) {
         g.__featherRawSetTimeout("globalThis.__featherFireTimer(" + id + ")", t.delay);
