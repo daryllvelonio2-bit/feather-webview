@@ -6650,14 +6650,19 @@ fn collect_images(
                         style.height,
                         feather_css::Length::Auto | feather_css::Length::NoneKw
                     );
+                    let css_w = match style.width {
+                        feather_css::Length::Px(w) if w > 0.0 => Some(w),
+                        _ => None,
+                    };
                     if auto_w {
                         style.width = feather_css::Length::Px(attr_w.unwrap_or(iw));
                     }
                     if auto_h {
-                        let h = match (attr_h, attr_w) {
-                            (Some(h), _) => h,
-                            (None, Some(w)) if iw > 0.0 => w * ih / iw,
-                            (None, _) => ih,
+                        let h = match (css_w, attr_h, attr_w) {
+                            (Some(cw), _, _) if iw > 0.0 => cw * ih / iw,
+                            (None, Some(h), _) => h,
+                            (None, None, Some(w)) if iw > 0.0 => w * ih / iw,
+                            _ => ih,
                         };
                         style.height = feather_css::Length::Px(h);
                     }
@@ -6713,20 +6718,32 @@ fn collect_images(
                         .get_attr(svg_id, "height")
                         .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
                         .filter(|v| v.is_finite() && *v > 0.0);
+                    let css_w = match style.width {
+                        feather_css::Length::Px(w) if w > 0.0 => Some(w),
+                        _ => None,
+                    };
+                    let width_is_pct = matches!(style.width, feather_css::Length::Percent(_));
+                    let height_is_pct = matches!(style.height, feather_css::Length::Percent(_));
                     if matches!(
                         style.width,
                         feather_css::Length::Auto | feather_css::Length::NoneKw
                     ) {
                         style.width = feather_css::Length::Px(attr_w.unwrap_or(iw));
+                    } else if width_is_pct && attr_w.is_some() {
+                        if let Some(w) = attr_w {
+                            style.width = feather_css::Length::Px(w);
+                        }
                     }
                     if matches!(
                         style.height,
                         feather_css::Length::Auto | feather_css::Length::NoneKw
-                    ) {
-                        let h = match (attr_h, attr_w) {
-                            (Some(h), _) => h,
-                            (None, Some(w)) if iw > 0.0 => w * ih / iw,
-                            (None, _) => ih,
+                    ) || height_is_pct
+                    {
+                        let h = match (css_w, attr_h, attr_w) {
+                            (Some(cw), _, _) if iw > 0.0 => cw * ih / iw,
+                            (None, Some(h), _) => h,
+                            (None, None, Some(w)) if iw > 0.0 => w * ih / iw,
+                            _ => ih,
                         };
                         style.height = feather_css::Length::Px(h);
                     }

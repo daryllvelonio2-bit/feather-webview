@@ -1202,11 +1202,14 @@ pub fn ua_display(tag: &str) -> Display {
     if kw_matches(
         tag,
         &[
-            "head", "title", "meta", "link", "base", "script", "style", "template", "svg", "defs",
+            "head", "title", "meta", "link", "base", "script", "style", "template", "defs",
             "clippath", "mask", "symbol", "datalist",
         ],
     ) {
         return Display::None;
+    }
+    if kw_eq(tag, "svg") {
+        return Display::InlineBlock;
     }
     if kw_matches(tag, &["table", "thead", "tbody", "tfoot"]) {
         return Display::Table;
@@ -7570,7 +7573,7 @@ mod tests {
             })
         );
         assert_eq!(ua_display("template"), Display::None);
-        assert_eq!(ua_display("svg"), Display::None);
+        assert_eq!(ua_display("svg"), Display::InlineBlock);
         assert_eq!(ua_display("center"), Display::Block);
         assert_eq!(
             parse_color("light-dark(#eeeeee, #222222)"),
