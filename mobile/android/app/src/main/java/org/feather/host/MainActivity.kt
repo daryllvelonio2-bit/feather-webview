@@ -88,6 +88,21 @@ class MainActivity : Activity() {
     private val engineExec = Executors.newSingleThreadExecutor { r ->
         Thread(null, r, "feather-engine", 8L * 1024 * 1024).apply { isDaemon = true }
     }
+    private val pumpHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val postLoadPumpDelaysMs = longArrayOf(
+        80L, 180L, 320L, 500L, 750L, 1050L, 1400L, 1850L, 2400L, 3100L, 4000L, 5200L
+    )
+
+    private fun schedulePostLoadPumps(tab: Tab, gen: Long) {
+        for (delay in postLoadPumpDelaysMs) {
+            pumpHandler.postDelayed({
+                if (tab.destroyed || tab.loadGen != gen || tab !== activeTab || tab.loading || isHome()) {
+                    return@postDelayed
+                }
+                render()
+            }, delay)
+        }
+    }
     private var renderBuffer: ByteArray? = null
     private var renderBitmap: Bitmap? = null
 
@@ -1392,6 +1407,7 @@ class MainActivity : Activity() {
                     syncAddressBar()
                     updateChrome()
                     render()
+                    schedulePostLoadPumps(tab, gen)
                 }
             }
         }
