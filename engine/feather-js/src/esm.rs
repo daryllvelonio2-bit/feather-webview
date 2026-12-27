@@ -51,7 +51,7 @@ where
     // and circular imports observe initialized values once assigned.
     let mut seen = std::collections::HashSet::new();
     for (exported, local) in deferred_exports {
-        if !seen.insert(exported.clone()) {
+        if is_js_reserved_keyword(&local) || !seen.insert(exported.clone()) {
             continue;
         }
         let exp_json = serde_json::to_string(&exported).unwrap_or_else(|_| "\"\"".to_string());
@@ -64,6 +64,51 @@ where
     out.push_str(&body);
     out.push_str("\n})();");
     out
+}
+
+fn is_js_reserved_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "await"
+            | "break"
+            | "case"
+            | "catch"
+            | "class"
+            | "const"
+            | "continue"
+            | "debugger"
+            | "default"
+            | "delete"
+            | "do"
+            | "else"
+            | "enum"
+            | "export"
+            | "extends"
+            | "false"
+            | "finally"
+            | "for"
+            | "function"
+            | "if"
+            | "import"
+            | "in"
+            | "instanceof"
+            | "let"
+            | "new"
+            | "null"
+            | "return"
+            | "super"
+            | "switch"
+            | "this"
+            | "throw"
+            | "true"
+            | "try"
+            | "typeof"
+            | "var"
+            | "void"
+            | "while"
+            | "with"
+            | "yield"
+    )
 }
 
 fn is_ident_start(b: u8) -> bool {
@@ -922,6 +967,7 @@ fn extract_var_binding_names(s: &str) -> Vec<String> {
     let mut expecting_name = true;
     let mut depth = 0i32;
     let mut in_init = false;
+    let mut tpl_stack: Vec<i32> = Vec::new();
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'"' || b == b'\'' {
@@ -929,7 +975,11 @@ fn extract_var_binding_names(s: &str) -> Vec<String> {
             continue;
         }
         if b == b'`' {
-            let (end, _) = scan_template_chunk(bytes, i + 1);
+            let (end, interp) = scan_template_chunk(bytes, i + 1);
+            if interp {
+                tpl_stack.push(depth);
+                depth += 1;
+            }
             i = end;
             continue;
         }
@@ -979,6 +1029,16 @@ fn extract_var_binding_names(s: &str) -> Vec<String> {
                 }
                 b'}' | b')' | b']' => {
                     depth -= 1;
+                    if b == b'}' && tpl_stack.last() == Some(&depth) {
+                        tpl_stack.pop();
+                        let (end, interp) = scan_template_chunk(bytes, i + 1);
+                        if interp {
+                            tpl_stack.push(depth);
+                            depth += 1;
+                        }
+                        i = end;
+                        continue;
+                    }
                     i += 1;
                     if depth < 0 {
                         break;
@@ -1127,5 +1187,13 @@ mod tests {
         let js = transpile_module_to_script(src, "https://gh/wp.js", |s| s.to_string());
         assert!(!js.contains("import.meta"));
         assert!(js.contains(r#"typeof ({url:"https://gh/wp.js",env:{}}).url"#));
+    }
+
+    #[test]
+    fn template_inside_exported_object_does_not_leak_keyword() {
+        let src = r#"export const __webpack_modules__={1(){throw new Error(`id "${t}"`);}};import{x}from"./dep.js";"#;
+        let js = transpile_module_to_script(src, "https://gh/lp.js", |s| s.to_string());
+        assert!(!js.contains("return new;"));
+        assert!(js.contains("Object.defineProperty(__exports,\"__webpack_modules__\""));
     }
 }

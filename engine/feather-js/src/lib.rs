@@ -2123,6 +2123,149 @@ const WEB_API_SHIM: &str = r##"
   if (!g.__featherModules) {
     g.__featherModules = Object.create(null);
   }
+  if (!g.customElements) {
+    var __ceReg = Object.create(null);
+    var __ceWait = Object.create(null);
+    g.customElements = {
+      define: function(name, ctor) {
+        __ceReg[name] = ctor;
+        var w = __ceWait[name];
+        if (w) { delete __ceWait[name]; for (var i = 0; i < w.length; i++) w[i](ctor); }
+      },
+      get: function(name) { return __ceReg[name]; },
+      whenDefined: function(name) {
+        if (__ceReg[name]) return Promise.resolve(__ceReg[name]);
+        return new Promise(function(res) { (__ceWait[name] || (__ceWait[name] = [])).push(res); });
+      },
+      upgrade: function() {},
+      getName: function(ctor) {
+        for (var k in __ceReg) { if (__ceReg[k] === ctor) return k; }
+        return null;
+      }
+    };
+  }
+  if (!g.ReadableStream) {
+    g.ReadableStream = function ReadableStream() {
+      this.locked = false;
+      this.getReader = function() {
+        return {
+          read: function() { return Promise.resolve({ done: true, value: undefined }); },
+          cancel: function() { return Promise.resolve(); },
+          releaseLock: function() {},
+          closed: Promise.resolve()
+        };
+      };
+      this.pipeThrough = function(t) { return (t && t.readable) ? t.readable : this; };
+      this.pipeTo = function() { return Promise.resolve(); };
+      this.tee = function() { return [this, this]; };
+      this.cancel = function() { return Promise.resolve(); };
+    };
+  }
+  if (!g.WritableStream) {
+    g.WritableStream = function WritableStream() {
+      this.locked = false;
+      this.getWriter = function() {
+        return {
+          write: function() { return Promise.resolve(); },
+          close: function() { return Promise.resolve(); },
+          abort: function() { return Promise.resolve(); },
+          releaseLock: function() {},
+          closed: Promise.resolve(),
+          ready: Promise.resolve()
+        };
+      };
+      this.close = function() { return Promise.resolve(); };
+      this.abort = function() { return Promise.resolve(); };
+    };
+  }
+  if (!g.TransformStream) {
+    g.TransformStream = function TransformStream() {
+      this.readable = new g.ReadableStream();
+      this.writable = new g.WritableStream();
+    };
+  }
+  if (!g.TextEncoderStream) {
+    g.TextEncoderStream = function TextEncoderStream() {
+      this.encoding = "utf-8";
+      this.readable = new g.ReadableStream();
+      this.writable = new g.WritableStream();
+    };
+  }
+  if (!g.TextDecoderStream) {
+    g.TextDecoderStream = function TextDecoderStream() {
+      this.encoding = "utf-8";
+      this.readable = new g.ReadableStream();
+      this.writable = new g.WritableStream();
+    };
+  }
+  if (!g.DOMParser) {
+    g.DOMParser = function DOMParser() {
+      this.parseFromString = function() { return g.document; };
+    };
+  }
+  if (!g.visualViewport) {
+    g.visualViewport = {
+      width: g.innerWidth || 393,
+      height: g.innerHeight || 852,
+      offsetLeft: 0,
+      offsetTop: 0,
+      pageLeft: 0,
+      pageTop: 0,
+      scale: 1,
+      addEventListener: function() {},
+      removeEventListener: function() {},
+      dispatchEvent: function() { return true; }
+    };
+  }
+  if (g.document) {
+    try {
+      if (!g.document.fonts) {
+        g.document.fonts = {
+          ready: Promise.resolve(),
+          status: "loaded",
+          load: function() { return Promise.resolve([]); },
+          check: function() { return true; },
+          add: function() {},
+          delete: function() { return false; },
+          clear: function() {},
+          forEach: function() {},
+          addEventListener: function() {},
+          removeEventListener: function() {}
+        };
+      }
+      if (!g.document.styleSheets) g.document.styleSheets = [];
+      if (g.document.currentScript === undefined) g.document.currentScript = null;
+      if (!g.document.createRange) {
+        g.document.createRange = function() {
+          return {
+            setStart: function() {}, setEnd: function() {},
+            setStartBefore: function() {}, setStartAfter: function() {},
+            setEndBefore: function() {}, setEndAfter: function() {},
+            selectNode: function() {}, selectNodeContents: function() {},
+            collapse: function() {}, deleteContents: function() {},
+            cloneRange: function() { return g.document.createRange(); },
+            getBoundingClientRect: function() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }; },
+            getClientRects: function() { return []; },
+            createContextualFragment: function(html) {
+              var d = g.document.createElement("div");
+              try { d.innerHTML = html; } catch (_) {}
+              return d;
+            }
+          };
+        };
+      }
+      if (!g.document.createTreeWalker) {
+        g.document.createTreeWalker = function(root) {
+          return { root: root, currentNode: root, nextNode: function() { return null; }, previousNode: function() { return null; }, parentNode: function() { return null; }, firstChild: function() { return null; }, lastChild: function() { return null; } };
+        };
+      }
+    } catch (e) {}
+  }
+  if (typeof g.navigator === "object" && g.navigator !== null) {
+    try {
+      if (!g.navigator.sendBeacon) g.navigator.sendBeacon = function() { return true; };
+    } catch (e) {}
+  }
 
   // Visibility/lifecycle/storage/scheduling stubs (ChatGPT/Facebook
   // hydration probes these eagerly; missing globals aborted bundles):
