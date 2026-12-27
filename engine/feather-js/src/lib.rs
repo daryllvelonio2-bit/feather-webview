@@ -382,30 +382,40 @@ fn strip_module_syntax(script: &str) -> String {
             }
         }
         // Copy one non-statement chunk (string/comment aware enough:
-        // copy until newline or string end).
+        // copy until newline or string end). Byte-wise copy via the
+        // original slice below (never `byte as char`): multi-byte
+        // UTF-8 in bundles (lingui messages, emoji) must survive
+        // byte-exact — `as char` Latin-1-expanded every >=0x80 byte
+        // and desynced all later indices (device SIGABRT:
+        // "byte index N is not a char boundary" on Gemini bundles).
         let ch = bytes[i] as char;
         if ch == '"' || ch == '\'' || ch == '`' {
             let quote = bytes[i];
-            out.push(ch);
+            let start = i;
             i += 1;
             while i < bytes.len() {
-                let c = bytes[i] as char;
-                out.push(c);
+                let c = bytes[i];
                 i += 1;
-                if c == '\\' && i < bytes.len() {
-                    out.push(bytes[i] as char);
+                if c == b'\\' && i < bytes.len() {
                     i += 1;
                     continue;
                 }
-                if bytes[i - 1] == quote {
+                if c == quote {
                     break;
                 }
             }
+            out.push_str(&script[start..i]);
             at_line_start = false;
             continue;
         }
-        out.push(ch);
-        i += 1;
+        // Multi-byte scalar: copy the whole char, advance by its width.
+        let ch_len = script[i..]
+            .chars()
+            .next()
+            .map(|c| c.len_utf8())
+            .unwrap_or(1);
+        out.push_str(&script[i..i + ch_len]);
+        i += ch_len;
         if ch != ' ' && ch != '\t' && ch != '\r' {
             at_line_start = false;
         }
@@ -3511,6 +3521,24 @@ mod tests {
         let mut engine = BoaEngine::new();
         engine.eval(&stripped).expect("stripped evals classic");
         assert_eq!(engine.eval("answer").expect("answer"), "42");
+    }
+
+    #[test]
+    fn module_stripper_preserves_utf8_byte_exact() {
+        // Regression (device SIGABRT): bundles with multi-byte UTF-8
+        // (Gemini lingui messages) desynced/stripped garbage when the
+        // stripper copied bytes via `as char` (Latin-1 expansion).
+        let src = "import{x}from\"./x.js\";const s=\"hélloᵃ→🚀\";globalThis.__u=s;";
+        let stripped = strip_module_syntax(src);
+        assert_eq!(
+            stripped, "const s=\"hélloᵃ→🚀\";globalThis.__u=s;",
+            "utf8 preserved byte-exact"
+        );
+        let mut engine = BoaEngine::new();
+        engine
+            .eval(&stripped)
+            .expect("utf8 stripped bundle evals classic");
+        assert_eq!(engine.eval("globalThis.__u").expect("u"), "\"hélloᵃ→🚀\"");
     }
 
     #[test]
