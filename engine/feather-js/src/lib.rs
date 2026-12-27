@@ -2217,6 +2217,24 @@ const WEB_API_SHIM: &str = r##"
       dispatchEvent: function() { return true; }
     };
   }
+  if (!g.navigation) {
+    g.navigation = {
+      currentEntry: {
+        url: String((g.location && g.location.href) || ""),
+        key: "0",
+        id: "0",
+        index: 0,
+        sameDocument: true,
+        getState: function() { return undefined; }
+      },
+      entries: function() { return [g.navigation.currentEntry]; },
+      canGoBack: false,
+      canGoForward: false,
+      addEventListener: function() {},
+      removeEventListener: function() {},
+      dispatchEvent: function() { return true; }
+    };
+  }
   if (g.document) {
     try {
       if (!g.document.fonts) {
@@ -3491,6 +3509,64 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     )
     .name(js_string!("get outerHTML"))
     .build();
+    let value_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_value_get))
+            .name(js_string!("get value"))
+            .build();
+    let value_setter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_value_set))
+            .name(js_string!("set value"))
+            .build();
+    let child_nodes_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_child_nodes_get),
+    )
+    .name(js_string!("get childNodes"))
+    .build();
+    let first_el_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_first_element_child_get),
+    )
+    .name(js_string!("get firstElementChild"))
+    .build();
+    let last_el_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_last_element_child_get),
+    )
+    .name(js_string!("get lastElementChild"))
+    .build();
+    let first_child_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_first_child_get),
+    )
+    .name(js_string!("get firstChild"))
+    .build();
+    let last_child_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_last_child_get),
+    )
+    .name(js_string!("get lastChild"))
+    .build();
+    let next_el_sib_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_next_element_sibling_get),
+    )
+    .name(js_string!("get nextElementSibling"))
+    .build();
+    let prev_el_sib_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_prev_element_sibling_get),
+    )
+    .name(js_string!("get previousElementSibling"))
+    .build();
+    let inner_text_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_text_get))
+            .name(js_string!("get innerText"))
+            .build();
+    let inner_text_setter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_text_set))
+            .name(js_string!("set innerText"))
+            .build();
 
     let obj = ObjectInitializer::new(ctx)
         .property(
@@ -3537,6 +3613,60 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         .accessor(
             js_string!("children"),
             Some(children_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("childNodes"),
+            Some(child_nodes_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("value"),
+            Some(value_getter),
+            Some(value_setter),
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("innerText"),
+            Some(inner_text_getter),
+            Some(inner_text_setter),
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("firstElementChild"),
+            Some(first_el_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("lastElementChild"),
+            Some(last_el_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("firstChild"),
+            Some(first_child_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("lastChild"),
+            Some(last_child_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("nextElementSibling"),
+            Some(next_el_sib_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("previousElementSibling"),
+            Some(prev_el_sib_getter),
             None,
             Attribute::CONFIGURABLE,
         )
@@ -3605,30 +3735,8 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         false,
         ctx,
     )?;
-    // childNodes: snapshot array of child wrappers (NodeList-like).
-    let child_nodes = {
-        let kids = with_bridge(|bridge| bridge.with_document(|d| d.children_of(id).to_vec()))
-            .unwrap_or_default();
-        // Build a real JS array via the global Array constructor.
-        let arr_obj = ctx
-            .eval(boa_engine::Source::from_bytes("[]"))
-            .map_err(|e| JsNativeError::typ().with_message(format!("childNodes: {e}")))?;
-        let arr = arr_obj
-            .as_object()
-            .ok_or_else(|| JsNativeError::typ().with_message("childNodes: not array"))?
-            .clone();
-        for (idx, kid) in kids.iter().enumerate() {
-            let v = element_value(ctx, *kid)?;
-            arr.set(idx, v, false, ctx)?;
-        }
-        arr
-    };
-    obj.set(
-        js_string!("childNodes"),
-        JsValue::from(child_nodes),
-        false,
-        ctx,
-    )?;
+    // childNodes is now a lazy accessor (avoids recursive Eager DOM
+    // wrapper explosion on large pages like GitHub/ChatGPT).
     obj.set(
         js_string!("getAttribute"),
         native_fn(ctx, elem_get_attribute, "getAttribute"),
@@ -3686,6 +3794,64 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     obj.set(
         js_string!("insertAdjacentHTML"),
         native_fn(ctx, elem_insert_adjacent_html, "insertAdjacentHTML"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("getElementsByTagName"),
+        native_fn(ctx, elem_get_elements_by_tag_name, "getElementsByTagName"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("getElementsByClassName"),
+        native_fn(
+            ctx,
+            elem_get_elements_by_class_name,
+            "getElementsByClassName",
+        ),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("querySelector"),
+        native_fn(ctx, elem_query_selector, "querySelector"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("querySelectorAll"),
+        native_fn(ctx, elem_query_selector_all, "querySelectorAll"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("matches"),
+        native_fn(ctx, elem_matches, "matches"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("closest"),
+        native_fn(ctx, elem_closest, "closest"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("contains"),
+        native_fn(ctx, elem_contains, "contains"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("attachShadow"),
+        native_fn(ctx, elem_attach_shadow, "attachShadow"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("getBoundingClientRect"),
+        native_fn(ctx, elem_get_bounding_client_rect, "getBoundingClientRect"),
         false,
         ctx,
     )?;
@@ -3790,6 +3956,476 @@ fn elem_parent_get(
         Some(pid) => element_value(ctx, pid),
         None => Ok(JsValue::null()),
     }
+}
+
+fn elem_child_nodes_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    };
+    let kids = with_bridge(|bridge| bridge.with_document(|d| d.children_of(id).to_vec()))
+        .unwrap_or_default();
+    let mut vals = Vec::with_capacity(kids.len());
+    for cid in kids {
+        vals.push(element_value(ctx, cid)?);
+    }
+    Ok(JsValue::from(
+        boa_engine::object::builtins::JsArray::from_iter(vals, ctx),
+    ))
+}
+
+fn elem_value_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let val = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            if let Some(v) = d.get_attr(id, "value") {
+                return v.to_owned();
+            }
+            let tag = d.tag_name(id);
+            if tag.eq_ignore_ascii_case("select") {
+                let mut first_opt: Option<String> = None;
+                let mut selected_opt: Option<String> = None;
+                fn scan_opts(
+                    d: &Document,
+                    nid: NodeId,
+                    first: &mut Option<String>,
+                    selected: &mut Option<String>,
+                ) {
+                    if selected.is_some() {
+                        return;
+                    }
+                    for &c in d.children_of(nid) {
+                        if d.tag_name(c).eq_ignore_ascii_case("option") {
+                            let v = d
+                                .get_attr(c, "value")
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| d.text_content(c).trim().to_owned());
+                            if first.is_none() {
+                                *first = Some(v.clone());
+                            }
+                            if d.get_attr(c, "selected").is_some() {
+                                *selected = Some(v);
+                                return;
+                            }
+                        } else {
+                            scan_opts(d, c, first, selected);
+                        }
+                    }
+                }
+                scan_opts(d, id, &mut first_opt, &mut selected_opt);
+                return selected_opt.or(first_opt).unwrap_or_default();
+            }
+            if tag.eq_ignore_ascii_case("textarea") {
+                return d.text_content(id);
+            }
+            String::new()
+        })
+    })
+    .unwrap_or_default();
+    Ok(JsValue::from(js_string!(val)))
+}
+
+fn elem_value_set(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let value = arg_dom_string(args, 0, ctx);
+    let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, "value", &value)));
+    Ok(JsValue::undefined())
+}
+
+fn elem_first_element_child_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.children_of(id)
+                .iter()
+                .copied()
+                .find(|&c| !d.tag_name(c).is_empty())
+        })
+    });
+    match found {
+        Some(Some(cid)) => element_value(ctx, cid),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn elem_last_element_child_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.children_of(id)
+                .iter()
+                .rev()
+                .copied()
+                .find(|&c| !d.tag_name(c).is_empty())
+        })
+    });
+    match found {
+        Some(Some(cid)) => element_value(ctx, cid),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn elem_first_child_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| bridge.with_document(|d| d.children_of(id).first().copied()));
+    match found {
+        Some(Some(cid)) => element_value(ctx, cid),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn elem_last_child_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| bridge.with_document(|d| d.children_of(id).last().copied()));
+    match found {
+        Some(Some(cid)) => element_value(ctx, cid),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn elem_next_element_sibling_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let pid = d.parent_of(id)?;
+            let kids = d.children_of(pid);
+            let pos = kids.iter().position(|&c| c == id)?;
+            kids[pos + 1..]
+                .iter()
+                .copied()
+                .find(|&c| !d.tag_name(c).is_empty())
+        })
+    });
+    match found {
+        Some(Some(cid)) => element_value(ctx, cid),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn elem_prev_element_sibling_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let pid = d.parent_of(id)?;
+            let kids = d.children_of(pid);
+            let pos = kids.iter().position(|&c| c == id)?;
+            kids[..pos]
+                .iter()
+                .rev()
+                .copied()
+                .find(|&c| !d.tag_name(c).is_empty())
+        })
+    });
+    match found {
+        Some(Some(cid)) => element_value(ctx, cid),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn elem_get_elements_by_tag_name(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(root) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    };
+    let Some(tag) = arg_string(args, 0).filter(|s| !s.is_empty()) else {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    };
+    let wildcard = tag == "*";
+    let ids = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            fn walk(d: &Document, id: NodeId, tag: &str, wildcard: bool, out: &mut Vec<NodeId>) {
+                for &c in d.children_of(id) {
+                    let t = d.tag_name(c);
+                    if !t.is_empty() && (wildcard || t.eq_ignore_ascii_case(tag)) {
+                        out.push(c);
+                    }
+                    walk(d, c, tag, wildcard, out);
+                }
+            }
+            let mut out = Vec::new();
+            walk(d, root, &tag, wildcard, &mut out);
+            out
+        })
+    })
+    .unwrap_or_default();
+    let mut values = Vec::with_capacity(ids.len());
+    for id in ids {
+        values.push(element_value(ctx, id)?);
+    }
+    Ok(JsValue::from(
+        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
+    ))
+}
+
+fn elem_get_elements_by_class_name(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(root) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    };
+    let wanted: Vec<String> = arg_string(args, 0)
+        .map(|s| s.split_whitespace().map(str::to_owned).collect())
+        .unwrap_or_default();
+    if wanted.is_empty() {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    }
+    let ids = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            fn walk(d: &Document, id: NodeId, wanted: &[String], out: &mut Vec<NodeId>) {
+                for &c in d.children_of(id) {
+                    if let Some(cls) = d.get_attr(c, "class") {
+                        if wanted
+                            .iter()
+                            .all(|w| cls.split_whitespace().any(|t| t == w.as_str()))
+                        {
+                            out.push(c);
+                        }
+                    }
+                    walk(d, c, wanted, out);
+                }
+            }
+            let mut out = Vec::new();
+            walk(d, root, &wanted, &mut out);
+            out
+        })
+    })
+    .unwrap_or_default();
+    let mut values = Vec::with_capacity(ids.len());
+    for id in ids {
+        values.push(element_value(ctx, id)?);
+    }
+    Ok(JsValue::from(
+        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
+    ))
+}
+
+fn elem_query_selector(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(root) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let Some(selector) = arg_string(args, 0) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let all = query_selector_all(d, &selector);
+            all.into_iter().find(|&nid| is_descendant_of(d, nid, root))
+        })
+    });
+    match found {
+        Some(Some(id)) => element_value(ctx, id),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn elem_query_selector_all(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(root) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    };
+    let ids = arg_string(args, 0)
+        .and_then(|selector| {
+            with_bridge(|bridge| {
+                bridge.with_document(|d| {
+                    query_selector_all(d, &selector)
+                        .into_iter()
+                        .filter(|&nid| is_descendant_of(d, nid, root))
+                        .collect::<Vec<_>>()
+                })
+            })
+        })
+        .unwrap_or_default();
+    let mut values = Vec::with_capacity(ids.len());
+    for id in ids {
+        values.push(element_value(ctx, id)?);
+    }
+    Ok(JsValue::from(
+        boa_engine::object::builtins::JsArray::from_iter(values, ctx),
+    ))
+}
+
+fn is_descendant_of(d: &Document, node: NodeId, ancestor: NodeId) -> bool {
+    let mut cur = d.parent_of(node);
+    for _ in 0..256 {
+        let Some(p) = cur else {
+            return false;
+        };
+        if p == ancestor {
+            return true;
+        }
+        cur = d.parent_of(p);
+    }
+    false
+}
+
+fn elem_matches(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(false));
+    };
+    let Some(selector) = arg_string(args, 0) else {
+        return Ok(JsValue::from(false));
+    };
+    let hit = with_bridge(|bridge| {
+        bridge.with_document(|d| query_selector_all(d, &selector).contains(&id))
+    })
+    .unwrap_or(false);
+    Ok(JsValue::from(hit))
+}
+
+fn elem_closest(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let Some(selector) = arg_string(args, 0) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let matching = query_selector_all(d, &selector);
+            let mut cur = Some(id);
+            for _ in 0..256 {
+                let Some(nid) = cur else {
+                    return None;
+                };
+                if matching.contains(&nid) {
+                    return Some(nid);
+                }
+                cur = d.parent_of(nid);
+            }
+            None
+        })
+    });
+    match found {
+        Some(Some(cid)) => element_value(ctx, cid),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn elem_contains(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(false));
+    };
+    let Some(other) = args.first().and_then(|v| node_id_of(v, ctx)) else {
+        return Ok(JsValue::from(false));
+    };
+    let hit = with_bridge(|bridge| {
+        bridge.with_document(|d| other == id || is_descendant_of(d, other, id))
+    })
+    .unwrap_or(false);
+    Ok(JsValue::from(hit))
+}
+
+fn elem_attach_shadow(
+    this: &JsValue,
+    _args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    Ok(this.clone())
+}
+
+fn elem_get_bounding_client_rect(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let rect = ObjectInitializer::new(ctx)
+        .property(js_string!("top"), 0.0, Attribute::all())
+        .property(js_string!("left"), 0.0, Attribute::all())
+        .property(js_string!("right"), 0.0, Attribute::all())
+        .property(js_string!("bottom"), 0.0, Attribute::all())
+        .property(js_string!("width"), 0.0, Attribute::all())
+        .property(js_string!("height"), 0.0, Attribute::all())
+        .property(js_string!("x"), 0.0, Attribute::all())
+        .property(js_string!("y"), 0.0, Attribute::all())
+        .build();
+    Ok(JsValue::from(rect))
 }
 
 fn elem_children_get(
