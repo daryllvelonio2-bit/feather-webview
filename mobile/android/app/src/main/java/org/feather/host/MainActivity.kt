@@ -81,6 +81,7 @@ class MainActivity : Activity() {
         @Volatile var loadGen: Long = 0L,
         val engineLock: Any = Any(),
         @Volatile var destroyed: Boolean = false,
+        @Volatile var dumpedOnce: Boolean = false,
     )
 
     private val engineExec = Executors.newSingleThreadExecutor { r ->
@@ -1998,6 +1999,21 @@ class MainActivity : Activity() {
             nativePumpTurn(tab.handle)
             nativeRenderInto(tab.handle, buffer)
         }
+        // Closeout5 debug dump (once per load): computed proof for
+        // closed menus/dropdowns lands in logcat (tag FeatherDump).
+        if (!tab.dumpedOnce) {
+            tab.dumpedOnce = true
+            try {
+                val dump = synchronized(tab.engineLock) {
+                    nativeDebugDump(tab.handle, "Dropdown__") + "\n---MENU---\n" +
+                        nativeDebugDump(tab.handle, "menu__") + "\n---CONTAINER---\n" +
+                        nativeDebugDump(tab.handle, "Container__")
+                }
+                android.util.Log.i("FeatherDump", dump ?: "<null>")
+            } catch (e: Exception) {
+                android.util.Log.w("FeatherDump", "dump failed: $e")
+            }
+        }
         if (rc != 0) return
         val bitmap = renderBitmap?.takeIf { it.width == w && it.height == h && !it.isRecycled }
             ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { renderBitmap = it }
@@ -2105,6 +2121,7 @@ class MainActivity : Activity() {
     private external fun nativeTitle(handle: Long): String?
     private external fun nativeLastError(handle: Long): String?
     private external fun nativeRenderInto(handle: Long, out: ByteArray): Int
+    private external fun nativeDebugDump(handle: Long, needle: String): String?
     private external fun nativePumpTurn(handle: Long): Int
     // Legacy sentinel (returns null): declared for API stability; render path is nativeRenderInto below.
     private external fun nativeRender(handle: Long): ByteArray?
