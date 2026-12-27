@@ -1260,6 +1260,64 @@ fn sanitize_min_font_size(px: f32) -> f32 {
 /// `collect_images` note in `load_html`) — re-running
 /// `collect_images` after a runtime change restores them, which
 /// `set_text_scale`/`set_min_font_size` do. No-op at (1.0, 0).
+/// Re-apply decoded image/SVG intrinsic width/height hints after any
+/// `compute_styles` recompute. Without this, `run_event_loop_turn()`
+/// (called on every frame before `nativeRenderInto`), `eval()`,
+/// `drain_pending_fetches()`, and scheme/contrast switches wiped all
+/// `collect_images` intrinsic sizes back to `auto` -> height `0px`
+/// (device-verified: Google wordmark 0x0, Wikipedia globe 57x0,
+/// GitHub avatars/icons Wx0, ChatGPT logo 43x0).
+fn apply_image_intrinsic_sizes(
+    doc: &feather_dom::Document,
+    images: &HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
+    styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+) {
+    for (&id, data) in images {
+        let iw = data.width as f32;
+        let ih = data.height as f32;
+        let Some(style) = styles.get_mut(&id) else {
+            continue;
+        };
+        let is_svg = doc.tag_name(id).eq_ignore_ascii_case("svg");
+        let attr_w = doc
+            .get_attr(id, "width")
+            .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0);
+        let attr_h = doc
+            .get_attr(id, "height")
+            .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0);
+        let css_w = match style.width {
+            feather_css::Length::Px(w) if w > 0.0 => Some(w),
+            _ => None,
+        };
+        let auto_w = matches!(
+            style.width,
+            feather_css::Length::Auto | feather_css::Length::NoneKw
+        );
+        let auto_h = matches!(
+            style.height,
+            feather_css::Length::Auto | feather_css::Length::NoneKw
+        );
+        if auto_w {
+            style.width = feather_css::Length::Px(attr_w.unwrap_or(iw));
+        } else if is_svg && matches!(style.width, feather_css::Length::Percent(_)) {
+            if let Some(w) = attr_w {
+                style.width = feather_css::Length::Px(w);
+            }
+        }
+        if auto_h || (is_svg && matches!(style.height, feather_css::Length::Percent(_))) {
+            let h = match (css_w, attr_h, attr_w) {
+                (Some(cw), _, _) if iw > 0.0 => cw * ih / iw,
+                (None, Some(h), _) => h,
+                (None, None, Some(w)) if iw > 0.0 => w * ih / iw,
+                _ => ih,
+            };
+            style.height = feather_css::Length::Px(h);
+        }
+    }
+}
+
 fn apply_text_scaling(
     styles: &mut std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
     text_scale: f32,
@@ -3387,6 +3445,7 @@ impl WebView {
                     self.size.0,
                 );
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+                apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
             }
             // B7: adopt mutations (eval is host-driven JS too) and
             // persist local areas when a data_dir is set.
@@ -3469,6 +3528,7 @@ impl WebView {
                     self.size.0,
                 );
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+                apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
             }
             // E2: invokes queued by timer scripts (incl. IPC result
             // deliveries) forward/reject here; answer deliveries ride
@@ -3497,6 +3557,7 @@ impl WebView {
                     self.size.0,
                 );
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+                apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
             }
             self.drain_pending_fetches();
             self.drain_ipc_invokes();
@@ -3859,6 +3920,7 @@ impl WebView {
             self.styles =
                 feather_css::compute_styles(&self.document, &self.stylesheet_snapshot, self.size.0);
             apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+            apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
         }
         self.drain_console_events();
     }
@@ -5127,6 +5189,7 @@ impl WebView {
         // re-apply the host text scale/floor (same values, same rule
         // as on load) so a scheme switch never silently un-scales.
         apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+        apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
     }
 
     /// Current G3 high-contrast preference (no-preference default).
@@ -5160,6 +5223,7 @@ impl WebView {
         self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
         self.linked_layout.get_mut().take();
         apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+        apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
     }
 
     /// Current G3 text-scaling factor (1.0 = 100%, ACCESSIBILITY §2).
