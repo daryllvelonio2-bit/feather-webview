@@ -286,10 +286,10 @@ fn scan_module(
                 i += 1;
             }
             let word = &script[start..i];
-            if !prev_dot && !prev_ident && word == "import" {
+            if !prev_dot && word == "import" {
                 let rest = &script[i..];
                 let rb = rest.as_bytes();
-                // `import.meta`
+                // `import.meta` (may follow unary keywords like `typeof import.meta.url`).
                 if rb.starts_with(b".meta") && !rb.get(5).copied().is_some_and(is_ident_cont) {
                     if emit {
                         out.push_str("({url:");
@@ -303,30 +303,32 @@ fn scan_module(
                     prev_dot = false;
                     continue;
                 }
-                // Static import declaration.
-                let next_non_ws = skip_ws_and_comments(bytes, i);
-                let next_b = bytes.get(next_non_ws).copied().unwrap_or(0);
-                let is_unambiguous = matches!(next_b, b'{' | b'*' | b'\'' | b'"');
-                let is_stmt_import =
-                    is_unambiguous || (at_stmt_start && brace_depth == 0 && is_ident_start(next_b));
-                if is_stmt_import && next_b != b'(' && next_b != b'.' {
-                    let stmt_end = find_stmt_end(bytes, start);
-                    let stmt = &script[start..stmt_end];
-                    if let Some((replacement, spec)) =
-                        rewrite_import_stmt(stmt, resolve, &mut tmp_counter)
-                    {
-                        if let Some(s) = spec {
-                            specs.push(s);
+                if !prev_ident {
+                    // Static import declaration.
+                    let next_non_ws = skip_ws_and_comments(bytes, i);
+                    let next_b = bytes.get(next_non_ws).copied().unwrap_or(0);
+                    let is_unambiguous = matches!(next_b, b'{' | b'*' | b'\'' | b'"');
+                    let is_stmt_import = is_unambiguous
+                        || (at_stmt_start && brace_depth == 0 && is_ident_start(next_b));
+                    if is_stmt_import && next_b != b'(' && next_b != b'.' {
+                        let stmt_end = find_stmt_end(bytes, start);
+                        let stmt = &script[start..stmt_end];
+                        if let Some((replacement, spec)) =
+                            rewrite_import_stmt(stmt, resolve, &mut tmp_counter)
+                        {
+                            if let Some(s) = spec {
+                                specs.push(s);
+                            }
+                            if emit {
+                                out.push_str(&replacement);
+                            }
+                            i = stmt_end;
+                            at_stmt_start = true;
+                            can_start_regex = true;
+                            prev_ident = false;
+                            prev_dot = false;
+                            continue;
                         }
-                        if emit {
-                            out.push_str(&replacement);
-                        }
-                        i = stmt_end;
-                        at_stmt_start = true;
-                        can_start_regex = true;
-                        prev_ident = false;
-                        prev_dot = false;
-                        continue;
                     }
                 }
             }
@@ -350,6 +352,7 @@ fn scan_module(
                         i = start + consumed;
                         at_stmt_start = replacement.is_empty()
                             || replacement.ends_with(';')
+                            || replacement.ends_with('}')
                             || replacement.ends_with('\n');
                         can_start_regex = true;
                         prev_ident = false;
@@ -1116,5 +1119,13 @@ mod tests {
         let js = transpile_module_to_script(src, "https://ex/t.js", |s| s.to_string());
         assert!(js.contains("Object.defineProperty(__exports,\"ok\""));
         assert!(js.contains("const ok=1;"));
+    }
+
+    #[test]
+    fn typeof_import_meta_url_rewrites_in_wp_runtime() {
+        let src = r#"if("string"==typeof import.meta.url)c=import.meta.url;export{c as __webpack_require__};"#;
+        let js = transpile_module_to_script(src, "https://gh/wp.js", |s| s.to_string());
+        assert!(!js.contains("import.meta"));
+        assert!(js.contains(r#"typeof ({url:"https://gh/wp.js",env:{}}).url"#));
     }
 }

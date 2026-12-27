@@ -1776,8 +1776,11 @@ fn layout_block_children(
                             out.push_str(trimmed);
                             return out.len() - before;
                         }
-                        let group =
-                            in_hidden_group || styles.get(&id).is_some_and(|s| s.opacity <= 0.0);
+                        let group = in_hidden_group
+                            || styles.get(&id).is_some_and(|s| {
+                                s.opacity <= 0.0
+                                    || matches!(s.text_indent, Length::Px(v) if v <= -500.0)
+                            });
                         if let NodeData::Element(el) = &node.data {
                             if el.tag.eq_ignore_ascii_case("script")
                                 || el.tag.eq_ignore_ascii_case("style")
@@ -1843,6 +1846,19 @@ fn layout_block_children(
         content_x,
         content_w,
     );
+    // Enclose self-originating floats when establishing a BFC
+    // (`overflow: hidden`) or when the block has no in-flow height
+    // (classic clearfix containers such as Wikipedia's
+    // `.central-featured` and `.other-projects` whose children are all
+    // floated).
+    let own_floats = &floats[inherited_floats.len()..];
+    if !own_floats.is_empty() && (parent_style.overflow_hidden || cursor_y <= content_y + 0.5) {
+        let float_bottom = own_floats
+            .iter()
+            .map(|f| f.y + f.height)
+            .fold(cursor_y, f32::max);
+        cursor_y = cursor_y.max(float_bottom);
+    }
     (cursor_y - content_y).max(0.0)
 }
 

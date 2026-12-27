@@ -1187,6 +1187,8 @@ pub struct ComputedStyle {
     pub border_radius: f32,
     /// Whether `overflow` clips descendants (`hidden`/`clip`/`scroll`/`auto`).
     pub overflow_hidden: bool,
+    /// `text-indent` (inherited; strongly negative values hide text).
+    pub text_indent: Length,
     /// Visual `text-decoration: underline`.
     pub underline: bool,
     /// Visual `text-decoration: line-through`.
@@ -1340,6 +1342,7 @@ impl Default for ComputedStyle {
             column_gap: Length::Px(0.0),
             border_radius: 0.0,
             overflow_hidden: false,
+            text_indent: Length::Px(0.0),
             underline: false,
             line_through: false,
             z_index: None,
@@ -4257,6 +4260,7 @@ const INHERITED: &[&str] = &[
     "font-weight",
     "line-height",
     "text-align",
+    "text-indent",
     "visibility",
     "direction",
 ];
@@ -4499,6 +4503,11 @@ fn apply_declaration(
         "line-height" => {
             if let Ok(v) = value.trim().parse::<f32>() {
                 style.line_height = v;
+            }
+        }
+        "text-indent" => {
+            if let Some(l) = parse_length(value) {
+                style.text_indent = l;
             }
         }
         "text-align" => {
