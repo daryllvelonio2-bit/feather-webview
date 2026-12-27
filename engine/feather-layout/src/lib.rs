@@ -678,14 +678,39 @@ fn layout_out_of_flow(
 /// already propagates the inherited value, so this is just the
 /// canonical check (case-insensitive; apply_declaration stores
 /// lowercase, but be defensive).
-/// True when text under `style` must contribute nothing: the style
-/// itself is visibility:hidden with opacity 0 (closed-menu idiom:
-/// `opacity:0; visibility:hidden` together hide the subtree; a
-/// `visibility:visible` descendant still re-shows per CSS2.1).
-/// Opacity alone (ghost text, no visibility hiding) still measures
-/// (it paints transparently but keeps layout size in real engines).
+/// True when text under `style` must contribute nothing at this
+/// element: closed-menu idiom (`opacity:0` AND
+/// `visibility:hidden`). Opacity is NOT inherited, so a descendant
+/// with `visibility:visible; opacity:1` inside still carries
+/// visible opacity 1 — the group-kill must consult ANCESTORS
+/// (`ancestor_group_hidden`), not just the local style.
 fn subtree_text_hidden(style: &ComputedStyle) -> bool {
     !visibility_visible(style) && style.opacity <= 0.0
+}
+
+/// True when any DOM ancestor (including self) forms a hidden
+/// group: `opacity: 0` anywhere up the chain kills the whole group
+/// per CSS (opacity groups), regardless of descendant overrides.
+/// Used to suppress text that layout lifted out of its subtree
+/// (inline collectors, flex anonymous items) into an ancestor run.
+fn ancestor_group_hidden(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    id: NodeId,
+) -> bool {
+    let mut cur: Option<NodeId> = Some(id);
+    let mut depth = 0usize;
+    while let Some(nid) = cur {
+        if styles.get(&nid).is_some_and(|s| s.opacity <= 0.0) {
+            return true;
+        }
+        cur = doc.parent_of(nid);
+        depth += 1;
+        if depth > 128 {
+            break;
+        }
+    }
+    false
 }
 
 fn visibility_visible(style: &ComputedStyle) -> bool {
@@ -1146,6 +1171,15 @@ fn layout_block_children(
                         content_x: f32,
                         content_w: f32| {
         if text.trim().is_empty() {
+            text.clear();
+            *node = None;
+            return;
+        }
+        // Closeout7: lifted inline runs carry the contributing
+        // node's id. If that node sits inside an opacity:0 group
+        // (closed dropdown/menu), the run must not paint — layout
+        // lifted it, so paint ancestry no longer protects it.
+        if node.is_some_and(|n| ancestor_group_hidden(doc, styles, n)) {
             text.clear();
             *node = None;
             return;
@@ -1613,10 +1647,22 @@ fn layout_block_children(
                         id: NodeId,
                         out: &mut String,
                     ) -> usize {
+                        append_visible_text_inner(doc, styles, id, out, false)
+                    }
+                    fn append_visible_text_inner(
+                        doc: &Document,
+                        styles: &HashMap<NodeId, ComputedStyle>,
+                        id: NodeId,
+                        out: &mut String,
+                        in_hidden_group: bool,
+                    ) -> usize {
                         let Ok(node) = doc.node(id) else {
                             return 0;
                         };
                         if let NodeData::Text(t) = &node.data {
+                            if in_hidden_group {
+                                return 0;
+                            }
                             let trimmed = t.trim();
                             if trimmed.is_empty() {
                                 return 0;
@@ -1634,6 +1680,8 @@ fn layout_block_children(
                             out.push_str(trimmed);
                             return out.len() - before;
                         }
+                        let group =
+                            in_hidden_group || styles.get(&id).is_some_and(|s| s.opacity <= 0.0);
                         if let NodeData::Element(el) = &node.data {
                             if el.tag.eq_ignore_ascii_case("script")
                                 || el.tag.eq_ignore_ascii_case("style")
@@ -1655,6 +1703,9 @@ fn layout_block_children(
                             if styles.get(&id).is_some_and(|s| s.display == Display::None) {
                                 return 0;
                             }
+                            // Opacity groups: opacity:0 on self or
+                            // any ancestor kills the whole subtree
+                            // (no descendant override resurrects it).
                             if styles.get(&id).is_some_and(subtree_text_hidden) {
                                 let mut added = 0usize;
                                 for &c in doc.children_of(id) {
@@ -1662,7 +1713,8 @@ fn layout_block_children(
                                         doc.node(c).map(|n| &n.data),
                                         Ok(NodeData::Element(_))
                                     ) {
-                                        added += append_visible_text(doc, styles, c, out);
+                                        added +=
+                                            append_visible_text_inner(doc, styles, c, out, group);
                                     }
                                 }
                                 return added;
@@ -1670,7 +1722,7 @@ fn layout_block_children(
                         }
                         let mut added = 0usize;
                         for &c in doc.children_of(id) {
-                            added += append_visible_text(doc, styles, c, out);
+                            added += append_visible_text_inner(doc, styles, c, out, group);
                         }
                         added
                     }
@@ -2751,6 +2803,38 @@ mod tests {
             }
         }
         // ...and the visible paragraph still paints.
+        assert!(all
+            .iter()
+            .any(|l| l.contains("VisiblePara") && l.contains("vis=true")));
+    }
+
+    #[test]
+    fn closed_menu_visible_descendant_still_hidden_by_group() {
+        // Closeout7 regression (device-verified GitHub): a
+        // visibility:visible;opacity:1 descendant inside an
+        // opacity:0 ancestor must NOT paint (opacity groups kill
+        // the subtree; visibility override cannot resurrect it).
+        // Layout lifts this text into an ancestor inline run, so
+        // the run gate (ancestor_group_hidden) must suppress it.
+        let html = "<header><div class=dd><span class=inner>SecretWord</span></div></header><p>VisiblePara</p>";
+        let css = ".dd { opacity: 0; visibility: hidden; } .inner { visibility: visible; opacity: 1; } p { margin: 0; }";
+        let (_doc, lay) = build(html, css);
+        fn texts(b: &LayoutBox, out: &mut Vec<String>) {
+            if b.kind == BoxKind::Text {
+                out.push(format!("{}|vis={}|op={}", b.text, b.visible, b.opacity));
+            }
+            for c in &b.children {
+                texts(c, out);
+            }
+        }
+        let mut all = Vec::new();
+        texts(&lay.root, &mut all);
+        // Strict: no text box may carry the secret at all (the
+        // flush gate suppresses lifted runs wholesale).
+        assert!(
+            !all.iter().any(|l| l.contains("SecretWord")),
+            "secret text box exists (lift leak): {all:?}"
+        );
         assert!(all
             .iter()
             .any(|l| l.contains("VisiblePara") && l.contains("vis=true")));
