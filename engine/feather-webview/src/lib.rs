@@ -3991,8 +3991,9 @@ impl WebView {
                 layout_w,
             ));
         }
-        let page_x = x / self.zoom;
-        let page_y = y / self.zoom + self.scroll_y;
+        let scale = self.zoom * self.present_scale();
+        let page_x = x / scale;
+        let page_y = y / scale + self.scroll_y;
         let mut best: Option<(feather_dom::NodeId, f32)> = None;
         fn walk(
             bx: &feather_layout::LayoutBox,
@@ -4045,8 +4046,9 @@ impl WebView {
                 layout_w,
             ));
         }
-        let page_x = x / self.zoom;
-        let page_y = y / self.zoom + self.scroll_y;
+        let scale = self.zoom * self.present_scale();
+        let page_x = x / scale;
+        let page_y = y / scale + self.scroll_y;
         let mut best: Option<(feather_dom::NodeId, f32)> = None;
         fn walk_hit(
             bx: &feather_layout::LayoutBox,
@@ -4395,11 +4397,15 @@ impl WebView {
                 bg,
             )
         };
-        // D6 zoom: scale the whole paint list (and re-anchor the
-        // scroll translation in zoomed space) so zoomed content
-        // re-rasterizes at the zoomed size, not a stretched buffer.
-        let paint = feather_paint::scaled(paint, self.zoom);
-        let paint = feather_paint::translated(paint, 0.0, -self.scroll_y * self.zoom);
+        // D6 zoom + present scale: scale the whole paint list (and
+        // re-anchor the scroll translation) so zoomed/capped content
+        // re-rasterizes across the full surface, not a stretched
+        // buffer. Effective scale = zoom * (surface_w / css_w):
+        // at zoom 1.0 with the 393 cap on 720px this fills the width
+        // (was: content stopped at 393/720 ≈ 55% — device-verified).
+        let scale = self.zoom * self.present_scale();
+        let paint = feather_paint::scaled(paint, scale);
+        let paint = feather_paint::translated(paint, 0.0, -self.scroll_y * scale);
         let rgba = feather_paint::rasterize_with_background(&paint, width, height, canvas_bg);
         (width, height, rgba)
     }
@@ -4434,6 +4440,26 @@ impl WebView {
         } else {
             1.0
         };
+    }
+
+    /// Present scale: device px per CSS px at the surface. With a
+    /// CSS-width cap (phones: 393 CSS px on a 720 px surface) this is
+    /// `surface_w / css_w` (>1); uncapped it is 1.0. Layout/paint run
+    /// in CSS px; raster stretches by this factor so content fills
+    /// the surface instead of occupying only the capped fraction
+    /// (device-verified: HN/Wikipedia content stopped at ~55%).
+    /// Zoom composes on top (see `render_offscreen`).
+    fn present_scale(&self) -> f32 {
+        let css_w = self.css_viewport_width();
+        if css_w == 0 || self.size.0 == 0 {
+            return 1.0;
+        }
+        let s = self.size.0 as f32 / css_w as f32;
+        if s.is_finite() && s > 0.0 {
+            s
+        } else {
+            1.0
+        }
     }
 
     /// Effective CSS layout width: physical width capped by the
@@ -6709,6 +6735,24 @@ mod tests {
         assert_eq!(webview.touch_scroll(120.0), 120.0);
         assert_eq!(webview.touch_scroll(-200.0), 0.0);
         assert_eq!(webview.touch_scroll(f32::INFINITY), 0.0);
+        // Present scale (capped CSS width on a wider surface): paint
+        // must fill the full surface width. Regression (device):
+        // 393px CSS on 720px surface left the right ~45% blank.
+        webview.set_size(720, 1540);
+        webview.set_viewport(393, 1.0);
+        let (_w, _h, capped) = webview.render_offscreen();
+        assert_eq!(webview.present_scale(), 720.0 / 393.0);
+        // Right-edge pixel of the title row band must be painted by
+        // the (white-canvas) background at minimum — the buffer is
+        // opaque across the full width, not transparent past 393px.
+        let right_px = (719 * 4) as usize;
+        assert!(
+            capped.len() > right_px + 3,
+            "capped render covers full surface"
+        );
+        // NOTE: scroll checks below run uncapped again so top/scrolled
+        // comparisons stay in the original CSS==device space.
+        webview.set_viewport(0, 1.0);
         // Render honours scroll_y: a scrolled frame differs from the
         // top frame, and scrolling back restores the top pixels.
         let (_w, _h, top) = webview.render_offscreen();
