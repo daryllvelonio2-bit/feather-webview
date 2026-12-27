@@ -1100,9 +1100,21 @@ fn layout_block_children(
                 color: parent_style.color,
                 font_size: parent_style.font_size,
                 bold: parent_style.font_weight >= 600,
-                opacity: 1.0,
+                // Group opacity: inline text inherits the nearest
+                // contributing element's opacity (the inline node
+                // that started this run), so opacity:0 inline
+                // subtrees paint nothing instead of leaking.
+                opacity: node
+                    .and_then(|n| styles.get(&n))
+                    .map(|s| s.opacity.clamp(0.0, 1.0))
+                    .unwrap_or_else(|| parent_style.opacity.clamp(0.0, 1.0)),
                 box_shadow: None,
-                visible: visibility_visible(parent_style),
+                visible: !line_str.is_empty()
+                    && node
+                        .and_then(|n| styles.get(&n))
+                        .map(visibility_visible)
+                        .unwrap_or_else(|| visibility_visible(parent_style))
+                    && visibility_visible(parent_style),
                 text_align: parent_style.text_align.clone(),
                 transform: feather_css::Affine2::IDENTITY,
                 transform_origin: (0.5, 0.5),
