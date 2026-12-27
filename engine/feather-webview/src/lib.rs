@@ -3985,13 +3985,14 @@ impl WebView {
         }
         if self.linked_layout.borrow().is_none() {
             let layout_w = self.css_viewport_width() as f32;
-            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout_with_viewport_height(
                 &self.document,
                 &self.styles,
                 layout_w,
+                self.css_viewport_height(),
             ));
         }
-        let scale = self.zoom * self.present_scale();
+        let scale = self.present_scale();
         let page_x = x / scale;
         let page_y = y / scale + self.scroll_y;
         let mut best: Option<(feather_dom::NodeId, f32)> = None;
@@ -4040,13 +4041,14 @@ impl WebView {
         }
         if self.linked_layout.borrow().is_none() {
             let layout_w = self.css_viewport_width() as f32;
-            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout_with_viewport_height(
                 &self.document,
                 &self.styles,
                 layout_w,
+                self.css_viewport_height(),
             ));
         }
-        let scale = self.zoom * self.present_scale();
+        let scale = self.present_scale();
         let page_x = x / scale;
         let page_y = y / scale + self.scroll_y;
         let mut best: Option<(feather_dom::NodeId, f32)> = None;
@@ -4373,10 +4375,11 @@ impl WebView {
         // when a cap is set — phone widths win over desktop surfaces.
         let layout_w = self.css_viewport_width() as f32;
         if self.linked_layout.borrow().is_none() {
-            *self.linked_layout.borrow_mut() = Some(feather_layout::layout(
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout_with_viewport_height(
                 &self.document,
                 &self.styles,
                 layout_w,
+                self.css_viewport_height(),
             ));
         }
         let (paint, canvas_bg) = {
@@ -4397,13 +4400,15 @@ impl WebView {
                 bg,
             )
         };
-        // D6 zoom + present scale: scale the whole paint list (and
-        // re-anchor the scroll translation) so zoomed/capped content
-        // re-rasterizes across the full surface, not a stretched
-        // buffer. Effective scale = zoom * (surface_w / css_w):
-        // at zoom 1.0 with the 393 cap on 720px this fills the width
+        // D6 zoom + present scale: `css_viewport_width` already
+        // folds zoom (zoomed-in narrows the CSS viewport), so the
+        // device-px-per-CSS-px factor is exactly
+        // `surface_w / css_w` — no extra zoom multiply (that would
+        // double-count: uncapped zoom 2x gave 4x paint). Uncapped
+        // this reduces to the zoom factor; capped at zoom 1.0 on a
+        // 720px surface it is 720/393 so content fills the width
         // (was: content stopped at 393/720 ≈ 55% — device-verified).
-        let scale = self.zoom * self.present_scale();
+        let scale = self.present_scale();
         let paint = feather_paint::scaled(paint, scale);
         let paint = feather_paint::translated(paint, 0.0, -self.scroll_y * scale);
         let rgba = feather_paint::rasterize_with_background(&paint, width, height, canvas_bg);
@@ -4444,11 +4449,11 @@ impl WebView {
 
     /// Present scale: device px per CSS px at the surface. With a
     /// CSS-width cap (phones: 393 CSS px on a 720 px surface) this is
-    /// `surface_w / css_w` (>1); uncapped it is 1.0. Layout/paint run
-    /// in CSS px; raster stretches by this factor so content fills
-    /// the surface instead of occupying only the capped fraction
+    /// `surface_w / css_w` (>1); uncapped it equals the zoom factor
+    /// (since `css_viewport_width` folds zoom). Layout/paint run in
+    /// CSS px; raster stretches by this factor so content fills the
+    /// surface instead of occupying only the capped fraction
     /// (device-verified: HN/Wikipedia content stopped at ~55%).
-    /// Zoom composes on top (see `render_offscreen`).
     fn present_scale(&self) -> f32 {
         let css_w = self.css_viewport_width();
         if css_w == 0 || self.size.0 == 0 {
@@ -4465,6 +4470,25 @@ impl WebView {
     /// Effective CSS layout width: physical width capped by the
     /// form-factor maximum (never wider than the zoom-adjusted
     /// surface; see [`WebView::set_zoom`]).
+    /// Effective CSS viewport height in CSS px: surface height
+    /// divided by present scale (zoom folded, like width), so `vh`
+    /// units resolve against the visible CSS viewport.
+    fn css_viewport_height(&self) -> f32 {
+        let s = self.present_scale();
+        if s.is_finite() && s > 0.0 && self.size.1 > 0 {
+            self.size.1 as f32 / s
+        } else {
+            self.css_viewport_width() as f32
+        }
+    }
+
+    /// Device px per CSS px (see private `present_scale`): exposed
+    /// for hosts that overlay CSS-space rects (find highlights) on
+    /// the device-px bitmap.
+    pub fn present_scale_pub(&self) -> f32 {
+        self.present_scale()
+    }
+
     pub fn css_viewport_width(&self) -> u32 {
         // Zoomed-out shrinks the surface before viewport caps, so
         // 0.5x on a 200px surface lays out + scrolls like ~400 CSS px.

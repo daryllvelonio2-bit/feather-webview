@@ -467,6 +467,26 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeSetZoom(
 }
 
 #[unsafe(no_mangle)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_feather_host_MainActivity_nativePresentScale(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jfloat {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return 1.0;
+        }
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &*(handle as *const HostState) };
+        let Some(webview) = state.webview.as_ref() else {
+            return 1.0;
+        };
+        webview.present_scale_pub()
+    }));
+    result.unwrap_or(1.0)
+}
+
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeGetZoom(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
