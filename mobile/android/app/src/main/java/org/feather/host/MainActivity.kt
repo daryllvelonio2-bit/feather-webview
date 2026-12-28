@@ -358,6 +358,23 @@ class MainActivity : Activity() {
             ),
         )
 
+        // Notice banner (FR-F3 + load errors), stacked flush above the bar.
+        noticeView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#B00020"))
+            setBackgroundColor(Color.parseColor("#FFEBEE"))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            visibility = View.GONE
+            setOnClickListener { hideNotice() }
+        }
+        bottom.addView(
+            noticeView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(6) },
+        )
+
         // Home search row: magnifier | Search or enter URL | mic | scan
         homeSearchRow = FrameLayout(this).apply {
             background = resources.getDrawable(R.drawable.bg_search, theme)
@@ -535,23 +552,6 @@ class MainActivity : Activity() {
             ),
         )
 
-        // Notice banner (FR-F3 + load errors), above the bottom stack.
-        noticeView = TextView(this).apply {
-            textSize = 14f
-            setTextColor(Color.parseColor("#B00020"))
-            setBackgroundColor(Color.parseColor("#FFEBEE"))
-            setPadding(16, 10, 16, 10)
-            visibility = View.GONE
-            setOnClickListener { hideNotice() }
-        }
-        root.addView(
-            noticeView,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM,
-            ).apply { bottomMargin = dp(122) },
-        )
         loadPrefs()
         setContentView(root)
         applyWindowInsets(root)
@@ -2073,8 +2073,9 @@ class MainActivity : Activity() {
 
     private fun syncAddressBar() {
         val tab = activeTab ?: return
-        addressField?.setText(tab.url)
-        addressField?.setSelection(addressField?.text?.length ?: 0)
+        val shown = if (tab.url.equals(HOME_URL, ignoreCase = true)) "" else tab.url
+        addressField?.setText(shown)
+        addressField?.setSelection(shown.length)
     }
 
     // --- Lifecycle ----------------------------------------------------------
