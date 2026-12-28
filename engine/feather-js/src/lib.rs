@@ -2351,7 +2351,20 @@ const WEB_API_SHIM: &str = r##"
   for (var _di = 0; _di < _domIfaces.length; _di++) {
     var _dn = _domIfaces[_di];
     if (typeof g[_dn] !== "function") {
-      g[_dn] = function() {};
+      if (_dn === "HTMLElement") {
+        g.HTMLElement = function HTMLElement() {
+          var el = g.__featherCurrentCE;
+          if (el) {
+            g.__featherCurrentCE = null;
+            return el;
+          }
+          return g.document && typeof g.document.createElement === "function"
+            ? g.document.createElement("div")
+            : this;
+        };
+      } else {
+        g[_dn] = function() {};
+      }
     }
   }
   var nextTimer = 1;
@@ -2911,6 +2924,35 @@ const WEB_API_SHIM: &str = r##"
               return d;
             }
           };
+        };
+      }
+      if (!g.__featherCreateElementWrapped && typeof g.document.createElement === "function") {
+        g.__featherCreateElementWrapped = true;
+        var __origCreateEl = g.document.createElement;
+        g.document.createElement = function(tag) {
+          var el = __origCreateEl.call(this, tag);
+          if (!el) return el;
+          var name = String(tag || "").toLowerCase();
+          var ctor = g.customElements && typeof g.customElements.get === "function"
+            ? g.customElements.get(name)
+            : null;
+          if (typeof ctor === "function") {
+            if (ctor.prototype && typeof Object.setPrototypeOf === "function") {
+              try { Object.setPrototypeOf(el, ctor.prototype); } catch (_) {}
+            }
+            var prevCE = g.__featherCurrentCE;
+            g.__featherCurrentCE = el;
+            try {
+              var inst = new ctor();
+              if (inst && typeof inst === "object") {
+                el = inst;
+              }
+            } catch (_) {
+            } finally {
+              g.__featherCurrentCE = prevCE;
+            }
+          }
+          return el;
         };
       }
       if (!g.document.location) {
@@ -9979,5 +10021,30 @@ mod tests {
         assert!(engine
             .eval("function inf() { return inf(); } inf();")
             .is_err());
+    }
+
+    #[test]
+    fn custom_elements_create_element_runs_constructor_and_prototype() {
+        let mut engine = BoaEngine::new();
+        let res = engine
+            .eval(
+                "class InnerEl extends HTMLElement { \
+                   constructor() { super(); this.kind = 'inner'; } \
+                 } \
+                 class FrameEl extends HTMLElement { \
+                   constructor() { \
+                     super(); \
+                     this.delegate = { ok: true }; \
+                     this.child = document.createElement('x-inner'); \
+                   } \
+                   ping() { return 42; } \
+                 } \
+                 customElements.define('x-inner', InnerEl); \
+                 customElements.define('x-frame', FrameEl); \
+                 var el = document.createElement('x-frame'); \
+                 [el instanceof FrameEl, el instanceof HTMLElement, el.delegate.ok, el.child.kind, el.ping(), el.tagName].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"true|true|true|inner|42|X-FRAME\"");
     }
 }
