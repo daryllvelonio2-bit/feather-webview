@@ -3916,7 +3916,7 @@ impl WebView {
                 engine.deliver_pending_ipc();
                 ran
             };
-            {
+            if ran > 0 {
                 let engine = self
                     .js_engine
                     .get_or_insert_with(feather_js::BoaEngine::new);
@@ -3940,12 +3940,15 @@ impl WebView {
             // the timer queue, drained by a second turn inside this
             // call so `respond_ipc` results land in the same turn.
             self.drain_ipc_invokes();
-            if let Some(engine) = self.js_engine.as_mut() {
-                let ran2 = engine.run_event_loop_turn();
-                ran += ran2;
+            let ran2 = if let Some(engine) = self.js_engine.as_mut() {
+                let r2 = engine.run_event_loop_turn();
+                ran += r2;
                 engine.deliver_pending_ipc();
-            }
-            {
+                r2
+            } else {
+                0
+            };
+            if ran2 > 0 {
                 let engine = self
                     .js_engine
                     .get_or_insert_with(feather_js::BoaEngine::new);
