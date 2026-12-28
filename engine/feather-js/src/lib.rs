@@ -4098,7 +4098,7 @@ fn js_value_to_json_text(value: &JsValue, ctx: &mut Context) -> String {
             if let Some(json) = json_obj.as_object() {
                 if let Ok(method) = json.get(js_string!("stringify"), ctx) {
                     if let Some(func) = method.as_object() {
-                        if let Ok(out) = func.call(&json_obj, &[value.clone()], ctx) {
+                        if let Ok(out) = func.call(&json_obj, std::slice::from_ref(value), ctx) {
                             if let Some(text) = out.as_string().map(|s| s.to_std_string_escaped()) {
                                 return text;
                             }
@@ -4142,7 +4142,7 @@ fn feather_invoke(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
         let promise = JsPromise::reject(
             JsNativeError::typ().with_message("feather invoke without bridge"),
             ctx,
-        );
+        )?;
         let _ = ctx.run_jobs();
         return Ok(promise.into());
     }
@@ -5929,7 +5929,7 @@ fn elem_return_empty_array(
 ) -> JsResult<JsValue> {
     Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
         ctx,
-    )))
+    )?))
 }
 
 fn elem_animate(
@@ -5937,7 +5937,7 @@ fn elem_animate(
     _args: &[JsValue],
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
-    let finished = boa_engine::object::builtins::JsPromise::resolve(JsValue::undefined(), ctx);
+    let finished = boa_engine::object::builtins::JsPromise::resolve(JsValue::undefined(), ctx)?;
     let anim = ObjectInitializer::new(ctx)
         .property(
             js_string!("finished"),
@@ -6151,7 +6151,7 @@ fn elem_get_attribute_names(
     let Some(id) = node_id_of(this, ctx) else {
         return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
             ctx,
-        )));
+        )?));
     };
     let names = with_bridge(|bridge| {
         bridge.with_document(|d| match d.node(id).map(|n| &n.data) {
@@ -6776,7 +6776,7 @@ fn elem_get_client_rects(
 ) -> JsResult<JsValue> {
     Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
         ctx,
-    )))
+    )?))
 }
 
 fn elem_attach_shadow(

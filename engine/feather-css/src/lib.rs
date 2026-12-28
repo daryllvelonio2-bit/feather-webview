@@ -754,20 +754,15 @@ fn strip_ascii_case_insensitive_suffix<'a>(value: &'a str, suffix: &str) -> Opti
 }
 
 /// Timing function (A9 subset; cubic-bezier).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum TimingFunction {
     Linear,
+    #[default]
     Ease,
     EaseIn,
     EaseOut,
     EaseInOut,
     CubicBezier(f32, f32, f32, f32),
-}
-
-impl Default for TimingFunction {
-    fn default() -> Self {
-        Self::Ease
-    }
 }
 
 impl TimingFunction {
