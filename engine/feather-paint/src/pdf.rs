@@ -115,6 +115,12 @@ fn emit_op(op: &PaintOp, page_h: f32, out: &mut String) {
             rect,
             widths,
             colors,
+        }
+        | PaintOp::RoundedBorder {
+            rect,
+            widths,
+            colors,
+            ..
         } => {
             let (x, y, w, h) = rect_to_pdf(*rect, page_h);
             let sides = [
@@ -341,6 +347,12 @@ fn transform_op(m: &Affine2, op: &PaintOp, page_h: f32, out: &mut String) {
             rect,
             widths,
             colors,
+        }
+        | PaintOp::RoundedBorder {
+            rect,
+            widths,
+            colors,
+            ..
         } => {
             let inner = PaintOp::Border {
                 rect: *rect,

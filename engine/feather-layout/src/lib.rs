@@ -2531,6 +2531,13 @@ fn layout_grid(
                 }
             }
         }
+        let total_w: f32 = widths.iter().sum();
+        if total_w > avail_w && avail_w > 0.0 {
+            let scale = avail_w / total_w;
+            for w in &mut widths {
+                *w *= scale;
+            }
+        }
         widths
     } else {
         vec![(avail_w / cols as f32).max(1.0); cols]
@@ -2543,8 +2550,21 @@ fn layout_grid(
     }
     let mut y = content_y;
     let line_h = feather_text::line_height_px(parent_style.font_size, parent_style.line_height);
+    let justify_items = parent_style.justify_items;
+    let align_items = parent_style.align_items;
+    fn shift_subtree(b: &mut LayoutBox, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        b.rect.x += dx;
+        b.rect.y += dy;
+        for ch in &mut b.children {
+            shift_subtree(ch, dx, dy);
+        }
+    }
     for chunk in items.chunks(cols) {
         let mut row_h = 0.0f32;
+        let row_start = children.len();
         for (idx, &cid) in chunk.iter().enumerate() {
             let x = col_x[idx];
             let col_w = col_widths[idx].max(1.0);
@@ -2606,10 +2626,12 @@ fn layout_grid(
             }
             let cs = styles.get(&cid).cloned().unwrap_or_default();
             let mut item_style = cs;
-            if matches!(item_style.width, Length::Auto | Length::NoneKw) {
+            if justify_items == feather_css::AlignItems::Stretch
+                && matches!(item_style.width, Length::Auto | Length::NoneKw)
+            {
                 item_style.width = Length::Px(col_w);
             }
-            let b = layout_block(
+            let mut b = layout_block(
                 doc,
                 styles,
                 cid,
@@ -2620,8 +2642,33 @@ fn layout_grid(
                 viewport_h,
                 viewport_w,
             );
+            let h_free = col_w - b.rect.width;
+            if h_free > 0.0 {
+                let dx = match justify_items {
+                    feather_css::AlignItems::Center => h_free * 0.5,
+                    feather_css::AlignItems::FlexEnd => h_free,
+                    _ => 0.0,
+                };
+                shift_subtree(&mut b, dx, 0.0);
+            }
             row_h = row_h.max(b.rect.height);
             children.push(b);
+        }
+        if matches!(
+            align_items,
+            feather_css::AlignItems::Center | feather_css::AlignItems::FlexEnd
+        ) {
+            for b in &mut children[row_start..] {
+                let v_free = row_h - b.rect.height;
+                if v_free > 0.0 {
+                    let dy = match align_items {
+                        feather_css::AlignItems::Center => v_free * 0.5,
+                        feather_css::AlignItems::FlexEnd => v_free,
+                        _ => 0.0,
+                    };
+                    shift_subtree(b, 0.0, dy);
+                }
+            }
         }
         y += row_h + row_gap;
     }
@@ -4114,6 +4161,32 @@ mod tests {
             lay.root.rect.width < 10_000.0,
             "percent padding/margin must not inflate intrinsic width to 1e6, got {}",
             lay.root.rect.width
+        );
+    }
+
+    #[test]
+    fn grid_place_items_centers_and_clamps_overflowing_tracks() {
+        let (_, lay) = build(
+            "<div class=btn><div class=ico></div></div><div class=row><div class=c1></div><div class=c2></div></div>",
+            ".btn { display: grid; place-items: center; width: 44px; height: 44px; } .ico { width: 24px; height: 24px; } \
+             .row { display: grid; grid-template-columns: 300px 300px; width: 300px; } .c1, .c2 { height: 10px; }",
+        );
+        let btn = &lay.root.children[0].children[0];
+        let ico = &btn.children[0];
+        assert!(
+            (ico.rect.x - btn.rect.x - 10.0).abs() < 0.5
+                && (ico.rect.y - btn.rect.y - 10.0).abs() < 0.5,
+            "expected centered 24x24 inside 44x44, got ico={:?} btn={:?}",
+            ico.rect,
+            btn.rect
+        );
+        let row = &lay.root.children[0].children[1];
+        let c2 = &row.children[1];
+        assert!(
+            c2.rect.x + c2.rect.width <= row.rect.x + row.rect.width + 0.5,
+            "expected overflowing grid columns clamped inside row, got c2={:?} row={:?}",
+            c2.rect,
+            row.rect
         );
     }
 }

@@ -54,6 +54,17 @@ pub enum PaintOp {
         /// Border colors top/right/bottom/left.
         colors: (Color, Color, Color, Color),
     },
+    /// Anti-aliased rounded border stroke around `rect`.
+    RoundedBorder {
+        /// Border-box rectangle.
+        rect: Rect,
+        /// Border widths top/right/bottom/left in px.
+        widths: (f32, f32, f32, f32),
+        /// Border colors top/right/bottom/left.
+        colors: (Color, Color, Color, Color),
+        /// Corner radius in px (clamped to half the min side).
+        radius: f32,
+    },
     /// Outer box shadow (offset/blur/spread in px).
     BoxShadow {
         /// Origin border-box rectangle.
@@ -357,15 +368,32 @@ pub fn build_paint_list_with_images(
                     with_opacity(b.border_color.2, opacity),
                     with_opacity(b.border_color.3, opacity),
                 );
-                emit(
-                    list,
-                    PaintOp::Border {
-                        rect: orect,
-                        widths: b.border,
-                        colors,
-                    },
-                    orect,
-                );
+                let rad = b
+                    .border_radius
+                    .min(orect.width * 0.5)
+                    .min(orect.height * 0.5);
+                if rad >= 1.5 {
+                    emit(
+                        list,
+                        PaintOp::RoundedBorder {
+                            rect: orect,
+                            widths: b.border,
+                            colors,
+                            radius: rad,
+                        },
+                        orect,
+                    );
+                } else {
+                    emit(
+                        list,
+                        PaintOp::Border {
+                            rect: orect,
+                            widths: b.border,
+                            colors,
+                        },
+                        orect,
+                    );
+                }
             }
             // Image content: `<img>`/`<picture>` replaced content and
             // CSS `background-image` share the engine's images map
@@ -513,7 +541,9 @@ pub fn translated(mut list: PaintList, dx: f32, dy: f32) -> PaintList {
     for op in &mut list.ops {
         match op {
             PaintOp::FillRect { rect, .. } => shift_in_place(rect, dx, dy),
-            PaintOp::Border { rect, .. } => shift_in_place(rect, dx, dy),
+            PaintOp::Border { rect, .. } | PaintOp::RoundedBorder { rect, .. } => {
+                shift_in_place(rect, dx, dy)
+            }
             PaintOp::BoxShadow { rect, .. } => shift_in_place(rect, dx, dy),
             PaintOp::Image { rect, .. } => shift_in_place(rect, dx, dy),
             PaintOp::TextRun { x, y, .. } => {
@@ -559,6 +589,19 @@ pub fn scaled(mut list: PaintList, scale: f32) -> PaintList {
                 widths.1 *= scale;
                 widths.2 *= scale;
                 widths.3 *= scale;
+            }
+            PaintOp::RoundedBorder {
+                rect,
+                widths,
+                radius,
+                ..
+            } => {
+                scale_rect_in_place(rect, scale);
+                widths.0 *= scale;
+                widths.1 *= scale;
+                widths.2 *= scale;
+                widths.3 *= scale;
+                *radius *= scale;
             }
             PaintOp::BoxShadow {
                 rect,
@@ -667,6 +710,14 @@ pub fn rasterize_with_background(
             } => {
                 draw_border(&mut pixels, w, h, *rect, *widths, *colors);
             }
+            PaintOp::RoundedBorder {
+                rect,
+                widths,
+                colors,
+                radius,
+            } => {
+                draw_rounded_border(&mut pixels, w, h, *rect, *widths, *colors, *radius);
+            }
             PaintOp::BoxShadow {
                 rect,
                 offset_x,
@@ -719,6 +770,7 @@ fn op_local_bounds(op: &PaintOp) -> Rect {
     match op {
         PaintOp::FillRect { rect, .. }
         | PaintOp::Border { rect, .. }
+        | PaintOp::RoundedBorder { rect, .. }
         | PaintOp::Image { rect, .. } => *rect,
         PaintOp::BoxShadow {
             rect,
@@ -829,6 +881,21 @@ fn draw_transformed(
             },
             widths: *widths,
             colors: *colors,
+        },
+        PaintOp::RoundedBorder {
+            rect,
+            widths,
+            colors,
+            radius,
+        } => PaintOp::RoundedBorder {
+            rect: Rect {
+                x: rect.x - origin_x,
+                y: rect.y - origin_y,
+                ..*rect
+            },
+            widths: *widths,
+            colors: *colors,
+            radius: *radius,
         },
         PaintOp::BoxShadow {
             rect,
@@ -1065,6 +1132,102 @@ fn fill_rect(pixels: &mut [u32], buffer_w: usize, buffer_h: usize, rect: Rect, c
         } else {
             for dst in row.iter_mut() {
                 *dst = blend_over(*dst, color);
+            }
+        }
+    }
+}
+
+fn sd_rounded_box(px: f32, py: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let qx = px.abs() - hw + r;
+    let qy = py.abs() - hh + r;
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let inside = qx.max(qy).min(0.0);
+    outside + inside - r
+}
+
+fn draw_rounded_border(
+    pixels: &mut [u32],
+    buffer_w: usize,
+    buffer_h: usize,
+    rect: Rect,
+    widths: (f32, f32, f32, f32),
+    colors: (Color, Color, Color, Color),
+    radius: f32,
+) {
+    if buffer_w == 0 || buffer_h == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+    let hw = rect.width * 0.5;
+    let hh = rect.height * 0.5;
+    let r = radius.clamp(0.0, hw.min(hh));
+    let (wt, wr, wb, wl) = widths;
+    let max_w = wt.max(wr).max(wb).max(wl);
+    if max_w <= 0.0 {
+        return;
+    }
+    let cx = rect.x + hw;
+    let cy = rect.y + hh;
+    let inner_hw = (hw - (wl + wr) * 0.5).max(0.0);
+    let inner_hh = (hh - (wt + wb) * 0.5).max(0.0);
+    let inner_cx = rect.x + wl + (rect.width - wl - wr) * 0.5;
+    let inner_cy = rect.y + wt + (rect.height - wt - wb) * 0.5;
+    let inner_r = (r - max_w).max(0.0);
+    let x0 = (rect.x.floor() - 1.0).max(0.0) as i64;
+    let y0 = (rect.y.floor() - 1.0).max(0.0) as i64;
+    let x1 = ((rect.x + rect.width).ceil() + 1.0).min(buffer_w as f32) as i64;
+    let y1 = ((rect.y + rect.height).ceil() + 1.0).min(buffer_h as f32) as i64;
+    for y in y0..y1 {
+        let py = y as f32 + 0.5;
+        let dy_out = py - cy;
+        let dy_in = py - inner_cy;
+        // Skip interior scanlines well away from top/bottom border bands.
+        let in_vert_band = (dy_out.abs() >= hh - r - 1.5)
+            || (dy_out < 0.0 && dy_out.abs() >= hh - wt - 1.5)
+            || (dy_out >= 0.0 && dy_out.abs() >= hh - wb - 1.5);
+        for x in x0..x1 {
+            let px = x as f32 + 0.5;
+            let dx_out = px - cx;
+            if !in_vert_band && dx_out.abs() < hw - max_w - 1.5 {
+                continue;
+            }
+            let d_out = sd_rounded_box(dx_out, dy_out, hw, hh, r);
+            if d_out > 0.5 {
+                continue;
+            }
+            let d_in = sd_rounded_box(px - inner_cx, dy_in, inner_hw, inner_hh, inner_r);
+            if d_in < -0.5 {
+                continue;
+            }
+            let cov = (0.5 - d_out).clamp(0.0, 1.0) * (d_in + 0.5).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let color = if dy_out.abs() / hh.max(1.0) >= dx_out.abs() / hw.max(1.0) {
+                if dy_out < 0.0 {
+                    colors.0
+                } else {
+                    colors.2
+                }
+            } else if dx_out < 0.0 {
+                colors.3
+            } else {
+                colors.1
+            };
+            if color.a == 0 {
+                continue;
+            }
+            let blended = Color {
+                r: color.r,
+                g: color.g,
+                b: color.b,
+                a: (f32::from(color.a) * cov).round().clamp(0.0, 255.0) as u8,
+            };
+            if blended.a == 0 {
+                continue;
+            }
+            let idx = (y as usize) * buffer_w + (x as usize);
+            if let Some(dst) = pixels.get_mut(idx) {
+                *dst = blend_over(*dst, blended);
             }
         }
     }
@@ -2265,5 +2428,63 @@ mod tests {
             "expected half-leading y=18.0, got {:?}",
             list.ops.first()
         );
+    }
+
+    #[test]
+    fn rounded_border_leaves_corners_clear() {
+        let b = LayoutBox {
+            kind: BoxKind::Block,
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 40.0,
+                height: 20.0,
+            },
+            children: Vec::new(),
+            node: 1,
+            text: String::new(),
+            margin: (0.0, 0.0, 0.0, 0.0),
+            padding: (0.0, 0.0, 0.0, 0.0),
+            border: (2.0, 2.0, 2.0, 2.0),
+            border_color: (
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+            ),
+            background: Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+            color: Color::rgb(0, 0, 0),
+            font_size: 16.0,
+            bold: false,
+            opacity: 1.0,
+            box_shadow: None,
+            visible: true,
+            text_align: String::new(),
+            transform: feather_css::Affine2::IDENTITY,
+            transform_origin: (0.5, 0.5),
+            direction: feather_css::Direction::Ltr,
+            border_radius: 10.0,
+            overflow_hidden: false,
+            underline: false,
+            line_through: false,
+            z_index: None,
+        };
+        let list = build_paint_list(&b);
+        assert!(
+            matches!(list.ops.first(), Some(PaintOp::RoundedBorder { .. })),
+            "expected RoundedBorder op, got {:?}",
+            list.ops.first()
+        );
+        let rgba = rasterize_with_background(&list, 40, 20, Color::rgb(255, 255, 255));
+        // Outer corner (0,0) must remain white, not covered by a square border edge.
+        assert_eq!(&rgba[0..4], &[255, 255, 255, 255]);
+        // Top midpoint (20, 0) must be darkened by the border stroke.
+        let top_mid = 20 * 4;
+        assert!(rgba[top_mid] < 128, "expected border ink at top midpoint");
     }
 }
