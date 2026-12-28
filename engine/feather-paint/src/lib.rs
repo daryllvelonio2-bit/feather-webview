@@ -392,11 +392,13 @@ pub fn build_paint_list_with_images(
                 if visible_in_clip {
                     let color = with_opacity(b.color, opacity);
                     if color.a > 0 {
+                        let half_leading = ((orect.height - b.font_size) * 0.5).max(0.0);
+                        let text_y = orect.y + half_leading;
                         emit(
                             list,
                             PaintOp::TextRun {
                                 x: orect.x,
-                                y: orect.y,
+                                y: text_y,
                                 text: b.text.clone(),
                                 color,
                                 font_size: b.font_size,
@@ -407,7 +409,7 @@ pub fn build_paint_list_with_images(
                         if b.underline {
                             let ul = Rect {
                                 x: orect.x,
-                                y: orect.y + b.font_size,
+                                y: text_y + b.font_size,
                                 width: orect.width,
                                 height: 1.0,
                             };
@@ -2210,6 +2212,30 @@ mod tests {
                 .iter()
                 .any(|op| matches!(op, PaintOp::TextRun { text, .. } if text == "Hidden")),
             "non-root overflow_hidden must still clip outside text"
+        );
+    }
+
+    #[test]
+    fn text_run_applies_css_half_leading() {
+        let mut t = make_box(
+            1,
+            BoxKind::Text,
+            Rect {
+                x: 10.0,
+                y: 0.0,
+                width: 40.0,
+                height: 48.0,
+            },
+            false,
+            "All",
+            vec![],
+        );
+        t.font_size = 12.0;
+        let list = build_paint_list(&t);
+        assert!(
+            matches!(list.ops.first(), Some(PaintOp::TextRun { y, .. }) if (*y - 18.0).abs() < 0.01),
+            "expected half-leading y=18.0, got {:?}",
+            list.ops.first()
         );
     }
 }
