@@ -2004,6 +2004,81 @@ fn wrap_node_list(values: Vec<JsValue>, ctx: &mut boa_engine::Context) -> JsResu
 
 const WEB_API_SHIM: &str = r##"
 (function(g) {
+  // ECMA-262 Annex B polyfills (boa_engine 0.21 ships without `annex-b`,
+  // causing `TypeError: not a callable function` on `String.prototype.substr`,
+  // `escape`/`unescape`, and `trimLeft`/`trimRight` across Meta, Google, and
+  // GitHub bundles).
+  if (typeof String.prototype.substr !== "function") {
+    String.prototype.substr = function(start, length) {
+      var s = String(this);
+      var size = s.length;
+      var i = Number(start);
+      if (isNaN(i)) i = 0;
+      else if (i !== Infinity && i !== -Infinity) i = i < 0 ? Math.ceil(i) : Math.floor(i);
+      if (i < 0) i = Math.max(size + i, 0);
+      var len = length === undefined ? size : Number(length);
+      if (isNaN(len)) len = 0;
+      else if (len !== Infinity && len !== -Infinity) len = len < 0 ? Math.ceil(len) : Math.floor(len);
+      if (len <= 0 || i >= size) return "";
+      var end = Math.min(size, i + len);
+      return s.slice(i, end);
+    };
+  }
+  if (typeof String.prototype.trimLeft !== "function" && typeof String.prototype.trimStart === "function") {
+    String.prototype.trimLeft = String.prototype.trimStart;
+  }
+  if (typeof String.prototype.trimRight !== "function" && typeof String.prototype.trimEnd === "function") {
+    String.prototype.trimRight = String.prototype.trimEnd;
+  }
+  if (typeof g.escape !== "function") {
+    g.escape = function(str) {
+      var s = String(str);
+      var safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@*_+-./";
+      var out = "";
+      for (var i = 0; i < s.length; i++) {
+        var ch = s.charAt(i);
+        if (safe.indexOf(ch) !== -1) {
+          out += ch;
+        } else {
+          var code = s.charCodeAt(i);
+          if (code < 256) {
+            out += "%" + ("00" + code.toString(16).toUpperCase()).slice(-2);
+          } else {
+            out += "%u" + ("0000" + code.toString(16).toUpperCase()).slice(-4);
+          }
+        }
+      }
+      return out;
+    };
+  }
+  if (typeof g.unescape !== "function") {
+    g.unescape = function(str) {
+      return String(str)
+        .replace(/%u([0-9A-Fa-f]{4})/g, function(_, h) { return String.fromCharCode(parseInt(h, 16)); })
+        .replace(/%([0-9A-Fa-f]{2})/g, function(_, h) { return String.fromCharCode(parseInt(h, 16)); });
+    };
+  }
+  if (typeof RegExp.prototype.compile !== "function") {
+    RegExp.prototype.compile = function() { return this; };
+  }
+  if (typeof Object.prototype.__defineGetter__ !== "function") {
+    Object.defineProperty(Object.prototype, "__defineGetter__", {
+      configurable: true,
+      writable: true,
+      value: function(prop, fn) {
+        Object.defineProperty(this, prop, { get: fn, enumerable: true, configurable: true });
+      }
+    });
+  }
+  if (typeof Object.prototype.__defineSetter__ !== "function") {
+    Object.defineProperty(Object.prototype, "__defineSetter__", {
+      configurable: true,
+      writable: true,
+      value: function(prop, fn) {
+        Object.defineProperty(this, prop, { set: fn, enumerable: true, configurable: true });
+      }
+    });
+  }
   // Window aliases (device-verified Facebook crash: `ReferenceError: self is not defined`).
   if (typeof g.self === "undefined") g.self = g;
   if (typeof g.parent === "undefined") g.parent = g;
@@ -8954,5 +9029,16 @@ mod tests {
             res,
             "\"8:custom:main:true:1:function:function:true:function:function:true:0\""
         );
+    }
+
+    #[test]
+    fn annex_b_substr_escape_unescape_and_trim_aliases() {
+        let mut engine = BoaEngine::new();
+        let res = engine
+            .eval(
+                "['exact'.substr(1), 'abcdef'.substr(-3, 2), 'abcdef'.substr(2, 0), 'abcdef'.substr(10), '  hi  '.trimLeft(), '  hi  '.trimRight(), unescape(escape('a b+é%')), typeof RegExp.prototype.compile].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"xact|de|||hi  |  hi|a b+é%|function\"");
     }
 }
