@@ -5865,7 +5865,13 @@ pub fn compute_styles(
             }
         }
         // Author rules (via rightmost-compound RuleIndex).
-        let apply_bucket = |bucket: &[IndexedSel<'_>], winners: &mut Vec<Winner<'_>>| {
+        fn apply_bucket<'a>(
+            doc: &Document,
+            id: NodeId,
+            ua_order_cap: usize,
+            bucket: &[IndexedSel<'a>],
+            winners: &mut Vec<Winner<'a>>,
+        ) {
             for entry in bucket {
                 if matches_selector(doc, id, entry.sel) {
                     for (di, decl) in entry.declarations.iter().enumerate() {
@@ -5884,15 +5890,15 @@ pub fn compute_styles(
                     }
                 }
             }
-        };
-        apply_bucket(&universal, &mut winners);
+        }
+        apply_bucket(doc, id, ua_order_cap, &universal, &mut winners);
         let tag_lower = tag.to_ascii_lowercase();
         if let Some(bucket) = by_tag.get(tag_lower.as_str()) {
-            apply_bucket(bucket, &mut winners);
+            apply_bucket(doc, id, ua_order_cap, bucket, &mut winners);
         }
         if let Some(el_id) = doc.get_attr(id, "id") {
             if let Some(bucket) = by_id.get(el_id) {
-                apply_bucket(bucket, &mut winners);
+                apply_bucket(doc, id, ua_order_cap, bucket, &mut winners);
             }
         }
         if let Some(class_attr) = doc.get_attr(id, "class") {
@@ -5916,7 +5922,7 @@ pub fn compute_styles(
                     continue;
                 }
                 if let Some(bucket) = by_class.get(cls) {
-                    apply_bucket(bucket, &mut winners);
+                    apply_bucket(doc, id, ua_order_cap, bucket, &mut winners);
                 }
             }
         }
