@@ -3935,6 +3935,7 @@ const WEB_API_SHIM: &str = r##"
   if (typeof g.URLSearchParams !== "function") {
     g.URLSearchParams = function(init) {
       this._p = [];
+      this._sync = null;
       if (typeof init === "string") {
         var s = init.charAt(0) === "?" ? init.slice(1) : init;
         if (s) {
@@ -3946,21 +3947,67 @@ const WEB_API_SHIM: &str = r##"
             this._p.push([decodeURIComponent(k.replace(/\+/g, " ")), decodeURIComponent(v.replace(/\+/g, " "))]);
           }
         }
+      } else if (Array.isArray(init)) {
+        for (var j = 0; j < init.length; j++) {
+          var pair = init[j];
+          if (pair && pair.length >= 2) this._p.push([String(pair[0]), String(pair[1])]);
+        }
       } else if (init && typeof init === "object") {
-        for (var key in init) { if (Object.prototype.hasOwnProperty.call(init, key)) this._p.push([key, String(init[key])]); }
+        if (typeof init.forEach === "function" && init !== this) {
+          var self = this;
+          init.forEach(function(v, k) { self._p.push([String(k), String(v)]); });
+        } else {
+          for (var key in init) { if (Object.prototype.hasOwnProperty.call(init, key)) this._p.push([key, String(init[key])]); }
+        }
       }
     };
-    g.URLSearchParams.prototype.get = function(k) { for (var i = 0; i < this._p.length; i++) if (this._p[i][0] === k) return this._p[i][1]; return null; };
-    g.URLSearchParams.prototype.has = function(k) { return this.get(k) !== null; };
-    g.URLSearchParams.prototype.append = function(k, v) { this._p.push([String(k), String(v)]); };
-    g.URLSearchParams.prototype.set = function(k, v) { this.delete(k); this.append(k, v); };
-    g.URLSearchParams.prototype.delete = function(k) { this._p = this._p.filter(function(p) { return p[0] !== k; }); };
+    g.URLSearchParams.prototype.get = function(k) { var ks = String(k); for (var i = 0; i < this._p.length; i++) if (this._p[i][0] === ks) return this._p[i][1]; return null; };
+    g.URLSearchParams.prototype.getAll = function(k) { var ks = String(k), out = []; for (var i = 0; i < this._p.length; i++) if (this._p[i][0] === ks) out.push(this._p[i][1]); return out; };
+    g.URLSearchParams.prototype.has = function(k, v) { var ks = String(k); for (var i = 0; i < this._p.length; i++) if (this._p[i][0] === ks && (v === undefined || this._p[i][1] === String(v))) return true; return false; };
+    g.URLSearchParams.prototype.append = function(k, v) { this._p.push([String(k), String(v)]); if (this._sync) this._sync(); };
+    g.URLSearchParams.prototype.set = function(k, v) {
+      var ks = String(k), vs = String(v), replaced = false, out = [];
+      for (var i = 0; i < this._p.length; i++) {
+        if (this._p[i][0] === ks) {
+          if (!replaced) { out.push([ks, vs]); replaced = true; }
+        } else {
+          out.push(this._p[i]);
+        }
+      }
+      if (!replaced) out.push([ks, vs]);
+      this._p = out;
+      if (this._sync) this._sync();
+    };
+    g.URLSearchParams.prototype.delete = function(k, v) {
+      var ks = String(k);
+      this._p = this._p.filter(function(p) { return p[0] !== ks || (v !== undefined && p[1] !== String(v)); });
+      if (this._sync) this._sync();
+    };
+    g.URLSearchParams.prototype.sort = function() {
+      this._p.sort(function(a, b) { return a[0] < b[0] ? -1 : (a[0] > b[0] ? 1 : 0); });
+      if (this._sync) this._sync();
+    };
+    g.URLSearchParams.prototype.forEach = function(cb, thisArg) {
+      var copy = this._p.slice();
+      for (var i = 0; i < copy.length; i++) cb.call(thisArg, copy[i][1], copy[i][0], this);
+    };
+    g.URLSearchParams.prototype.keys = function() { return this._p.map(function(p) { return p[0]; })[Symbol.iterator](); };
+    g.URLSearchParams.prototype.values = function() { return this._p.map(function(p) { return p[1]; })[Symbol.iterator](); };
+    g.URLSearchParams.prototype.entries = function() { return this._p.map(function(p) { return [p[0], p[1]]; })[Symbol.iterator](); };
+    g.URLSearchParams.prototype[Symbol.iterator] = function() { return this.entries(); };
+    Object.defineProperty(g.URLSearchParams.prototype, "size", {
+      get: function() { return this._p.length; },
+      configurable: true
+    });
     g.URLSearchParams.prototype.toString = function() { return this._p.map(function(p) { return encodeURIComponent(p[0]) + "=" + encodeURIComponent(p[1]); }).join("&"); };
   }
   if (typeof g.URL !== "function") {
     g.URL = function(input, base) {
       var s = String(input || "");
-      if (s.indexOf("://") < 0 && base) {
+      if (s.indexOf("//") === 0) {
+        var bp = base ? String(base).split("://")[0] : ((g.location && g.location.protocol) ? String(g.location.protocol).replace(/:$/, "") : "https");
+        s = (bp || "https") + ":" + s;
+      } else if (s.indexOf("://") < 0 && base) {
         var b = String(base);
         var parts = b.split("://");
         var pr = parts[0] + "://";
@@ -3986,7 +4033,13 @@ const WEB_API_SHIM: &str = r##"
       this.search = qi >= 0 ? noHash.slice(qi) : "";
       this.pathname = qi >= 0 ? noHash.slice(0, qi) : noHash;
       this.href = this.origin + this.pathname + this.search + this.hash;
+      var urlSelf = this;
       this.searchParams = new g.URLSearchParams(this.search);
+      this.searchParams._sync = function() {
+        var q = urlSelf.searchParams.toString();
+        urlSelf.search = q ? "?" + q : "";
+        urlSelf.href = urlSelf.origin + urlSelf.pathname + urlSelf.search + urlSelf.hash;
+      };
       this.toString = function() { return this.href; };
     };
   }
@@ -9894,6 +9947,24 @@ mod tests {
         assert_eq!(
             engine.eval("globalThis.hdr").expect("hdr"),
             "\"true|false|application/javascript|function|function|function\""
+        );
+    }
+
+    #[test]
+    fn url_search_params_foreach_iterators_and_url_sync() {
+        let mut engine = BoaEngine::new();
+        let res = engine
+            .eval(
+                "var p = new URLSearchParams({ a: '1', b: '2' }); \
+                 var u = new URL('https://example.com/p'); \
+                 p.forEach(function(v, k) { u.searchParams.set(k, v); }); \
+                 var pairs = []; for (var e of new URLSearchParams([['x','9'],['x','8']])) pairs.push(e.join('=')); \
+                 [u.toString(), p.size, p.getAll('a').join(','), pairs.join(','), new URL('//cdn.test/a.js', 'https://ex.test/').href].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(
+            res,
+            "\"https://example.com/p?a=1&b=2|2|1|x=9,x=8|https://cdn.test/a.js\""
         );
     }
 }
