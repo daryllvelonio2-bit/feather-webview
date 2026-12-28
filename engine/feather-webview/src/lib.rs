@@ -4211,9 +4211,34 @@ impl WebView {
         let pending = {
             let bridge = engine.bridge();
             let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
-            guard.drain_fetches()
+            guard.drain_fetches_up_to(MAX_FETCHES_PER_TURN)
         };
         if pending.is_empty() {
+            let new_css = {
+                let bridge = engine.bridge();
+                let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+                guard.drain_dynamic_css()
+            };
+            if !new_css.is_empty() {
+                for chunk in new_css {
+                    self.stylesheet_text.push('\n');
+                    self.stylesheet_text.push_str(&chunk);
+                }
+                self.stylesheet_snapshot = feather_css::parse_stylesheet_with_scheme_and_contrast(
+                    &self.stylesheet_text,
+                    self.css_viewport_width(),
+                    self.color_scheme,
+                    self.contrast_preference,
+                );
+                self.linked_layout.get_mut().take();
+                self.styles = feather_css::compute_styles(
+                    &self.document,
+                    &self.stylesheet_snapshot,
+                    self.size.0,
+                );
+                apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+                apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
+            }
             return;
         }
         let base_url = self
@@ -4222,7 +4247,7 @@ impl WebView {
             .unwrap_or_else(|| "about:blank".to_owned());
         let page_is_https = starts_with_ignore_case(&base_url, "https://");
         let https_only = self.https_only;
-        for req in pending.into_iter().take(MAX_FETCHES_PER_TURN) {
+        for req in pending {
             let id = req.id;
             let target = req.url.trim().to_owned();
             let is_post = req.method.eq_ignore_ascii_case("POST");
@@ -4316,13 +4341,27 @@ impl WebView {
                 engine.reject_fetch(id, "networking disabled");
             }
         }
-        // Adopt any DOM mutations triggered by resolved fetch handlers.
-        if let Some(engine) = self.js_engine.as_ref() {
-            let mutated = engine
-                .bridge()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .with_document_clone();
+        // Adopt any DOM mutations and dynamic stylesheets triggered by resolved fetch handlers.
+        let (mutated, new_css) = if let Some(engine) = self.js_engine.as_ref() {
+            let bridge = engine.bridge();
+            let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+            (Some(guard.with_document_clone()), guard.drain_dynamic_css())
+        } else {
+            (None, Vec::new())
+        };
+        if !new_css.is_empty() {
+            for chunk in new_css {
+                self.stylesheet_text.push('\n');
+                self.stylesheet_text.push_str(&chunk);
+            }
+            self.stylesheet_snapshot = feather_css::parse_stylesheet_with_scheme_and_contrast(
+                &self.stylesheet_text,
+                self.css_viewport_width(),
+                self.color_scheme,
+                self.contrast_preference,
+            );
+        }
+        if let Some(mutated) = mutated {
             self.document = mutated;
             self.linked_layout.get_mut().take();
             self.styles =

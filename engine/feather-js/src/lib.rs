@@ -660,6 +660,10 @@ pub struct DomBridge {
     /// answers from this (display/visibility/opacity/color at
     /// minimum) instead of echoing inline style only.
     computed_styles: Mutex<std::collections::HashMap<u64, Vec<(String, String)>>>,
+    /// Dynamically fetched `<link rel="stylesheet">` CSS bodies queued
+    /// by JS for the host to merge into `stylesheet_snapshot`.
+    dynamic_css: Mutex<VecDeque<String>>,
+    dynamic_css_bytes: Mutex<usize>,
 }
 
 impl DomBridge {
@@ -715,6 +719,41 @@ impl DomBridge {
     /// Drain all queued JS `fetch(url, init)` requests in FIFO order.
     pub fn drain_fetches(&self) -> Vec<FetchRequest> {
         let mut q = self.fetch_queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.drain(..).collect()
+    }
+
+    /// Drain up to `max` queued JS `fetch(url, init)` requests in FIFO
+    /// order, leaving any excess requests queued for a subsequent turn.
+    pub fn drain_fetches_up_to(&self, max: usize) -> Vec<FetchRequest> {
+        let mut q = self.fetch_queue.lock().unwrap_or_else(|e| e.into_inner());
+        let take = q.len().min(max);
+        q.drain(..take).collect()
+    }
+
+    /// Queue a dynamically loaded stylesheet (capped at 32 sheets / 4 MB total).
+    pub fn push_dynamic_css(&self, css: String) {
+        const MAX_DYNAMIC_CSS_SHEETS: usize = 32;
+        const MAX_DYNAMIC_CSS_BYTES: usize = 4 * 1024 * 1024;
+        if css.is_empty() {
+            return;
+        }
+        let mut q = self.dynamic_css.lock().unwrap_or_else(|e| e.into_inner());
+        let mut total = self
+            .dynamic_css_bytes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if q.len() >= MAX_DYNAMIC_CSS_SHEETS
+            || total.saturating_add(css.len()) > MAX_DYNAMIC_CSS_BYTES
+        {
+            return;
+        }
+        *total += css.len();
+        q.push_back(css);
+    }
+
+    /// Drain queued dynamically loaded stylesheets in FIFO order.
+    pub fn drain_dynamic_css(&self) -> Vec<String> {
+        let mut q = self.dynamic_css.lock().unwrap_or_else(|e| e.into_inner());
         q.drain(..).collect()
     }
 
@@ -1877,6 +1916,19 @@ fn install_dom(context: &mut boa_engine::Context) {
         ),
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
+    let _ = context.register_global_property(
+        js_string!("__featherPushDynamicCss"),
+        JsValue::from(
+            FunctionObjectBuilder::new(
+                context.realm(),
+                NativeFunction::from_fn_ptr(push_dynamic_css_native),
+            )
+            .name(js_string!("__featherPushDynamicCss"))
+            .length(1)
+            .build(),
+        ),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
     let _ = context.eval(boa_engine::Source::from_bytes(WEB_API_SHIM));
 }
 
@@ -1966,6 +2018,17 @@ fn transpile_module_native(
         .collect();
     let out = serde_json::json!({ "code": code, "deps": resolved_deps }).to_string();
     Ok(JsValue::from(js_string!(out)))
+}
+
+fn push_dynamic_css_native(
+    _this: &JsValue,
+    args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    if let Some(css) = arg_string(args, 0) {
+        with_bridge(|b| b.push_dynamic_css(css));
+    }
+    Ok(JsValue::undefined())
 }
 
 fn node_list_item(
@@ -2334,8 +2397,9 @@ const WEB_API_SHIM: &str = r##"
     var b = listenerMap[key];
     if (b && b[type]) {
       var list = b[type].slice();
+      var thisArg = (ev && ev.currentTarget) ? ev.currentTarget : g;
       for (var i = 0; i < list.length; i++) {
-        try { list[i].call(g, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e)); }
+        try { list[i].call(thisArg, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e)); }
       }
     }
     return !ev.defaultPrevented;
@@ -2372,6 +2436,163 @@ const WEB_API_SHIM: &str = r##"
   if (!g.__featherVisitingModules) {
     g.__featherVisitingModules = Object.create(null);
   }
+  if (!g.__featherStartedResources) {
+    g.__featherStartedResources = Object.create(null);
+  }
+  if (!g.__featherDynamicResourceCount) {
+    g.__featherDynamicResourceCount = 0;
+  }
+  g.__featherResolveResourceUrl = function(raw) {
+    var s = String(raw || "").trim();
+    if (!s) return "";
+    if (/^https?:\/\//i.test(s)) return s;
+    try {
+      var base = (g.document && g.document.baseURI) || (g.location && g.location.href) || "about:blank";
+      return new g.URL(s, base).href;
+    } catch (_) {
+      return s;
+    }
+  };
+  g.__featherShortUrl = function(u) {
+    var s = String(u || "");
+    var q = s.indexOf("?");
+    if (q >= 0) s = s.slice(0, q);
+    var slash = s.lastIndexOf("/");
+    if (slash >= 0 && slash + 1 < s.length) return s.slice(slash + 1);
+    return s.length > 64 ? s.slice(s.length - 64) : s;
+  };
+  g.__featherScriptMode = function(typeAttr) {
+    var t = String(typeAttr || "").split(";")[0].trim().toLowerCase();
+    if (!t) return "classic";
+    if (t === "module") return "module";
+    if (
+      t === "text/javascript" ||
+      t === "application/javascript" ||
+      t === "text/ecmascript" ||
+      t === "application/ecmascript" ||
+      t === "text/jscript" ||
+      t === "text/x-javascript" ||
+      t === "application/x-javascript"
+    ) {
+      return "classic";
+    }
+    return "";
+  };
+  g.__featherFireResourceEvent = function(el, nodeId, type) {
+    var ev = {
+      type: type,
+      target: el || null,
+      currentTarget: el || null,
+      defaultPrevented: false,
+      preventDefault: function() { this.defaultPrevented = true; },
+      stopPropagation: function() {}
+    };
+    var handlerName = type === "load" ? "onload" : "onerror";
+    if (el && typeof el[handlerName] === "function") {
+      try {
+        el[handlerName].call(el, ev);
+      } catch (e) {
+        if (g.console && g.console.error) {
+          g.console.error("[resource " + type + "]", e && e.stack ? e.stack : String(e));
+        }
+      }
+    }
+    g.__featherDispatchEvent("el:" + nodeId, ev);
+  };
+  g.__featherLoadDynamicScript = function(el, nodeId, src, typeAttr) {
+    var key = String(nodeId);
+    if (g.__featherStartedResources[key]) return;
+    var mode = g.__featherScriptMode(typeAttr);
+    if (!mode) return;
+    var url = g.__featherResolveResourceUrl(src);
+    if (!url || !/^https?:\/\//i.test(url)) return;
+    if (g.__featherDynamicResourceCount >= 128) return;
+    g.__featherStartedResources[key] = true;
+    g.__featherDynamicResourceCount++;
+    g.fetch(url).then(function(resp) {
+      if (!resp || !resp.ok) {
+        throw new Error("HTTP " + (resp ? resp.status : 0) + " for " + g.__featherShortUrl(url));
+      }
+      return resp.text();
+    }).then(function(code) {
+      if (mode === "module") {
+        var mapJson = "{}";
+        try { mapJson = JSON.stringify(g.__featherImportMap || {}); } catch (_) {}
+        var info = JSON.parse(g.__featherTranspileModule(code, url, mapJson));
+        var deps = Array.isArray(info.deps) ? info.deps : [];
+        var depPromises = [];
+        for (var i = 0; i < deps.length; i++) {
+          var d = deps[i];
+          if (d && d !== url && !g.__featherLoadedModules[d] && !g.__featherVisitingModules[d]) {
+            depPromises.push(g.__featherDynamicImport(d, url));
+          }
+        }
+        return Promise.all(depPromises).then(function() {
+          var prev = g.document ? g.document.currentScript : null;
+          try {
+            if (g.document) g.document.currentScript = el || null;
+            g.__featherLoadedModules[url] = true;
+            (0, eval)(info.code);
+          } catch (e) {
+            if (g.console && g.console.error) {
+              g.console.error("[script] " + g.__featherShortUrl(url) + ": " + (e && e.stack ? e.stack : String(e)));
+            }
+          } finally {
+            if (g.document) g.document.currentScript = prev;
+          }
+          g.__featherFireResourceEvent(el, key, "load");
+        });
+      }
+      var prev = g.document ? g.document.currentScript : null;
+      try {
+        if (g.document) g.document.currentScript = el || null;
+        (0, eval)(code);
+      } catch (e) {
+        if (g.console && g.console.error) {
+          g.console.error("[script] " + g.__featherShortUrl(url) + ": " + (e && e.stack ? e.stack : String(e)));
+        }
+      } finally {
+        if (g.document) g.document.currentScript = prev;
+      }
+      g.__featherFireResourceEvent(el, key, "load");
+    }).catch(function(err) {
+      if (g.console && g.console.error) {
+        g.console.error("[script load] " + g.__featherShortUrl(url) + ": " + String(err));
+      }
+      g.__featherFireResourceEvent(el, key, "error");
+    });
+  };
+  g.__featherLoadDynamicLink = function(el, nodeId, href, relAttr) {
+    var key = String(nodeId);
+    if (g.__featherStartedResources[key]) return;
+    var tokens = String(relAttr || "").toLowerCase().split(/\s+/);
+    var isSheet = false;
+    for (var i = 0; i < tokens.length; i++) {
+      if (tokens[i] === "stylesheet") { isSheet = true; break; }
+    }
+    if (!isSheet) return;
+    var url = g.__featherResolveResourceUrl(href);
+    if (!url || !/^https?:\/\//i.test(url)) return;
+    if (g.__featherDynamicResourceCount >= 128) return;
+    g.__featherStartedResources[key] = true;
+    g.__featherDynamicResourceCount++;
+    g.fetch(url).then(function(resp) {
+      if (!resp || !resp.ok) {
+        throw new Error("HTTP " + (resp ? resp.status : 0) + " for " + g.__featherShortUrl(url));
+      }
+      return resp.text();
+    }).then(function(css) {
+      if (css && typeof g.__featherPushDynamicCss === "function") {
+        g.__featherPushDynamicCss(css);
+      }
+      g.__featherFireResourceEvent(el, key, "load");
+    }).catch(function(err) {
+      if (g.console && g.console.error) {
+        g.console.error("[css load] " + g.__featherShortUrl(url) + ": " + String(err));
+      }
+      g.__featherFireResourceEvent(el, key, "error");
+    });
+  };
   g.__featherResolveModule = function(spec, baseUrl) {
     var s = String(spec || "").trim();
     if (!s) return "";
@@ -4426,6 +4647,9 @@ macro_rules! define_reflected_str_attr {
             };
             let val = arg_dom_string(args, 0, ctx);
             let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, $attr, &val)));
+            if matches!($attr, "src" | "href") {
+                maybe_trigger_dynamic_resource(ctx, id, Some(this));
+            }
             Ok(JsValue::undefined())
         }
     };
@@ -5724,6 +5948,9 @@ fn elem_set_attribute(
     };
     let value = arg_dom_string(args, 1, ctx);
     let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, &name, &value)));
+    if name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("href") {
+        maybe_trigger_dynamic_resource(ctx, id, Some(this));
+    }
     Ok(JsValue::undefined())
 }
 
@@ -7068,6 +7295,93 @@ fn elem_insert_adjacent_html(
     Ok(JsValue::undefined())
 }
 
+/// Whether `id` is connected under the real document tree (not a
+/// detached staging child directly under `document_node()` created by
+/// `createElement`).
+fn is_in_document_tree(d: &feather_dom::Document, id: NodeId) -> bool {
+    let root = d.document_node();
+    let mut cur = d.parent_of(id);
+    if cur == Some(root) {
+        return false;
+    }
+    let mut hops = 0usize;
+    while let Some(n) = cur {
+        if n == root {
+            return true;
+        }
+        hops += 1;
+        if hops > 4096 {
+            break;
+        }
+        cur = d.parent_of(n);
+    }
+    false
+}
+
+/// Kick off async fetch/eval for dynamically inserted or updated
+/// `<script src="...">` and `<link rel="stylesheet" href="...">` nodes.
+fn maybe_trigger_dynamic_resource(
+    ctx: &mut boa_engine::Context,
+    id: NodeId,
+    el_val: Option<&JsValue>,
+) {
+    let info = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let tag = d.tag_name(id);
+            if tag.eq_ignore_ascii_case("script") {
+                if !is_in_document_tree(d, id) {
+                    return None;
+                }
+                let src = d.get_attr(id, "src").unwrap_or("").trim().to_owned();
+                if src.is_empty() {
+                    return None;
+                }
+                let ty = d.get_attr(id, "type").unwrap_or("").to_owned();
+                Some(("__featherLoadDynamicScript", src, ty))
+            } else if tag.eq_ignore_ascii_case("link") {
+                if !is_in_document_tree(d, id) {
+                    return None;
+                }
+                let href = d.get_attr(id, "href").unwrap_or("").trim().to_owned();
+                if href.is_empty() {
+                    return None;
+                }
+                let rel = d.get_attr(id, "rel").unwrap_or("").to_owned();
+                if !rel
+                    .split_ascii_whitespace()
+                    .any(|t| t.eq_ignore_ascii_case("stylesheet"))
+                {
+                    return None;
+                }
+                Some(("__featherLoadDynamicLink", href, rel))
+            } else {
+                None
+            }
+        })
+    })
+    .flatten();
+    let Some((fn_name, url, meta)) = info else {
+        return;
+    };
+    let Ok(func_val) = ctx.global_object().get(js_string!(fn_name), ctx) else {
+        return;
+    };
+    let Some(func) = func_val.as_object() else {
+        return;
+    };
+    let el_arg = el_val.cloned().unwrap_or_else(JsValue::null);
+    let _ = func.call(
+        &JsValue::undefined(),
+        &[
+            el_arg,
+            JsValue::from(js_string!(id.to_string())),
+            JsValue::from(js_string!(url)),
+            JsValue::from(js_string!(meta)),
+        ],
+        ctx,
+    );
+}
+
 fn elem_insert_before(
     this: &JsValue,
     args: &[JsValue],
@@ -7088,6 +7402,7 @@ fn elem_insert_before(
     let ok =
         with_bridge(|bridge| bridge.with_document(|d| d.insert_before(parent, child, reference)));
     if ok.unwrap_or(false) {
+        maybe_trigger_dynamic_resource(ctx, child, args.first());
         Ok(args[0].clone())
     } else {
         Err(JsNativeError::typ()
@@ -7140,6 +7455,7 @@ fn elem_replace_child(
         })
     });
     if ok.unwrap_or(false) {
+        maybe_trigger_dynamic_resource(ctx, new_child, args.first());
         Ok(args[1].clone())
     } else {
         Err(JsNativeError::typ()
@@ -7345,11 +7661,16 @@ fn elem_append(
     let nodes = resolve_dom_arg_nodes(args, ctx);
     let _ = with_bridge(|bridge| {
         bridge.with_document(|d| {
-            for nid in nodes {
+            for &nid in &nodes {
                 d.insert_before(parent, nid, None);
             }
         })
     });
+    for v in args {
+        if let Some(nid) = node_id_of(v, ctx) {
+            maybe_trigger_dynamic_resource(ctx, nid, Some(v));
+        }
+    }
     Ok(JsValue::undefined())
 }
 
@@ -7365,11 +7686,16 @@ fn elem_prepend(
     let _ = with_bridge(|bridge| {
         bridge.with_document(|d| {
             let first = d.children_of(parent).first().copied();
-            for nid in nodes {
+            for &nid in &nodes {
                 d.insert_before(parent, nid, first);
             }
         })
     });
+    for v in args {
+        if let Some(nid) = node_id_of(v, ctx) {
+            maybe_trigger_dynamic_resource(ctx, nid, Some(v));
+        }
+    }
     Ok(JsValue::undefined())
 }
 
@@ -7388,11 +7714,16 @@ fn elem_replace_children(
             for oid in old {
                 d.remove_child(oid);
             }
-            for nid in nodes {
+            for &nid in &nodes {
                 d.insert_before(parent, nid, None);
             }
         })
     });
+    for v in args {
+        if let Some(nid) = node_id_of(v, ctx) {
+            maybe_trigger_dynamic_resource(ctx, nid, Some(v));
+        }
+    }
     Ok(JsValue::undefined())
 }
 
@@ -7449,6 +7780,7 @@ fn elem_append_child(
     };
     let ok = with_bridge(|bridge| bridge.with_document(|d| d.append_existing(parent, child)));
     if ok.unwrap_or(false) {
+        maybe_trigger_dynamic_resource(ctx, child, args.first());
         Ok(args[0].clone())
     } else {
         Err(JsNativeError::typ()
@@ -9040,5 +9372,129 @@ mod tests {
             )
             .expect("eval");
         assert_eq!(res, "\"xact|de|||hi  |  hi|a b+é%|function\"");
+    }
+
+    #[test]
+    fn dynamic_script_insert_queues_fetch_and_fires_onload() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", Vec::new()).expect("html");
+        let _head = doc.append_element(html, "head", Vec::new()).expect("head");
+        engine.bridge().lock().unwrap().set_document(doc);
+        engine
+            .eval(
+                "globalThis.log = []; \
+                 var s = document.createElement('script'); \
+                 s.src = 'https://example.com/chunk.js'; \
+                 s.onload = function(ev) { globalThis.log.push('onload:' + (ev.target === this)); }; \
+                 s.addEventListener('load', function(ev) { globalThis.log.push('listener:' + (this === s)); }); \
+                 document.head.appendChild(s); \
+                 document.head.appendChild(s);",
+            )
+            .expect("eval");
+        let queued = engine.bridge().lock().unwrap().drain_fetches();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].url, "https://example.com/chunk.js");
+        engine.resolve_fetch(
+            queued[0].id,
+            200,
+            "application/javascript",
+            "https://example.com/chunk.js",
+            "globalThis.log.push('ran:' + (document.currentScript && document.currentScript.src));",
+        );
+        let log = engine.eval("globalThis.log.join('|')").expect("log");
+        assert_eq!(
+            log,
+            "\"ran:https://example.com/chunk.js|onload:true|listener:true\""
+        );
+    }
+
+    #[test]
+    fn dynamic_script_skips_non_js_and_detached_and_loads_after_src_set() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", Vec::new()).expect("html");
+        let _head = doc.append_element(html, "head", Vec::new()).expect("head");
+        engine.bridge().lock().unwrap().set_document(doc);
+        engine
+            .eval(
+                "var detached = document.createElement('script'); \
+                 detached.src = 'https://example.com/detached.js'; \
+                 var data = document.createElement('script'); \
+                 data.type = 'application/json'; \
+                 data.src = 'https://example.com/data.json'; \
+                 document.head.appendChild(data); \
+                 var late = document.createElement('script'); \
+                 document.head.appendChild(late); \
+                 late.src = 'https://example.com/late.js';",
+            )
+            .expect("eval");
+        let queued = engine.bridge().lock().unwrap().drain_fetches();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].url, "https://example.com/late.js");
+    }
+
+    #[test]
+    fn dynamic_link_stylesheet_fetches_css_and_fires_onload() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", Vec::new()).expect("html");
+        let _head = doc.append_element(html, "head", Vec::new()).expect("head");
+        engine.bridge().lock().unwrap().set_document(doc);
+        engine
+            .eval(
+                "globalThis.cssLoaded = false; \
+                 var l = document.createElement('link'); \
+                 l.rel = 'stylesheet'; \
+                 l.href = 'https://example.com/theme.css'; \
+                 l.onload = function() { globalThis.cssLoaded = true; }; \
+                 document.head.appendChild(l);",
+            )
+            .expect("eval");
+        let queued = engine.bridge().lock().unwrap().drain_fetches();
+        assert_eq!(queued.len(), 1);
+        engine.resolve_fetch(
+            queued[0].id,
+            200,
+            "text/css",
+            "https://example.com/theme.css",
+            ".hero { opacity: 1; }",
+        );
+        let css = engine.bridge().lock().unwrap().drain_dynamic_css();
+        assert_eq!(css, vec![".hero { opacity: 1; }"]);
+        assert_eq!(engine.eval("globalThis.cssLoaded").expect("loaded"), "true");
+    }
+
+    #[test]
+    fn drain_fetches_up_to_preserves_remaining_fifo() {
+        let bridge = DomBridge::new();
+        for i in 1..=5u64 {
+            let id = bridge.next_fetch_id();
+            bridge.push_fetch(FetchRequest {
+                id,
+                url: format!("https://example.com/{i}"),
+                method: "GET".to_owned(),
+                content_type: None,
+                body: Vec::new(),
+            });
+        }
+        let first = bridge.drain_fetches_up_to(2);
+        let second = bridge.drain_fetches_up_to(2);
+        let third = bridge.drain_fetches_up_to(10);
+        assert_eq!(
+            first.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(),
+            vec!["https://example.com/1", "https://example.com/2"]
+        );
+        assert_eq!(
+            second.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(),
+            vec!["https://example.com/3", "https://example.com/4"]
+        );
+        assert_eq!(
+            third.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(),
+            vec!["https://example.com/5"]
+        );
     }
 }
