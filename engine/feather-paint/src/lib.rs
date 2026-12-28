@@ -207,6 +207,7 @@ pub fn build_paint_list_with_images(
         inherited_ty: f32,
         inherited_affine: feather_css::Affine2,
         clip: Option<Rect>,
+        is_root: bool,
     ) {
         let opacity = inherited_opacity * b.opacity.clamp(0.0, 1.0);
         // Fully transparent subtrees paint nothing (opacity:0 menus,
@@ -425,7 +426,7 @@ pub fn build_paint_list_with_images(
                 }
             }
         }
-        let next_clip = if b.overflow_hidden && !subtree_affine {
+        let next_clip = if b.overflow_hidden && !subtree_affine && !is_root {
             if b.rect.width <= 2.0 || b.rect.height <= 2.0 {
                 return;
             }
@@ -462,11 +463,14 @@ pub fn build_paint_list_with_images(
                         ty,
                         composed,
                         next_clip,
+                        false,
                     );
                 }
             } else {
                 for child in &b.children {
-                    walk(child, images, list, opacity, tx, ty, composed, next_clip);
+                    walk(
+                        child, images, list, opacity, tx, ty, composed, next_clip, false,
+                    );
                 }
             }
         }
@@ -480,6 +484,7 @@ pub fn build_paint_list_with_images(
         0.0,
         feather_css::Affine2::IDENTITY,
         None,
+        true,
     );
     list
 }
@@ -2085,5 +2090,126 @@ mod tests {
         assert_eq!(scaled(base.clone(), 0.0), base);
         assert_eq!(scaled(base.clone(), f32::NAN), base);
         assert_eq!(scaled(base, f32::INFINITY), make());
+    }
+
+    #[test]
+    fn root_overflow_hidden_does_not_clip_descendants() {
+        let make_box = |node: u32,
+                        kind: BoxKind,
+                        rect: Rect,
+                        overflow_hidden: bool,
+                        text: &str,
+                        children: Vec<LayoutBox>| LayoutBox {
+            kind,
+            rect,
+            children,
+            node,
+            text: text.to_string(),
+            margin: (0.0, 0.0, 0.0, 0.0),
+            padding: (0.0, 0.0, 0.0, 0.0),
+            border: (0.0, 0.0, 0.0, 0.0),
+            border_color: (
+                Color::default(),
+                Color::default(),
+                Color::default(),
+                Color::default(),
+            ),
+            background: Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+            color: Color::rgb(0, 0, 0),
+            font_size: 16.0,
+            bold: false,
+            opacity: 1.0,
+            box_shadow: None,
+            visible: true,
+            text_align: "left".to_string(),
+            transform: feather_css::Affine2::IDENTITY,
+            transform_origin: (0.5, 0.5),
+            direction: feather_css::Direction::Ltr,
+            border_radius: 0.0,
+            overflow_hidden,
+            underline: false,
+            line_through: false,
+            z_index: None,
+        };
+        let text_rect = Rect {
+            x: 100.0,
+            y: 50.0,
+            width: 80.0,
+            height: 16.0,
+        };
+        let root = make_box(
+            1,
+            BoxKind::Block,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 12.0,
+                height: 680.0,
+            },
+            true,
+            "",
+            vec![make_box(
+                2,
+                BoxKind::Text,
+                text_rect,
+                false,
+                "Hello",
+                vec![],
+            )],
+        );
+        let list = build_paint_list(&root);
+        assert!(
+            list.ops
+                .iter()
+                .any(|op| matches!(op, PaintOp::TextRun { text, .. } if text == "Hello")),
+            "root overflow must propagate to viewport and not clip descendant text: {:?}",
+            list.ops
+        );
+        // Non-root container with overflow_hidden still clips outside text.
+        let clipped_root = make_box(
+            1,
+            BoxKind::Block,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 400.0,
+                height: 680.0,
+            },
+            false,
+            "",
+            vec![make_box(
+                2,
+                BoxKind::Block,
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 12.0,
+                    height: 680.0,
+                },
+                true,
+                "",
+                vec![make_box(
+                    3,
+                    BoxKind::Text,
+                    text_rect,
+                    false,
+                    "Hidden",
+                    vec![],
+                )],
+            )],
+        );
+        let clipped_list = build_paint_list(&clipped_root);
+        assert!(
+            !clipped_list
+                .ops
+                .iter()
+                .any(|op| matches!(op, PaintOp::TextRun { text, .. } if text == "Hidden")),
+            "non-root overflow_hidden must still clip outside text"
+        );
     }
 }

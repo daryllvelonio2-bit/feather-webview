@@ -2027,6 +2027,8 @@ class MainActivity : Activity() {
                 val dump = synchronized(tab.engineLock) {
                     "=== $label URL ===\n${tab.url}\n" +
                         "=== $label CONSOLE ===\n" + (nativeDebugDump(tab.handle, "console") ?: "") +
+                        "\n=== $label HTML ===\n" + (nativeDebugDump(tab.handle, "tag:html") ?: "") +
+                        "\n=== $label BODY ===\n" + (nativeDebugDump(tab.handle, "tag:body") ?: "") +
                         "\n=== $label HEADER ===\n" + (nativeDebugDump(tab.handle, "tag:header") ?: "") +
                         "\n=== $label DROPDOWN ===\n" + (nativeDebugDump(tab.handle, "Dropdown__") ?: "") +
                         "\n=== $label MENU ===\n" + (nativeDebugDump(tab.handle, "menu__") ?: "") +
