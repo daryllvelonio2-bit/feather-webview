@@ -2593,11 +2593,11 @@ const WEB_API_SHIM: &str = r##"
       g.__featherFireResourceEvent(el, key, "load");
       return;
     }
-    if (g.__featherDynamicResourceCount >= 128) return;
+    if (g.__featherDynamicResourceCount >= 256) return;
     g.__featherStartedResources[key] = true;
     g.__featherStartedUrls[url] = true;
     g.__featherDynamicResourceCount++;
-    g.fetch(url).then(function(resp) {
+    var _resP = g.fetch(url).then(function(resp) {
       if (!resp || !resp.ok) {
         throw new Error("HTTP " + (resp ? resp.status : 0) + " for " + g.__featherShortUrl(url));
       }
@@ -2608,11 +2608,13 @@ const WEB_API_SHIM: &str = r##"
         try { mapJson = JSON.stringify(g.__featherImportMap || {}); } catch (_) {}
         var info = JSON.parse(g.__featherTranspileModule(code, url, mapJson));
         var deps = Array.isArray(info.deps) ? info.deps : [];
+        var anc = {};
+        anc[url] = true;
         var depPromises = [];
         for (var i = 0; i < deps.length; i++) {
           var d = deps[i];
-          if (d && d !== url && !g.__featherLoadedModules[d] && !g.__featherVisitingModules[d]) {
-            depPromises.push(g.__featherDynamicImport(d, url));
+          if (d && d !== url && !g.__featherLoadedModules[d] && !anc[d]) {
+            depPromises.push(g.__featherDynamicImport(d, url, anc));
           }
         }
         return Promise.all(depPromises).then(function() {
@@ -2627,9 +2629,11 @@ const WEB_API_SHIM: &str = r##"
               g.console.error("[script] " + g.__featherShortUrl(url) + ": " + String(e) + (e && e.stack ? " | " + e.stack : ""));
             }
           } finally {
+            delete g.__featherPendingImports[url];
             if (g.document) g.document.currentScript = prev;
           }
           g.__featherFireResourceEvent(el, key, "load");
+          return g.__featherModules[url] || {};
         });
       }
       var prev = g.document ? g.document.currentScript : null;
@@ -2646,11 +2650,13 @@ const WEB_API_SHIM: &str = r##"
       }
       g.__featherFireResourceEvent(el, key, "load");
     }).catch(function(err) {
+      if (mode === "module") delete g.__featherPendingImports[url];
       if (g.console && g.console.error) {
         g.console.error("[script load] " + g.__featherShortUrl(url) + ": " + String(err) + (err && err.stack ? " | " + err.stack : ""));
       }
       g.__featherFireResourceEvent(el, key, "error");
     });
+    if (mode === "module") g.__featherPendingImports[url] = _resP;
   };
   g.__featherLoadDynamicLink = function(el, nodeId, href, relAttr) {
     var key = String(nodeId);
@@ -2712,12 +2718,15 @@ const WEB_API_SHIM: &str = r##"
       return g.__featherDynamicImport(spec, baseUrl);
     };
   };
-  g.__featherDynamicImport = function(spec, baseUrl) {
+  g.__featherDynamicImport = function(spec, baseUrl, ancestors) {
     var url = g.__featherResolveModule(spec, baseUrl);
     if (!url || !/^https?:\/\//i.test(url)) {
       return Promise.reject(new TypeError("Cannot resolve module: " + spec));
     }
-    if (g.__featherLoadedModules[url] || g.__featherVisitingModules[url]) {
+    if (g.__featherLoadedModules[url]) {
+      return Promise.resolve(g.__featherModules[url] || {});
+    }
+    if (ancestors && ancestors[url]) {
       return Promise.resolve(g.__featherModules[url] || {});
     }
     if (g.__featherPendingImports[url]) {
@@ -2728,6 +2737,13 @@ const WEB_API_SHIM: &str = r##"
     }
     g.__featherDynamicImportCount++;
     g.__featherVisitingModules[url] = true;
+    var nextAnc = {};
+    if (ancestors) {
+      for (var ak in ancestors) {
+        if (Object.prototype.hasOwnProperty.call(ancestors, ak)) nextAnc[ak] = true;
+      }
+    }
+    nextAnc[url] = true;
     var p = g.fetch(url).then(function(resp) {
       if (!resp || !resp.ok) throw new TypeError("Failed to fetch module: " + url);
       return resp.text();
@@ -2739,8 +2755,8 @@ const WEB_API_SHIM: &str = r##"
       var depPromises = [];
       for (var i = 0; i < deps.length; i++) {
         var d = deps[i];
-        if (d && d !== url && !g.__featherLoadedModules[d] && !g.__featherVisitingModules[d]) {
-          depPromises.push(g.__featherDynamicImport(d, url));
+        if (d && d !== url && !g.__featherLoadedModules[d] && !nextAnc[d]) {
+          depPromises.push(g.__featherDynamicImport(d, url, nextAnc));
         }
       }
       return Promise.all(depPromises).then(function() {
@@ -10199,5 +10215,70 @@ mod tests {
             .headers
             .iter()
             .any(|(k, v)| k.eq_ignore_ascii_case("x-same-domain") && v == "1"));
+    }
+
+    #[test]
+    fn dynamic_import_awaits_pending_shared_dependency() {
+        let mut engine = BoaEngine::new();
+        engine
+            .eval(
+                "globalThis.__res = []; \
+                 var pA = globalThis.__featherDynamicImport('https://ex.test/a.js'); \
+                 var pB = globalThis.__featherDynamicImport('https://ex.test/b.js'); \
+                 Promise.all([pA, pB]).then(function(vs) { \
+                   globalThis.__res = vs.map(function(v) { return v.val; }); \
+                 });",
+            )
+            .expect("start imports");
+        let reqs = engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain_fetches_up_to(8);
+        assert_eq!(reqs.len(), 2);
+        let id_a = reqs
+            .iter()
+            .find(|r| r.url.ends_with("/a.js"))
+            .expect("a")
+            .id;
+        let id_b = reqs
+            .iter()
+            .find(|r| r.url.ends_with("/b.js"))
+            .expect("b")
+            .id;
+        engine.resolve_fetch(
+            id_a,
+            200,
+            "application/javascript",
+            "https://ex.test/a.js",
+            "import { fn } from './shared.js'; export const val = fn('A');",
+        );
+        engine.resolve_fetch(
+            id_b,
+            200,
+            "application/javascript",
+            "https://ex.test/b.js",
+            "import { fn } from './shared.js'; export const val = fn('B');",
+        );
+        engine.run_event_loop_turn();
+        let reqs2 = engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain_fetches_up_to(8);
+        assert_eq!(reqs2.len(), 1, "shared.js must be fetched exactly once");
+        engine.resolve_fetch(
+            reqs2[0].id,
+            200,
+            "application/javascript",
+            "https://ex.test/shared.js",
+            "export const fn = x => 'ok:' + x;",
+        );
+        engine.run_event_loop_turn();
+        engine.run_event_loop_turn();
+        assert_eq!(
+            engine.eval("globalThis.__res.join(',')").expect("res"),
+            "\"ok:A,ok:B\""
+        );
     }
 }
