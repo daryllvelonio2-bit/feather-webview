@@ -5827,11 +5827,8 @@ fn resolve_css_vars(
         if let Some(v) = resolved_val {
             out.push_str(&v);
         } else if let Some(fb) = fallback {
-            if let Some(v) = resolve_css_vars(fb, vars, depth + 1) {
-                out.push_str(&v);
-            } else {
-                return None;
-            }
+            let v = resolve_css_vars(fb, vars, depth + 1)?;
+            out.push_str(&v);
         } else {
             return None;
         }
