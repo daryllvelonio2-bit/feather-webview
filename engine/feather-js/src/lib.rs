@@ -2432,7 +2432,7 @@ const WEB_API_SHIM: &str = r##"
       var list = b[type].slice();
       var thisArg = (ev && ev.currentTarget) ? ev.currentTarget : g;
       for (var i = 0; i < list.length; i++) {
-        try { list[i].call(thisArg, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e)); }
+        try { list[i].call(thisArg, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e) + (e && e.stack ? " | " + e.stack : "")); }
       }
     }
     return !ev.defaultPrevented;
@@ -3124,7 +3124,7 @@ const WEB_API_SHIM: &str = r##"
           stopPropagation: function() {}
         };
         if (typeof g.onmessage === "function") {
-          try { g.onmessage.call(g, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e)); }
+          try { g.onmessage.call(g, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e) + (e && e.stack ? " | " + e.stack : "")); }
         }
         if (typeof g.__featherDispatchEvent === "function") {
           g.__featherDispatchEvent("window", ev);
@@ -3401,7 +3401,7 @@ const WEB_API_SHIM: &str = r##"
                 stopPropagation: function() {}
               };
               if (typeof peer.onmessage === "function") {
-                try { peer.onmessage.call(peer, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e)); }
+                try { peer.onmessage.call(peer, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e) + (e && e.stack ? " | " + e.stack : "")); }
               }
               peer.__dispatch(ev);
             }, 0);
@@ -3413,7 +3413,7 @@ const WEB_API_SHIM: &str = r##"
           __dispatch: function(ev) {
             var list = listeners.slice();
             for (var i = 0; i < list.length; i++) {
-              try { list[i].call(port, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e)); }
+              try { list[i].call(port, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e) + (e && e.stack ? " | " + e.stack : "")); }
             }
           }
         };
@@ -4392,9 +4392,25 @@ fn console_warn(
 fn console_error(
     _this: &JsValue,
     args: &[JsValue],
-    _ctx: &mut boa_engine::Context,
+    ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
-    let text = console_text(args);
+    let mut text = console_text(args);
+    if !text.contains("\n    at ") {
+        for arg in args {
+            if let Some(obj) = arg.as_object() {
+                if let Ok(stk) = obj.get(js_string!("stack"), ctx) {
+                    if let Some(s) = stk.as_string() {
+                        let s = s.to_std_string_escaped();
+                        if !s.is_empty() {
+                            text.push_str(" | ");
+                            text.push_str(&s);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
     let _ = with_bridge(|bridge| bridge.push_console("error", &text));
     Ok(JsValue::undefined())
 }

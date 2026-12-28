@@ -3281,15 +3281,16 @@ impl WebView {
                         }
                     }
                     if let Some(loader) = self.loader.as_mut() {
-                        loader.get_many_for_top_site(&batch, &url, 4 * 1024 * 1024)
+                        loader.get_many_for_top_site(&batch, &url, 12 * 1024 * 1024)
                     } else {
                         HashMap::new()
                     }
                 };
                 // Script budgets sized for real module graphs: GitHub's
-                // entry chunks run 0.5–2.3 MB each plus runtime deps.
-                const MAX_SINGLE_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
-                const MAX_TOTAL_SCRIPT_BYTES: usize = 16 * 1024 * 1024;
+                // entry chunks run 0.5–2.3 MB and Google/Gemini Closure
+                // bundles exceed 5 MB (e.g. m=vLefie is 5.86 MB).
+                const MAX_SINGLE_SCRIPT_BYTES: usize = 12 * 1024 * 1024;
+                const MAX_TOTAL_SCRIPT_BYTES: usize = 32 * 1024 * 1024;
                 let mut total_script_bytes = 0usize;
                 let mut inline_idx = 0usize;
                 for (entry, is_module) in script_refs {
@@ -4207,7 +4208,7 @@ impl WebView {
     #[cfg(feature = "js")]
     fn drain_pending_fetches(&mut self) {
         const MAX_FETCHES_PER_TURN: usize = 16;
-        const MAX_FETCH_TEXT_BYTES: usize = 4 * 1024 * 1024;
+        const MAX_FETCH_TEXT_BYTES: usize = 16 * 1024 * 1024;
         let Some(engine) = self.js_engine.as_ref() else {
             return;
         };
