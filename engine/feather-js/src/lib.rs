@@ -2444,11 +2444,19 @@ const WEB_API_SHIM: &str = r##"
     g.document.addEventListener = function(t, fn) { g.__featherAddListener("document", t, fn); };
     g.document.removeEventListener = function(t, fn) { g.__featherRemoveListener("document", t, fn); };
     g.document.dispatchEvent = function(evt) { return g.__featherDispatchEvent("document", evt); };
-    g.document.readyState = "complete";
+    g.document.readyState = "loading";
   }
   g.__featherDispatchLifecycle = function() {
+    if (g.document) {
+      g.document.readyState = "interactive";
+      g.__featherDispatchEvent("document", "readystatechange");
+    }
     g.__featherDispatchEvent("document", "DOMContentLoaded");
     g.__featherDispatchEvent("window", "DOMContentLoaded");
+    if (g.document) {
+      g.document.readyState = "complete";
+      g.__featherDispatchEvent("document", "readystatechange");
+    }
     g.__featherDispatchEvent("window", "load");
   };
   if (!g.__featherModules) {
@@ -2624,7 +2632,7 @@ const WEB_API_SHIM: &str = r##"
       g.__featherFireResourceEvent(el, key, "load");
     }).catch(function(err) {
       if (g.console && g.console.error) {
-        g.console.error("[script load] " + g.__featherShortUrl(url) + ": " + String(err));
+        g.console.error("[script load] " + g.__featherShortUrl(url) + ": " + String(err) + (err && err.stack ? " | " + err.stack : ""));
       }
       g.__featherFireResourceEvent(el, key, "error");
     });
@@ -2661,7 +2669,7 @@ const WEB_API_SHIM: &str = r##"
       g.__featherFireResourceEvent(el, key, "load");
     }).catch(function(err) {
       if (g.console && g.console.error) {
-        g.console.error("[css load] " + g.__featherShortUrl(url) + ": " + String(err));
+        g.console.error("[css load] " + g.__featherShortUrl(url) + ": " + String(err) + (err && err.stack ? " | " + err.stack : ""));
       }
       g.__featherFireResourceEvent(el, key, "error");
     });
@@ -5921,6 +5929,14 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         false,
         ctx,
     )?;
+    if tag.eq_ignore_ascii_case("template") {
+        obj.set(
+            js_string!("content"),
+            JsValue::from(obj.clone()),
+            false,
+            ctx,
+        )?;
+    }
     Ok(JsValue::from(obj))
 }
 
@@ -9807,5 +9823,40 @@ mod tests {
             .expect("eval");
         let css = engine.bridge().lock().unwrap().drain_dynamic_css();
         assert_eq!(css, vec![".a { color: red; }", ".b { color: blue; }"]);
+    }
+
+    #[test]
+    fn document_ready_state_transitions_and_template_content() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", Vec::new()).expect("html");
+        let tpl = doc
+            .append_element(html, "template", Vec::new())
+            .expect("tpl");
+        let _link = doc
+            .append_element(
+                tpl,
+                "link",
+                vec![("rel".to_owned(), "stylesheet".to_owned())],
+            )
+            .expect("link");
+        engine.bridge().lock().unwrap().set_document(doc);
+        let res = engine
+            .eval(
+                "var states = [document.readyState]; \
+                 document.addEventListener('readystatechange', function() { states.push('rs:' + document.readyState); }); \
+                 document.addEventListener('DOMContentLoaded', function() { states.push('dcl:' + document.readyState); }); \
+                 window.addEventListener('load', function() { states.push('load:' + document.readyState); }); \
+                 globalThis.__featherDispatchLifecycle(); \
+                 var t = document.querySelector('template'); \
+                 var hasLink = !!(t && t.content && t.content.querySelector('link[rel=\"stylesheet\"]')); \
+                 states.join('|') + '#' + hasLink;",
+            )
+            .expect("eval");
+        assert_eq!(
+            res,
+            "\"loading|rs:interactive|dcl:interactive|rs:complete|load:complete#true\""
+        );
     }
 }
