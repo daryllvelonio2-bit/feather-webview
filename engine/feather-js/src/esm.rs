@@ -348,11 +348,13 @@ fn scan_module(
                     prev_dot = false;
                     continue;
                 }
-                // Dynamic `import(specifier)` -> `globalThis.__featherDynamicImport(specifier)`.
+                // Dynamic `import(specifier)` -> resolve against this module's URL.
                 let next_after_import = skip_ws_and_comments(bytes, i);
                 if bytes.get(next_after_import) == Some(&b'(') {
                     if emit {
-                        out.push_str("globalThis.__featherDynamicImport");
+                        out.push_str("globalThis.__featherDynamicImportAt(");
+                        out.push_str(&meta_json);
+                        out.push(')');
                     }
                     at_stmt_start = false;
                     can_start_regex = false;
@@ -1611,6 +1613,21 @@ mod tests {
             "https://ex/a.js",
             |s| s.to_string(),
         );
-        assert!(m.contains("globalThis.__featherDynamicImport(x)"));
+        assert!(m.contains(r#"globalThis.__featherDynamicImportAt("https://ex/a.js")(x)"#));
+    }
+
+    #[test]
+    fn transpile_binds_dynamic_import_to_module_url() {
+        let out = transpile_module_to_script(
+            "export const load = () => import('./Chunk-ABC.js');",
+            "https://cdn.example.test/app/entry.js",
+            |s| s.to_owned(),
+        );
+        assert!(
+            out.contains(
+                r#"globalThis.__featherDynamicImportAt("https://cdn.example.test/app/entry.js")('./Chunk-ABC.js')"#
+            ),
+            "unexpected transpile output: {out}"
+        );
     }
 }
