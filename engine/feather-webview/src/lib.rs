@@ -6156,6 +6156,69 @@ impl WebView {
             by_node.entry(m.node).or_default().push(i);
         }
         let mut out: Vec<(f32, f32, f32, f32, bool)> = Vec::new();
+        fn walk_inline_matches(
+            bx: &feather_layout::LayoutBox,
+            needle_lower: &str,
+            current: Option<usize>,
+            seen: &mut usize,
+            out: &mut Vec<(f32, f32, f32, f32, bool)>,
+        ) {
+            if bx.kind == feather_layout::BoxKind::Text && bx.visible && !bx.text.is_empty() {
+                let mut folded = String::with_capacity(bx.text.len());
+                let mut map: Vec<usize> = Vec::with_capacity(bx.text.len() + 1);
+                for (orig_off, ch) in bx.text.char_indices() {
+                    for lc in ch.to_lowercase() {
+                        map.push(orig_off);
+                        folded.push(lc);
+                    }
+                }
+                map.push(bx.text.len());
+                let mut from = 0usize;
+                while let Some(rel) = folded[from..].find(needle_lower) {
+                    let fstart = from + rel;
+                    let fend = fstart + needle_lower.len();
+                    let ostart = map.get(fstart).copied().unwrap_or(0);
+                    let oend = map.get(fend).copied().unwrap_or(bx.text.len());
+                    let prefix_w =
+                        feather_text::measure_text(&bx.text[..ostart], bx.font_size, bx.bold);
+                    let match_w =
+                        feather_text::measure_text(&bx.text[ostart..oend], bx.font_size, bx.bold)
+                            .max(1.0);
+                    out.push((
+                        bx.rect.x + prefix_w,
+                        bx.rect.y,
+                        match_w,
+                        bx.rect.height.max(1.0),
+                        current == Some(*seen),
+                    ));
+                    *seen += 1;
+                    from = fend.max(fstart + 1);
+                }
+            }
+            for c in &bx.children {
+                walk_inline_matches(c, needle_lower, current, seen, out);
+            }
+        }
+        if let Some((query, _)) = &self.find_cursor {
+            let needle_lower: String = query
+                .trim()
+                .chars()
+                .flat_map(|c| c.to_lowercase())
+                .collect();
+            if !needle_lower.is_empty() {
+                let mut seen = 0usize;
+                walk_inline_matches(
+                    &lay.root,
+                    &needle_lower,
+                    results.current,
+                    &mut seen,
+                    &mut out,
+                );
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
         fn walk(
             bx: &feather_layout::LayoutBox,
             by_node: &HashMap<feather_dom::NodeId, Vec<usize>>,
@@ -7384,6 +7447,12 @@ fn resolve_file_resource(src: &str, base_url: &str) -> Option<Vec<u8>> {
     std::fs::read(candidate)
         .ok()
         .filter(|b| (b.len() as u64) <= MAX)
+}
+
+/// Register a host-provided fallback font (e.g. Android system CJK/Arabic
+/// Noto fonts) for non-ASCII glyphs missing from the bundled Open Sans font.
+pub fn register_fallback_font(bytes: &[u8]) -> bool {
+    feather_text::register_fallback_font(bytes)
 }
 
 #[cfg(test)]

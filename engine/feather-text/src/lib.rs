@@ -11,7 +11,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// Errors returned by text measurement.
 #[derive(Debug, thiserror::Error)]
@@ -84,6 +85,47 @@ fn fonts() -> &'static (Option<fontdue::Font>, Option<fontdue::Font>) {
     FONTS.get_or_init(|| (load_font(false), load_font(true)))
 }
 
+static HAS_FALLBACK_FONTS: AtomicBool = AtomicBool::new(false);
+
+fn fallback_fonts() -> &'static RwLock<Vec<Arc<fontdue::Font>>> {
+    static FALLBACKS: OnceLock<RwLock<Vec<Arc<fontdue::Font>>>> = OnceLock::new();
+    FALLBACKS.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+/// Register a host-provided fallback font (e.g. Android system CJK/Arabic
+/// Noto fonts) used only when the bundled Open Sans font lacks a glyph for
+/// a non-ASCII code point. Clears the glyph cache so subsequent draws pick
+/// up the newly covered glyphs. Returns `true` if the font parsed cleanly.
+pub fn register_fallback_font(bytes: &[u8]) -> bool {
+    let Ok(font) = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()) else {
+        return false;
+    };
+    if let Ok(mut guard) = fallback_fonts().write() {
+        guard.push(Arc::new(font));
+        HAS_FALLBACK_FONTS.store(true, Ordering::Release);
+    } else {
+        return false;
+    }
+    if let Ok(mut gcache) = cache().lock() {
+        gcache.entries.clear();
+        gcache.bytes = 0;
+    }
+    true
+}
+
+fn resolve_fallback_font(ch: char) -> Option<Arc<fontdue::Font>> {
+    if ch.is_ascii() || !HAS_FALLBACK_FONTS.load(Ordering::Acquire) {
+        return None;
+    }
+    let guard = fallback_fonts().read().ok()?;
+    for fb in guard.iter() {
+        if fb.lookup_glyph_index(ch) != 0 {
+            return Some(Arc::clone(fb));
+        }
+    }
+    None
+}
+
 fn cache() -> &'static Mutex<GlyphCache> {
     static CACHE: OnceLock<Mutex<GlyphCache>> = OnceLock::new();
     CACHE.get_or_init(|| {
@@ -125,6 +167,11 @@ fn measure_char(ch: char, font_size_px: f32, bold: bool) -> f32 {
         return 0.0;
     }
     if let Some(font) = font_for(bold) {
+        if !ch.is_ascii() && font.lookup_glyph_index(ch) == 0 {
+            if let Some(fb) = resolve_fallback_font(ch) {
+                return fb.metrics(ch, font_size_px).advance_width;
+            }
+        }
         font.metrics(ch, font_size_px).advance_width
     } else {
         char_advance_em(ch) * font_size_px
@@ -142,10 +189,10 @@ pub fn advance_width(text: &str, font_size_px: f32, bold: bool) -> f32 {
     if !font_size_px.is_finite() || font_size_px <= 0.0 || text.is_empty() {
         return 0.0;
     }
-    if let Some(font) = font_for(bold) {
+    if font_for(bold).is_some() {
         return text
             .chars()
-            .map(|c| font.metrics(c, font_size_px).advance_width)
+            .map(|c| measure_char(c, font_size_px, bold))
             .sum();
     }
     text.chars()
@@ -158,10 +205,10 @@ pub fn measure_text(text: &str, font_size_px: f32, bold: bool) -> f32 {
     if !font_size_px.is_finite() || font_size_px <= 0.0 || text.is_empty() {
         return 0.0;
     }
-    if let Some(font) = font_for(bold) {
+    if font_for(bold).is_some() {
         return text
             .chars()
-            .map(|c| font.metrics(c, font_size_px).advance_width)
+            .map(|c| measure_char(c, font_size_px, bold))
             .sum();
     }
     text.chars()
@@ -193,7 +240,15 @@ pub fn glyph(ch: char, font_size_px: f32, bold: bool) -> Glyph {
             alpha: Arc::from([]),
         };
     };
-    let (metrics, alpha) = font.rasterize(ch, px);
+    let (metrics, alpha) = if !ch.is_ascii() && font.lookup_glyph_index(ch) == 0 {
+        if let Some(fb) = resolve_fallback_font(ch) {
+            fb.rasterize(ch, px)
+        } else {
+            font.rasterize(ch, px)
+        }
+    } else {
+        font.rasterize(ch, px)
+    };
     let glyph = Glyph {
         advance: metrics.advance_width,
         xmin: metrics.xmin,

@@ -848,6 +848,29 @@ fn layout_block_ctx(
         }
     }
     let explicit_h = explicit_content_height(style, containing_w, viewport_h, viewport_w);
+    // CSS2.1 §10.3.3: distribute remaining horizontal free space to
+    // `auto` left/right margins on in-flow non-positioned block boxes
+    // (centers `margin: 0 auto` logos and page containers).
+    let mut mar = mar;
+    if style.display == Display::Block
+        && !matches!(style.position, Position::Absolute | Position::Fixed)
+        && style.float == Float::None
+    {
+        let free = (containing_w - (content_w + pad_border_h)).max(0.0);
+        match (style.margin_left, style.margin_right) {
+            (Length::Auto, Length::Auto) => {
+                mar.3 = free * 0.5;
+                mar.1 = free * 0.5;
+            }
+            (Length::Auto, _) => {
+                mar.3 = (free - mar.1).max(0.0);
+            }
+            (_, Length::Auto) => {
+                mar.1 = (free - mar.3).max(0.0);
+            }
+            _ => {}
+        }
+    }
 
     let content_x = x + mar.3 + border.3 + pad.3;
     let content_y = y + mar.0 + border.0 + pad.0;
@@ -3845,6 +3868,22 @@ mod tests {
             "right float should share row y with inline-block sibling: si={:?} btn={:?}",
             si.rect,
             btn.rect
+        );
+    }
+
+    #[test]
+    fn block_margin_auto_centers_horizontally() {
+        let (doc, lay) = build(
+            "<div class=box>hi</div>",
+            "body { margin: 0; } .box { width: 160px; margin: 0 auto; }",
+        );
+        let bx = find(&lay.root, "div", &doc).expect("div");
+        // Default layout() viewport width in build() helper; verify centered.
+        let expected_x = (lay.viewport_width - 160.0) * 0.5;
+        assert!(
+            (bx.rect.x - expected_x).abs() < 0.5,
+            "margin: 0 auto should center at x={expected_x}, got {}",
+            bx.rect.x
         );
     }
 }
