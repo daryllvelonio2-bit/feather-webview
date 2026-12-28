@@ -219,7 +219,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.88.0"
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android
       - name: Cache (android, shared)
         uses: Swatinem/rust-cache@v2
         with:
@@ -265,7 +265,7 @@ jobs:
           tar -xzf /tmp/cargo-ndk.tgz -C /tmp
           install -m 755 /tmp/cargo-ndk-x86_64-unknown-linux-gnu-v4.1.2/cargo-ndk* ~/.cargo/bin/
           cargo ndk --version
-      - name: Build native engine library (arm64-v8a cdylib, mobile-first ADR-006)
+      - name: Build native engine library (arm64-v8a + x86_64 cdylib)
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
         run: |
@@ -273,11 +273,16 @@ jobs:
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
           export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
           ln -sf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-clang" || true
+          ln -sf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang" "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android-clang" || true
           export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-          cargo ndk -t arm64-v8a -o mobile/android/app/src/main/jniLibs build -p feather-android --release
+          export CC_x86_64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
+          export AR_x86_64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
+          cargo ndk -t arm64-v8a -t x86_64 -o mobile/android/app/src/main/jniLibs build -p feather-android --release
           ls -lh mobile/android/app/src/main/jniLibs/
           file mobile/android/app/src/main/jniLibs/arm64-v8a/libfeather_android.so
+          file mobile/android/app/src/main/jniLibs/x86_64/libfeather_android.so
       - name: Setup Gradle (cached distribution)
         uses: gradle/actions/setup-gradle@v4
       - name: Gradle wrapper (8.11.1)
