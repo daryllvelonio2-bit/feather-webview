@@ -4600,8 +4600,25 @@ fn apply_declaration(
         }
         "font-family" => style.font_family = value.trim().to_string(),
         "line-height" => {
-            if let Ok(v) = value.trim().parse::<f32>() {
-                style.line_height = v;
+            let trimmed = value.trim();
+            if kw_eq(trimmed, "normal") {
+                style.line_height = 1.2;
+            } else if let Ok(v) = trimmed.parse::<f32>() {
+                if v.is_finite() && v >= 0.0 {
+                    style.line_height = v;
+                }
+            } else if let Some(len) = parse_length(trimmed) {
+                let fs = style.font_size.max(1.0);
+                let mult = match len {
+                    Length::Px(px) => px / fs,
+                    Length::Em(em) => em,
+                    Length::Rem(rem) => (rem * 16.0) / fs,
+                    Length::Percent(pct) => pct / 100.0,
+                    _ => -1.0,
+                };
+                if mult.is_finite() && mult >= 0.0 {
+                    style.line_height = mult;
+                }
             }
         }
         "text-indent" => {
