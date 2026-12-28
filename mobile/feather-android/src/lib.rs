@@ -98,29 +98,35 @@ fn install_system_fallback_fonts() {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        // Load standard Android fallback fonts once so CJK, Arabic/Persian,
-        // Devanagari, Thai, and Hebrew render instead of tofu boxes.
-        let cjk_loaded = [
-            "/system/fonts/DroidSansChinese.ttf",
-            "/system/fonts/NotoSansCJK-Regular.ttc",
-        ]
-        .iter()
-        .any(|path| {
-            std::fs::read(path)
-                .map(|bytes| feather_webview::register_fallback_font(&bytes))
-                .unwrap_or(false)
-        });
-        let _ = cjk_loaded;
-        for path in [
-            "/system/fonts/NotoNaskhArabic-Regular.ttf",
-            "/system/fonts/NotoSansDevanagari-Regular.otf",
-            "/system/fonts/NotoSansThai-Regular.ttf",
-            "/system/fonts/NotoSansHebrew-Regular.ttf",
-        ] {
-            if let Ok(bytes) = std::fs::read(path) {
-                let _ = feather_webview::register_fallback_font(&bytes);
-            }
-        }
+        // Parse large system fonts (notably 20MB NotoSansCJK-Regular.ttc on
+        // AOSP emulators) on a background thread so nativeCreate never blocks
+        // the Android UI thread or triggers an ANR on cold start.
+        let _ = std::thread::Builder::new()
+            .name("feather-fonts".to_string())
+            .spawn(|| {
+                // Load lightweight scripts first so they become available
+                // almost immediately while the larger CJK font parses.
+                for path in [
+                    "/system/fonts/NotoNaskhArabic-Regular.ttf",
+                    "/system/fonts/NotoSansDevanagari-Regular.otf",
+                    "/system/fonts/NotoSansThai-Regular.ttf",
+                    "/system/fonts/NotoSansHebrew-Regular.ttf",
+                ] {
+                    if let Ok(bytes) = std::fs::read(path) {
+                        let _ = feather_webview::register_fallback_font(&bytes);
+                    }
+                }
+                let _ = [
+                    "/system/fonts/DroidSansChinese.ttf",
+                    "/system/fonts/NotoSansCJK-Regular.ttc",
+                ]
+                .iter()
+                .any(|path| {
+                    std::fs::read(path)
+                        .map(|bytes| feather_webview::register_fallback_font(&bytes))
+                        .unwrap_or(false)
+                });
+            });
     });
 }
 

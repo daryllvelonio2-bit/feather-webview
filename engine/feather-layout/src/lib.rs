@@ -358,6 +358,50 @@ fn resolved_flex_basis(
     }
 }
 
+thread_local! {
+    static INTRINSIC_WIDTH_CACHE: std::cell::RefCell<Option<HashMap<NodeId, f32>>> =
+        const { std::cell::RefCell::new(None) };
+    static MIN_CONTENT_CACHE: std::cell::RefCell<Option<HashMap<NodeId, f32>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct IntrinsicCacheGuard {
+    active: bool,
+}
+
+impl IntrinsicCacheGuard {
+    fn enter() -> Self {
+        let active = INTRINSIC_WIDTH_CACHE.with(|cell| {
+            let mut opt = cell.borrow_mut();
+            if opt.is_none() {
+                *opt = Some(HashMap::new());
+                true
+            } else {
+                false
+            }
+        });
+        if active {
+            MIN_CONTENT_CACHE.with(|cell| {
+                *cell.borrow_mut() = Some(HashMap::new());
+            });
+        }
+        Self { active }
+    }
+}
+
+impl Drop for IntrinsicCacheGuard {
+    fn drop(&mut self) {
+        if self.active {
+            INTRINSIC_WIDTH_CACHE.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            MIN_CONTENT_CACHE.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+        }
+    }
+}
+
 /// Maximum-content width estimate for shrink-to-fit items/floats.
 fn intrinsic_content_width(
     doc: &Document,
@@ -365,6 +409,24 @@ fn intrinsic_content_width(
     id: NodeId,
     style: &ComputedStyle,
 ) -> f32 {
+    intrinsic_content_width_inner(doc, styles, id, style, 0)
+}
+
+fn intrinsic_content_width_inner(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    id: NodeId,
+    style: &ComputedStyle,
+    depth: usize,
+) -> f32 {
+    if depth > 24 {
+        return 0.0;
+    }
+    if let Some(cached) =
+        INTRINSIC_WIDTH_CACHE.with(|cell| cell.borrow().as_ref().and_then(|m| m.get(&id).copied()))
+    {
+        return cached;
+    }
     let mut max_w = 0.0f32;
     let mut text_run = String::new();
     let flush_text = |text: &mut String, max_w: &mut f32| {
@@ -411,15 +473,17 @@ fn intrinsic_content_width(
                     // Percentage/sizing-keyword widths have no fixed
                     // intrinsic here: measure content instead of
                     // resolving against a bogus 1e6 base.
-                    intrinsic_content_width(doc, styles, child, cstyle)
+                    intrinsic_content_width_inner(doc, styles, child, cstyle, depth + 1)
                 } else if let Some(w) = explicit_content_width(cstyle, 1e6, 800.0, 800.0) {
                     w
                 } else {
-                    intrinsic_content_width(doc, styles, child, cstyle)
+                    intrinsic_content_width_inner(doc, styles, child, cstyle, depth + 1)
                 };
-                let pad = paddings(cstyle, 1e6, 800.0, 800.0);
-                let border = border_widths(cstyle, 1e6, 800.0, 800.0);
-                let mar = margins(cstyle, 1e6, 800.0, 800.0);
+                // Use 0.0 as containing-width base so percent paddings/
+                // borders/margins never inflate intrinsic width to 1e6 px.
+                let pad = paddings(cstyle, 0.0, 800.0, 800.0);
+                let border = border_widths(cstyle, 0.0, 800.0, 800.0);
+                let mar = margins(cstyle, 0.0, 800.0, 800.0);
                 let outer = cw + pad.3 + pad.1 + border.3 + border.1 + mar.3 + mar.1;
                 // Inline-level siblings sit side-by-side (their widths
                 // ADD); block-level children stack (max wins). Flex/
@@ -454,6 +518,11 @@ fn intrinsic_content_width(
         }
     }
     flush_text(&mut text_run, &mut max_w);
+    INTRINSIC_WIDTH_CACHE.with(|cell| {
+        if let Some(m) = cell.borrow_mut().as_mut() {
+            m.insert(id, max_w);
+        }
+    });
     max_w
 }
 
@@ -478,6 +547,7 @@ pub fn layout_with_viewport_height(
     viewport_width: f32,
     viewport_height: f32,
 ) -> Layout {
+    let _intrinsic_cache = IntrinsicCacheGuard::enter();
     let html = doc.find_first_by_tag("html").unwrap_or(doc.document_node());
     let vw = if viewport_width > 0.0 {
         viewport_width
@@ -2100,6 +2170,9 @@ struct FlexItem<'a> {
     /// container): the text node id/value drives Text-box emission
     /// in the final row/column pass instead of layout_block.
     text: Option<String>,
+    /// Reusable probe box from vertical auto-height measurement so
+    /// layout_flex_column avoids re-laying-out deeply nested subtrees.
+    probe_box: Option<(LayoutBox, f32, f32, f32, f32)>,
 }
 
 fn effective_align(container: &ComputedStyle, item: &ComputedStyle) -> AlignItems {
@@ -2241,6 +2314,11 @@ fn min_content_width(
     id: NodeId,
     style: &ComputedStyle,
 ) -> f32 {
+    if let Some(cached) =
+        MIN_CONTENT_CACHE.with(|cell| cell.borrow().as_ref().and_then(|m| m.get(&id).copied()))
+    {
+        return cached;
+    }
     let mut best = 0.0f32;
     fn walk(
         doc: &Document,
@@ -2284,6 +2362,11 @@ fn min_content_width(
         }
     }
     walk(doc, styles, id, style, &mut best, 0);
+    MIN_CONTENT_CACHE.with(|cell| {
+        if let Some(m) = cell.borrow_mut().as_mut() {
+            m.insert(id, best);
+        }
+    });
     best
 }
 
@@ -2717,6 +2800,7 @@ fn layout_flex(
                 auto_width: true,
                 min_floor: if vertical { 0.0 } else { longest },
                 text: Some(trimmed.to_string()),
+                probe_box: None,
             });
             continue;
         }
@@ -2753,6 +2837,7 @@ fn layout_flex(
                 intrinsic_content_width(doc, styles, child_id, child_ref)
             };
         let explicit_h = explicit_content_height(child_ref, content_w, viewport_h, viewport_w);
+        let mut probe_box: Option<(LayoutBox, f32, f32, f32, f32)> = None;
         let content_main = if vertical {
             if let Some(b) = resolved_flex_basis(
                 child_ref, content_w, definite_h, viewport_h, viewport_w, true,
@@ -2793,6 +2878,7 @@ fn layout_flex(
                     auto_width,
                     min_floor,
                     text: None,
+                    probe_box: None,
                 };
                 let probe_style = compose_item_style(&probe_item, cross_content_w, None);
                 let probe = layout_block(
@@ -2806,7 +2892,9 @@ fn layout_flex(
                     viewport_h,
                     viewport_w,
                 );
-                (probe.rect.height - cp.0 - cp.2 - cb.0 - cb.2).max(0.0)
+                let measured_h = (probe.rect.height - cp.0 - cp.2 - cb.0 - cb.2).max(0.0);
+                probe_box = Some((probe, content_x, content_y, cross_content_w, measured_h));
+                measured_h
             }
         } else if let Some(b) = resolved_flex_basis(
             child_ref, content_w, definite_h, viewport_h, viewport_w, false,
@@ -2852,6 +2940,7 @@ fn layout_flex(
             auto_width,
             min_floor,
             text: None,
+            probe_box,
         });
     }
     if reverse {
@@ -2982,6 +3071,7 @@ fn layout_flex_row(
         let (initial, gap) = justify_spacing(justify, leftover, line.len());
 
         let mut probe_heights: Vec<f32> = Vec::with_capacity(line.len());
+        let mut probe_boxes: Vec<Option<LayoutBox>> = Vec::with_capacity(line.len());
         for &i in line {
             let item = &items[i];
             if item.text.is_some() {
@@ -2989,6 +3079,7 @@ fn layout_flex_row(
                     item.style.font_size,
                     item.style.line_height,
                 ));
+                probe_boxes.push(None);
                 continue;
             }
             let probe_style = compose_item_style(item, item.content_main, None);
@@ -3004,6 +3095,7 @@ fn layout_flex_row(
                 viewport_w,
             );
             probe_heights.push(probe.rect.height + item.margin.0 + item.margin.2);
+            probe_boxes.push(Some(probe));
         }
         let max_h = probe_heights.iter().copied().fold(0.0f32, f32::max);
         let line_cross = if single_line {
@@ -3038,8 +3130,26 @@ fn layout_flex_row(
                 AlignItems::Center => (line_cross - outer_h).max(0.0) / 2.0,
                 AlignItems::FlexEnd => (line_cross - outer_h).max(0.0),
             };
+            let can_reuse = !stretch || (line_cross - outer_h).abs() <= 0.5;
             let b = if let Some(txt) = &item.text {
                 flex_text_box(item, txt, cursor_x, line_y + cross_offset, 0.0, false)
+            } else if can_reuse {
+                if let Some(mut pb) = probe_boxes[pos].take() {
+                    translate_box(&mut pb, cursor_x - content_x, cross_offset);
+                    pb
+                } else {
+                    layout_block(
+                        doc,
+                        styles,
+                        item.id,
+                        &final_style,
+                        cursor_x,
+                        line_y + cross_offset,
+                        content_w,
+                        viewport_h,
+                        viewport_w,
+                    )
+                }
             } else {
                 layout_block(
                     doc,
@@ -3175,23 +3285,37 @@ fn layout_flex_column(
                 AlignItems::Center => (line_cross - outer_w).max(0.0) / 2.0,
                 AlignItems::FlexEnd => (line_cross - outer_w).max(0.0),
             };
-            let b = if let Some(txt) = &item.text {
+            let item_id = item.id;
+            let item_content_main = item.content_main;
+            let outer_main = outer_main_of(item);
+            let text_box = item.text.as_ref().map(|txt| {
                 let mut text_item = item.clone();
                 text_item.cross_content_w = cross_w;
-                text_item.content_main = item.content_main;
+                text_item.content_main = item_content_main;
                 flex_text_box(
                     &text_item,
                     txt,
                     line_x + cross_offset,
                     cursor_y,
-                    item.content_main,
+                    item_content_main,
                     true,
                 )
+            });
+            let b = if let Some(tb) = text_box {
+                tb
+            } else if let Some((mut pb, px, py, pcw, pmh)) =
+                items[i].probe_box.take().filter(|(_, _, _, pcw, pmh)| {
+                    (cross_w - *pcw).abs() <= 0.5 && (item_content_main - *pmh).abs() <= 0.5
+                })
+            {
+                let _ = (pcw, pmh);
+                translate_box(&mut pb, line_x + cross_offset - px, cursor_y - py);
+                pb
             } else {
                 layout_block(
                     doc,
                     styles,
-                    item.id,
+                    item_id,
                     &final_style,
                     line_x + cross_offset,
                     cursor_y,
@@ -3200,7 +3324,7 @@ fn layout_flex_column(
                     viewport_w,
                 )
             };
-            cursor_y += outer_main_of(item) + gap_y + row_gap;
+            cursor_y += outer_main + gap_y + row_gap;
             children.push(b);
         }
         line_x += line_cross;
@@ -3969,6 +4093,27 @@ mod tests {
             acts.rect.width >= 140.0,
             "auto right grid column should not be crushed to 131px, got {}",
             acts.rect.width
+        );
+    }
+
+    #[test]
+    fn deep_nested_flex_grid_intrinsic_width_is_bounded_and_ignores_percent_padding() {
+        let mut html = String::new();
+        for _ in 0..30 {
+            html.push_str("<div class=g><div class=f>");
+        }
+        html.push_str("<span class=leaf>ok</span>");
+        for _ in 0..30 {
+            html.push_str("</div></div>");
+        }
+        let (_, lay) = build(
+            &html,
+            ".g { display: grid; grid-template-columns: auto 1fr; padding-left: 10%; } .f { display: flex; margin-left: 5%; }",
+        );
+        assert!(
+            lay.root.rect.width < 10_000.0,
+            "percent padding/margin must not inflate intrinsic width to 1e6, got {}",
+            lay.root.rect.width
         );
     }
 }
