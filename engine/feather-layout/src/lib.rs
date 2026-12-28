@@ -361,6 +361,8 @@ fn resolved_flex_basis(
 thread_local! {
     static INTRINSIC_WIDTH_CACHE: std::cell::RefCell<Option<HashMap<NodeId, f32>>> =
         const { std::cell::RefCell::new(None) };
+    static MIN_CONTENT_CACHE: std::cell::RefCell<Option<HashMap<NodeId, f32>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 struct IntrinsicCacheGuard {
@@ -378,6 +380,11 @@ impl IntrinsicCacheGuard {
                 false
             }
         });
+        if active {
+            MIN_CONTENT_CACHE.with(|cell| {
+                *cell.borrow_mut() = Some(HashMap::new());
+            });
+        }
         Self { active }
     }
 }
@@ -386,6 +393,9 @@ impl Drop for IntrinsicCacheGuard {
     fn drop(&mut self) {
         if self.active {
             INTRINSIC_WIDTH_CACHE.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            MIN_CONTENT_CACHE.with(|cell| {
                 *cell.borrow_mut() = None;
             });
         }
@@ -2160,6 +2170,9 @@ struct FlexItem<'a> {
     /// container): the text node id/value drives Text-box emission
     /// in the final row/column pass instead of layout_block.
     text: Option<String>,
+    /// Reusable probe box from vertical auto-height measurement so
+    /// layout_flex_column avoids re-laying-out deeply nested subtrees.
+    probe_box: Option<(LayoutBox, f32, f32, f32, f32)>,
 }
 
 fn effective_align(container: &ComputedStyle, item: &ComputedStyle) -> AlignItems {
@@ -2301,6 +2314,11 @@ fn min_content_width(
     id: NodeId,
     style: &ComputedStyle,
 ) -> f32 {
+    if let Some(cached) =
+        MIN_CONTENT_CACHE.with(|cell| cell.borrow().as_ref().and_then(|m| m.get(&id).copied()))
+    {
+        return cached;
+    }
     let mut best = 0.0f32;
     fn walk(
         doc: &Document,
@@ -2344,6 +2362,11 @@ fn min_content_width(
         }
     }
     walk(doc, styles, id, style, &mut best, 0);
+    MIN_CONTENT_CACHE.with(|cell| {
+        if let Some(m) = cell.borrow_mut().as_mut() {
+            m.insert(id, best);
+        }
+    });
     best
 }
 
@@ -2777,6 +2800,7 @@ fn layout_flex(
                 auto_width: true,
                 min_floor: if vertical { 0.0 } else { longest },
                 text: Some(trimmed.to_string()),
+                probe_box: None,
             });
             continue;
         }
@@ -2813,6 +2837,7 @@ fn layout_flex(
                 intrinsic_content_width(doc, styles, child_id, child_ref)
             };
         let explicit_h = explicit_content_height(child_ref, content_w, viewport_h, viewport_w);
+        let mut probe_box: Option<(LayoutBox, f32, f32, f32, f32)> = None;
         let content_main = if vertical {
             if let Some(b) = resolved_flex_basis(
                 child_ref, content_w, definite_h, viewport_h, viewport_w, true,
@@ -2853,6 +2878,7 @@ fn layout_flex(
                     auto_width,
                     min_floor,
                     text: None,
+                    probe_box: None,
                 };
                 let probe_style = compose_item_style(&probe_item, cross_content_w, None);
                 let probe = layout_block(
@@ -2866,7 +2892,9 @@ fn layout_flex(
                     viewport_h,
                     viewport_w,
                 );
-                (probe.rect.height - cp.0 - cp.2 - cb.0 - cb.2).max(0.0)
+                let measured_h = (probe.rect.height - cp.0 - cp.2 - cb.0 - cb.2).max(0.0);
+                probe_box = Some((probe, content_x, content_y, cross_content_w, measured_h));
+                measured_h
             }
         } else if let Some(b) = resolved_flex_basis(
             child_ref, content_w, definite_h, viewport_h, viewport_w, false,
@@ -2912,6 +2940,7 @@ fn layout_flex(
             auto_width,
             min_floor,
             text: None,
+            probe_box,
         });
     }
     if reverse {
@@ -3042,6 +3071,7 @@ fn layout_flex_row(
         let (initial, gap) = justify_spacing(justify, leftover, line.len());
 
         let mut probe_heights: Vec<f32> = Vec::with_capacity(line.len());
+        let mut probe_boxes: Vec<Option<LayoutBox>> = Vec::with_capacity(line.len());
         for &i in line {
             let item = &items[i];
             if item.text.is_some() {
@@ -3049,6 +3079,7 @@ fn layout_flex_row(
                     item.style.font_size,
                     item.style.line_height,
                 ));
+                probe_boxes.push(None);
                 continue;
             }
             let probe_style = compose_item_style(item, item.content_main, None);
@@ -3064,6 +3095,7 @@ fn layout_flex_row(
                 viewport_w,
             );
             probe_heights.push(probe.rect.height + item.margin.0 + item.margin.2);
+            probe_boxes.push(Some(probe));
         }
         let max_h = probe_heights.iter().copied().fold(0.0f32, f32::max);
         let line_cross = if single_line {
@@ -3098,8 +3130,26 @@ fn layout_flex_row(
                 AlignItems::Center => (line_cross - outer_h).max(0.0) / 2.0,
                 AlignItems::FlexEnd => (line_cross - outer_h).max(0.0),
             };
+            let can_reuse = !stretch || (line_cross - outer_h).abs() <= 0.5;
             let b = if let Some(txt) = &item.text {
                 flex_text_box(item, txt, cursor_x, line_y + cross_offset, 0.0, false)
+            } else if can_reuse {
+                if let Some(mut pb) = probe_boxes[pos].take() {
+                    translate_box(&mut pb, cursor_x - content_x, cross_offset);
+                    pb
+                } else {
+                    layout_block(
+                        doc,
+                        styles,
+                        item.id,
+                        &final_style,
+                        cursor_x,
+                        line_y + cross_offset,
+                        content_w,
+                        viewport_h,
+                        viewport_w,
+                    )
+                }
             } else {
                 layout_block(
                     doc,
@@ -3235,23 +3285,37 @@ fn layout_flex_column(
                 AlignItems::Center => (line_cross - outer_w).max(0.0) / 2.0,
                 AlignItems::FlexEnd => (line_cross - outer_w).max(0.0),
             };
-            let b = if let Some(txt) = &item.text {
+            let item_id = item.id;
+            let item_content_main = item.content_main;
+            let outer_main = outer_main_of(item);
+            let text_box = item.text.as_ref().map(|txt| {
                 let mut text_item = item.clone();
                 text_item.cross_content_w = cross_w;
-                text_item.content_main = item.content_main;
+                text_item.content_main = item_content_main;
                 flex_text_box(
                     &text_item,
                     txt,
                     line_x + cross_offset,
                     cursor_y,
-                    item.content_main,
+                    item_content_main,
                     true,
                 )
+            });
+            let b = if let Some(tb) = text_box {
+                tb
+            } else if let Some((mut pb, px, py, pcw, pmh)) =
+                items[i].probe_box.take().filter(|(_, _, _, pcw, pmh)| {
+                    (cross_w - *pcw).abs() <= 0.5 && (item_content_main - *pmh).abs() <= 0.5
+                })
+            {
+                let _ = (pcw, pmh);
+                translate_box(&mut pb, line_x + cross_offset - px, cursor_y - py);
+                pb
             } else {
                 layout_block(
                     doc,
                     styles,
-                    item.id,
+                    item_id,
                     &final_style,
                     line_x + cross_offset,
                     cursor_y,
@@ -3260,7 +3324,7 @@ fn layout_flex_column(
                     viewport_w,
                 )
             };
-            cursor_y += outer_main_of(item) + gap_y + row_gap;
+            cursor_y += outer_main + gap_y + row_gap;
             children.push(b);
         }
         line_x += line_cross;
