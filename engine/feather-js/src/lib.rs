@@ -1929,6 +1929,19 @@ fn install_dom(context: &mut boa_engine::Context) {
         ),
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
+    let _ = context.register_global_property(
+        js_string!("__featherEvalScript"),
+        JsValue::from(
+            FunctionObjectBuilder::new(
+                context.realm(),
+                NativeFunction::from_fn_ptr(eval_script_native),
+            )
+            .name(js_string!("__featherEvalScript"))
+            .length(1)
+            .build(),
+        ),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
     let _ = context.eval(boa_engine::Source::from_bytes(WEB_API_SHIM));
 }
 
@@ -2029,6 +2042,21 @@ fn push_dynamic_css_native(
         with_bridge(|b| b.push_dynamic_css(css));
     }
     Ok(JsValue::undefined())
+}
+
+/// Evaluate dynamically fetched scripts/modules/timer strings through
+/// the same pre-passes as `BoaEngine::eval_internal` (including the
+/// `boa#5351` class-constructor lexical workaround and `import()`
+/// rewrite) so raw JS `(0, eval)` never bypasses them and panics.
+fn eval_script_native(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let source = arg_string(args, 0).unwrap_or_default();
+    let safe_ctor = esm::workaround_boa_ctor_lexical(&source);
+    let safe_script = esm::rewrite_dynamic_import(safe_ctor.as_ref());
+    ctx.eval(boa_engine::Source::from_bytes(safe_script.as_ref()))
 }
 
 fn node_list_item(
@@ -2343,7 +2371,10 @@ const WEB_API_SHIM: &str = r##"
     if (!t.repeat) delete timers[id];
     try {
       if (t.fn) { t.fn.apply(g, t.args || []); }
-      else if (t.code) { (0, eval)(t.code); }
+      else if (t.code) {
+        if (typeof g.__featherEvalScript === "function") g.__featherEvalScript(String(t.code));
+        else (0, eval)(t.code);
+      }
     } catch (e) {
       var _src = String(t.fn || t.code || "").replace(/\s+/g, " ").slice(0, 140);
       var _stk = "";
@@ -2532,7 +2563,8 @@ const WEB_API_SHIM: &str = r##"
           try {
             if (g.document) g.document.currentScript = el || null;
             g.__featherLoadedModules[url] = true;
-            (0, eval)(info.code);
+            if (typeof g.__featherEvalScript === "function") g.__featherEvalScript(info.code);
+            else (0, eval)(info.code);
           } catch (e) {
             if (g.console && g.console.error) {
               g.console.error("[script] " + g.__featherShortUrl(url) + ": " + (e && e.stack ? e.stack : String(e)));
@@ -2546,7 +2578,8 @@ const WEB_API_SHIM: &str = r##"
       var prev = g.document ? g.document.currentScript : null;
       try {
         if (g.document) g.document.currentScript = el || null;
-        (0, eval)(code);
+        if (typeof g.__featherEvalScript === "function") g.__featherEvalScript(code);
+        else (0, eval)(code);
       } catch (e) {
         if (g.console && g.console.error) {
           g.console.error("[script] " + g.__featherShortUrl(url) + ": " + (e && e.stack ? e.stack : String(e)));
@@ -2645,7 +2678,8 @@ const WEB_API_SHIM: &str = r##"
       return Promise.all(depPromises).then(function() {
         g.__featherLoadedModules[url] = true;
         delete g.__featherVisitingModules[url];
-        (0, eval)(info.code);
+        if (typeof g.__featherEvalScript === "function") g.__featherEvalScript(info.code);
+        else (0, eval)(info.code);
         return g.__featherModules[url] || {};
       });
     });
@@ -9496,5 +9530,32 @@ mod tests {
             third.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(),
             vec!["https://example.com/5"]
         );
+    }
+
+    #[test]
+    fn dynamic_script_ctor_lexical_does_not_panic() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", Vec::new()).expect("html");
+        let _head = doc.append_element(html, "head", Vec::new()).expect("head");
+        engine.bridge().lock().unwrap().set_document(doc);
+        engine
+            .eval(
+                "var s = document.createElement('script'); \
+                 s.src = 'https://example.com/ctor.js'; \
+                 document.head.appendChild(s);",
+            )
+            .expect("eval");
+        let queued = engine.bridge().lock().unwrap().drain_fetches();
+        assert_eq!(queued.len(), 1);
+        engine.resolve_fetch(
+            queued[0].id,
+            200,
+            "application/javascript",
+            "https://example.com/ctor.js",
+            "class CtorBox { constructor() { const a = 10; let b = 32; this.v = a + b; } } globalThis.ctorVal = new CtorBox().v;",
+        );
+        assert_eq!(engine.eval("globalThis.ctorVal").expect("ctorVal"), "42");
     }
 }
