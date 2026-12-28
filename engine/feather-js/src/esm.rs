@@ -1613,7 +1613,7 @@ mod tests {
             "https://ex/a.js",
             |s| s.to_string(),
         );
-        assert!(m.contains("globalThis.__featherDynamicImport(x)"));
+        assert!(m.contains(r#"globalThis.__featherDynamicImportAt("https://ex/a.js")(x)"#));
     }
 
     #[test]
