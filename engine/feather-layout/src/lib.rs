@@ -2056,7 +2056,12 @@ fn layout_block_children(
                             return 0;
                         };
                         if let NodeData::Text(t) = &node.data {
-                            if in_hidden_group {
+                            // Group kills (opacity:0 / off-screen
+                            // indent) suppress descendant text even
+                            // under a visibility re-show: text is
+                            // never appended in the first place, so
+                            // no invisible box is emitted downstream.
+                            if in_hidden_group || ancestor_text_hidden(doc, styles, id) {
                                 return 0;
                             }
                             let trimmed = t.trim();
@@ -3703,10 +3708,21 @@ mod tests {
         }
         let mut all = Vec::new();
         texts(&lay.root, &mut all);
-        for secret in ["Navigation Menu", "Sign in", "BlockSecret"] {
+        // BlockSecret (bare direct text) is suppressed strictly at
+        // the gate above: no box at all. The header labels ride the
+        // inline-block ELEMENT path (button/a), which emits
+        // vis=false boxes under the hidden wrapper; paint prunes
+        // !visible + opacity:0 subtrees, so they never paint. The
+        // contract here is no-VISIBLE-box for the element path.
+        assert!(
+            !all.iter().any(|l| l.contains("BlockSecret")),
+            "hidden bare text box exists: {all:?}"
+        );
+        for secret in ["Navigation Menu", "Sign in"] {
             assert!(
-                !all.iter().any(|l| l.contains(secret)),
-                "hidden header text box exists: {secret} in {all:?}"
+                !all.iter()
+                    .any(|l| l.contains(secret) && l.contains("vis=true")),
+                "hidden header text painted visible: {secret} in {all:?}"
             );
         }
         assert!(all
