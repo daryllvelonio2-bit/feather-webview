@@ -2217,20 +2217,48 @@ mod tests {
 
     #[test]
     fn text_run_applies_css_half_leading() {
-        let mut t = make_box(
-            1,
-            BoxKind::Text,
-            Rect {
+        let t = LayoutBox {
+            kind: BoxKind::Text,
+            rect: Rect {
                 x: 10.0,
                 y: 0.0,
                 width: 40.0,
                 height: 48.0,
             },
-            false,
-            "All",
-            vec![],
-        );
-        t.font_size = 12.0;
+            children: Vec::new(),
+            node: 1,
+            text: "All".to_string(),
+            margin: (0.0, 0.0, 0.0, 0.0),
+            padding: (0.0, 0.0, 0.0, 0.0),
+            border: (0.0, 0.0, 0.0, 0.0),
+            border_color: (
+                Color::default(),
+                Color::default(),
+                Color::default(),
+                Color::default(),
+            ),
+            background: Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+            color: Color::rgb(0, 0, 0),
+            font_size: 12.0,
+            bold: false,
+            opacity: 1.0,
+            box_shadow: None,
+            visible: true,
+            text_align: "left".to_string(),
+            transform: feather_css::Affine2::IDENTITY,
+            transform_origin: (0.5, 0.5),
+            direction: feather_css::Direction::Ltr,
+            border_radius: 0.0,
+            overflow_hidden: false,
+            underline: false,
+            line_through: false,
+            z_index: None,
+        };
         let list = build_paint_list(&t);
         assert!(
             matches!(list.ops.first(), Some(PaintOp::TextRun { y, .. }) if (*y - 18.0).abs() < 0.01),
