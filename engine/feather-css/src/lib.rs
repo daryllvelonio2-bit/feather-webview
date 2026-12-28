@@ -1499,6 +1499,9 @@ pub fn parse_color(value: &str) -> Option<Color> {
     if let Some(c) = parse_oklch_lab(v) {
         return Some(c);
     }
+    if let Some(c) = parse_color_mix(v) {
+        return Some(c);
+    }
     if let Some(inner) =
         strip_ascii_case_insensitive_prefix(v, "light-dark(").and_then(|s| s.strip_suffix(')'))
     {
@@ -1516,6 +1519,87 @@ pub fn parse_color(value: &str) -> Option<Color> {
         return None;
     }
     named_color(v)
+}
+
+/// Parse CSS Color 5 `color-mix(in <space>, <c1> [<p1>%], <c2> [<p2>%])`.
+/// Interpolates with premultiplied alpha so mixing against `transparent`
+/// yields the exact expected translucent tint (e.g. StyleX borders).
+fn parse_color_mix(v: &str) -> Option<Color> {
+    let inner = strip_ascii_case_insensitive_prefix(v, "color-mix(")?.strip_suffix(')')?;
+    let mut parts = Vec::with_capacity(3);
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(inner[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(inner[start..].trim());
+    if parts.len() != 3 {
+        return None;
+    }
+    let space = parts[0].trim();
+    if strip_ascii_case_insensitive_prefix(space, "in ").is_none() {
+        return None;
+    }
+    let parse_stop = |raw: &str| -> Option<(Color, Option<f32>)> {
+        let toks = split_top_level_whitespace(raw);
+        match toks.as_slice() {
+            [c] => Some((parse_color(c)?, None)),
+            [a, b] => {
+                if let Some(p) = a.strip_suffix('%') {
+                    let pct = p.trim().parse::<f32>().ok()?.clamp(0.0, 100.0) / 100.0;
+                    Some((parse_color(b)?, Some(pct)))
+                } else if let Some(p) = b.strip_suffix('%') {
+                    let pct = p.trim().parse::<f32>().ok()?.clamp(0.0, 100.0) / 100.0;
+                    Some((parse_color(a)?, Some(pct)))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    };
+    let (c1, p1_opt) = parse_stop(parts[1])?;
+    let (c2, p2_opt) = parse_stop(parts[2])?;
+    let (p1, p2) = match (p1_opt, p2_opt) {
+        (None, None) => (0.5, 0.5),
+        (Some(a), None) => (a, (1.0 - a).max(0.0)),
+        (None, Some(b)) => ((1.0 - b).max(0.0), b),
+        (Some(a), Some(b)) => (a, b),
+    };
+    let sum = p1 + p2;
+    if sum <= 0.0 {
+        return None;
+    }
+    let (w1, w2, alpha_mult) = if sum < 1.0 {
+        (p1 / sum, p2 / sum, sum)
+    } else {
+        (p1 / sum, p2 / sum, 1.0)
+    };
+    let a1 = c1.a as f32 / 255.0;
+    let a2 = c2.a as f32 / 255.0;
+    let a_pre = (a1 * w1 + a2 * w2).clamp(0.0, 1.0);
+    let (r, g, b) = if a_pre > 0.0 {
+        let r_p = (c1.r as f32 * a1 * w1 + c2.r as f32 * a2 * w2) / a_pre;
+        let g_p = (c1.g as f32 * a1 * w1 + c2.g as f32 * a2 * w2) / a_pre;
+        let b_p = (c1.b as f32 * a1 * w1 + c2.b as f32 * a2 * w2) / a_pre;
+        (
+            r_p.round().clamp(0.0, 255.0) as u8,
+            g_p.round().clamp(0.0, 255.0) as u8,
+            b_p.round().clamp(0.0, 255.0) as u8,
+        )
+    } else {
+        (0, 0, 0)
+    };
+    let a = (a_pre * alpha_mult * 255.0).round().clamp(0.0, 255.0) as u8;
+    Some(Color { r, g, b, a })
 }
 
 /// Parse `oklch()/oklab()/lab()/lch()` (CSS Color 4 subsets with
@@ -4514,8 +4598,9 @@ fn apply_declaration(
                     style.background_image_url = extract_css_url(value);
                 }
                 // Simplified: first color token wins (including gradient stop fallback).
+                // Use paren-aware splitting so `rgba(...)` and `color-mix(...)` stay intact.
                 let mut found = false;
-                for token in value.split_whitespace() {
+                for token in split_top_level_whitespace(value) {
                     if let Some(c) = parse_color(token) {
                         style.background_color = c;
                         found = true;
@@ -5676,9 +5761,12 @@ fn resolve_css_vars(
     input: &str,
     vars: &std::collections::HashMap<String, String>,
     depth: u8,
-) -> String {
-    if depth >= 8 || !input.contains("var(") {
-        return input.to_owned();
+) -> Option<String> {
+    if depth >= 16 {
+        return None;
+    }
+    if !input.contains("var(") {
+        return Some(input.to_owned());
     }
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -5703,7 +5791,7 @@ fn resolve_css_vars(
         }
         let Some(close_idx) = close else {
             out.push_str(&rest[pos..]);
-            return out;
+            return Some(out);
         };
         let inner = after[..close_idx].trim();
         // Split top-level comma between name and fallback.
@@ -5724,15 +5812,33 @@ fn resolve_css_vars(
             Some(c) => (inner[..c].trim(), Some(inner[c + 1..].trim())),
             None => (inner, None),
         };
-        if let Some(val) = vars.get(name) {
-            out.push_str(&resolve_css_vars(val, vars, depth + 1));
+        // Per CSS Custom Properties §3.1, `initial` is the guaranteed-invalid
+        // value — used by LightningCSS's `var(--lightningcss-light, <light>)
+        // var(--lightningcss-dark, <dark>)` toggle — so fall back when a
+        // variable is `initial` or resolves to guaranteed-invalid.
+        // An empty/whitespace-only value (e.g. `--lightningcss-dark: ;`) is
+        // VALID and substitutes empty string without triggering fallback.
+        let resolved_val = match vars.get(name) {
+            Some(val) if !val.trim().eq_ignore_ascii_case("initial") => {
+                resolve_css_vars(val, vars, depth + 1)
+            }
+            _ => None,
+        };
+        if let Some(v) = resolved_val {
+            out.push_str(&v);
         } else if let Some(fb) = fallback {
-            out.push_str(&resolve_css_vars(fb, vars, depth + 1));
+            if let Some(v) = resolve_css_vars(fb, vars, depth + 1) {
+                out.push_str(&v);
+            } else {
+                return None;
+            }
+        } else {
+            return None;
         }
         rest = &after[close_idx + 1..];
     }
     out.push_str(rest);
-    out
+    Some(out)
 }
 
 pub fn compute_styles(
@@ -6015,7 +6121,9 @@ pub fn compute_styles(
             if is_var_shorthand_property(&winner.decl.property)
                 && winner.decl.value.contains("var(")
             {
-                let resolved = resolve_css_vars(&winner.decl.value, &var_scope, 0);
+                let Some(resolved) = resolve_css_vars(&winner.decl.value, &var_scope, 0) else {
+                    continue;
+                };
                 for decl in
                     expand_shorthand(&winner.decl.property, &resolved, winner.decl.important)
                 {
@@ -6027,7 +6135,9 @@ pub fn compute_styles(
             let (property, value) = mapped_property_value(eff_direction, winner.decl);
             // Zero-alloc fast path when no `var(...)` is present.
             if value.contains("var(") {
-                let resolved = resolve_css_vars(value, &var_scope, 0);
+                let Some(resolved) = resolve_css_vars(value, &var_scope, 0) else {
+                    continue;
+                };
                 if let Some(Length::Rem(r)) = (property.as_ref() == "font-size")
                     .then(|| parse_length(&resolved))
                     .flatten()
@@ -8025,5 +8135,56 @@ mod tests {
         assert_eq!(st.color, Color::rgb(7, 8, 9));
         // #hero (1,0,0) beats [id="hero"] (0,1,0) regardless of source order.
         assert_eq!(st.background_color, Color::rgb(10, 20, 30));
+    }
+
+    #[test]
+    fn lightningcss_initial_space_toggle_and_color_mix() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let btn = doc.append_element(body, "button", vec![]).expect("button");
+        let css = parse_stylesheet(
+            ":root { --lightningcss-light: initial; --lightningcss-dark: ; \
+             --bg: var(--lightningcss-light, #0d0d0d) var(--lightningcss-dark, #ffffff); \
+             --fg: var(--lightningcss-light, #ffffff) var(--lightningcss-dark, #0d0d0d); \
+             --bd: color-mix(in srgb, #000000 10%, transparent); \
+             --dead: var(--lightningcss-light); } \
+             button { background: var(--bg); color: var(--fg); border-color: var(--bd); outline-color: var(--dead, #ff0000); }",
+            393,
+        );
+        let cs = compute_styles(&doc, &css, 393);
+        let st = cs.get(&btn).expect("button");
+        assert_eq!(st.background_color, Color::rgb(13, 13, 13));
+        assert_eq!(st.color, Color::rgb(255, 255, 255));
+        assert_eq!(
+            st.border_color[0],
+            Some(Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 26
+            })
+        );
+        // color-mix with opaque colors and background shorthand rgba()
+        assert_eq!(
+            parse_color("color-mix(in srgb, #ff0000 50%, #0000ff)"),
+            Some(Color::rgb(128, 0, 128))
+        );
+        assert_eq!(
+            parse_color("color-mix(in oklab, #000000, #ffffff)"),
+            Some(Color::rgb(128, 128, 128))
+        );
+        let css_rgba = parse_stylesheet("button { background: rgba(10, 20, 30, 0.5); }", 393);
+        let cs_rgba = compute_styles(&doc, &css_rgba, 393);
+        assert_eq!(
+            cs_rgba.get(&btn).expect("button").background_color,
+            Color {
+                r: 10,
+                g: 20,
+                b: 30,
+                a: 128
+            }
+        );
     }
 }
