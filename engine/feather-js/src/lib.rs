@@ -4200,6 +4200,347 @@ fn global_set_timeout(
     Ok(JsValue::from(id.unwrap_or(0)))
 }
 
+fn kebab_to_camel(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut upper_next = false;
+    for ch in s.chars() {
+        if ch == '-' {
+            upper_next = true;
+        } else if upper_next {
+            for u in ch.to_uppercase() {
+                out.push(u);
+            }
+            upper_next = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+macro_rules! install_reflected_str_attr {
+    ($obj:expr, $ctx:expr, $js_name:literal, $attr:literal, $get_fn:ident, $set_fn:ident) => {{
+        let g = FunctionObjectBuilder::new($ctx.realm(), NativeFunction::from_fn_ptr($get_fn))
+            .name(js_string!(concat!("get ", $js_name)))
+            .build();
+        let s = FunctionObjectBuilder::new($ctx.realm(), NativeFunction::from_fn_ptr($set_fn))
+            .name(js_string!(concat!("set ", $js_name)))
+            .build();
+        let desc = boa_engine::property::PropertyDescriptor::builder()
+            .get(g)
+            .set(s)
+            .enumerable(true)
+            .configurable(true)
+            .build();
+        let _ = $obj.define_property_or_throw(js_string!($js_name), desc, $ctx);
+    }};
+}
+
+macro_rules! install_reflected_bool_attr {
+    ($obj:expr, $ctx:expr, $attr:literal, $get_fn:ident, $set_fn:ident) => {{
+        let g = FunctionObjectBuilder::new($ctx.realm(), NativeFunction::from_fn_ptr($get_fn))
+            .name(js_string!(concat!("get ", $attr)))
+            .build();
+        let s = FunctionObjectBuilder::new($ctx.realm(), NativeFunction::from_fn_ptr($set_fn))
+            .name(js_string!(concat!("set ", $attr)))
+            .build();
+        let desc = boa_engine::property::PropertyDescriptor::builder()
+            .get(g)
+            .set(s)
+            .enumerable(true)
+            .configurable(true)
+            .build();
+        let _ = $obj.define_property_or_throw(js_string!($attr), desc, $ctx);
+    }};
+}
+
+macro_rules! define_reflected_str_attr {
+    ($attr:literal, $get_fn:ident, $set_fn:ident) => {
+        fn $get_fn(
+            this: &JsValue,
+            _args: &[JsValue],
+            ctx: &mut boa_engine::Context,
+        ) -> JsResult<JsValue> {
+            let Some(id) = node_id_of(this, ctx) else {
+                return Ok(JsValue::from(js_string!("")));
+            };
+            let v = with_bridge(|bridge| {
+                bridge.with_document(|d| d.get_attr(id, $attr).unwrap_or("").to_owned())
+            })
+            .unwrap_or_default();
+            Ok(JsValue::from(js_string!(v)))
+        }
+        fn $set_fn(
+            this: &JsValue,
+            args: &[JsValue],
+            ctx: &mut boa_engine::Context,
+        ) -> JsResult<JsValue> {
+            let Some(id) = node_id_of(this, ctx) else {
+                return Ok(JsValue::undefined());
+            };
+            let val = arg_dom_string(args, 0, ctx);
+            let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, $attr, &val)));
+            Ok(JsValue::undefined())
+        }
+    };
+}
+
+macro_rules! define_reflected_bool_attr {
+    ($attr:literal, $get_fn:ident, $set_fn:ident) => {
+        fn $get_fn(
+            this: &JsValue,
+            _args: &[JsValue],
+            ctx: &mut boa_engine::Context,
+        ) -> JsResult<JsValue> {
+            let Some(id) = node_id_of(this, ctx) else {
+                return Ok(JsValue::from(false));
+            };
+            let has =
+                with_bridge(|bridge| bridge.with_document(|d| d.get_attr(id, $attr).is_some()))
+                    .unwrap_or(false);
+            Ok(JsValue::from(has))
+        }
+        fn $set_fn(
+            this: &JsValue,
+            args: &[JsValue],
+            ctx: &mut boa_engine::Context,
+        ) -> JsResult<JsValue> {
+            let Some(id) = node_id_of(this, ctx) else {
+                return Ok(JsValue::undefined());
+            };
+            let on = args.first().is_some_and(JsValue::to_boolean);
+            let _ = with_bridge(|bridge| {
+                bridge.with_document(|d| {
+                    if on {
+                        d.set_attr(id, $attr, "");
+                    } else {
+                        d.remove_attr(id, $attr);
+                    }
+                })
+            });
+            Ok(JsValue::undefined())
+        }
+    };
+}
+
+define_reflected_str_attr!("src", elem_src_get, elem_src_set);
+define_reflected_str_attr!("href", elem_href_get, elem_href_set);
+define_reflected_str_attr!("type", elem_type_get, elem_type_set);
+define_reflected_str_attr!("rel", elem_rel_get, elem_rel_set);
+define_reflected_str_attr!("name", elem_name_get, elem_name_set);
+define_reflected_str_attr!("nonce", elem_nonce_get, elem_nonce_set);
+define_reflected_str_attr!("crossorigin", elem_crossorigin_get, elem_crossorigin_set);
+define_reflected_str_attr!("alt", elem_alt_get, elem_alt_set);
+define_reflected_str_attr!("placeholder", elem_placeholder_get, elem_placeholder_set);
+define_reflected_bool_attr!("hidden", elem_hidden_get, elem_hidden_set);
+define_reflected_bool_attr!("disabled", elem_disabled_get, elem_disabled_set);
+define_reflected_bool_attr!("checked", elem_checked_get, elem_checked_set);
+define_reflected_bool_attr!("open", elem_open_get, elem_open_set);
+
+fn elem_get_root_node(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(this.clone());
+    };
+    let connected = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let root = d.document_node();
+            let mut cur = Some(id);
+            let mut steps = 0usize;
+            while let Some(n) = cur {
+                if n == root {
+                    return true;
+                }
+                if steps > 1024 {
+                    break;
+                }
+                steps += 1;
+                cur = d.parent_of(n);
+            }
+            false
+        })
+    })
+    .unwrap_or(false);
+    if connected {
+        ctx.global_object().get(js_string!("document"), ctx)
+    } else {
+        Ok(this.clone())
+    }
+}
+
+fn elem_is_same_node(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let a = node_id_of(this, ctx);
+    let b = args.first().and_then(|v| node_id_of(v, ctx));
+    Ok(JsValue::from(a.is_some() && a == b))
+}
+
+fn elem_compare_doc_pos(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(a) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(1_i32));
+    };
+    let Some(b) = args.first().and_then(|v| node_id_of(v, ctx)) else {
+        return Ok(JsValue::from(1_i32));
+    };
+    if a == b {
+        return Ok(JsValue::from(0_i32));
+    }
+    let pos = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let is_anc = |anc: NodeId, mut cur: NodeId| {
+                let mut steps = 0usize;
+                while let Some(p) = d.parent_of(cur) {
+                    if p == anc {
+                        return true;
+                    }
+                    if steps > 1024 {
+                        break;
+                    }
+                    steps += 1;
+                    cur = p;
+                }
+                false
+            };
+            if is_anc(a, b) {
+                20_i32 // FOLLOWING (4) | CONTAINED_BY (16)
+            } else if is_anc(b, a) {
+                10_i32 // PRECEDING (2) | CONTAINS (8)
+            } else if a < b {
+                4_i32
+            } else {
+                2_i32
+            }
+        })
+    })
+    .unwrap_or(1_i32);
+    Ok(JsValue::from(pos))
+}
+
+fn classlist_length_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(0_i32));
+    };
+    let len = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.get_attr(id, "class")
+                .map(|c| c.split_whitespace().count())
+                .unwrap_or(0)
+        })
+    })
+    .unwrap_or(0);
+    Ok(JsValue::from(len as u32))
+}
+
+fn classlist_item(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let idx = args.first().and_then(|v| v.to_i32(ctx).ok()).unwrap_or(-1);
+    if idx < 0 {
+        return Ok(JsValue::null());
+    }
+    let tok = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.get_attr(id, "class")
+                .and_then(|c| c.split_whitespace().nth(idx as usize).map(str::to_owned))
+        })
+    })
+    .flatten();
+    Ok(match tok {
+        Some(t) => JsValue::from(js_string!(t)),
+        None => JsValue::null(),
+    })
+}
+
+fn classlist_replace(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(false));
+    };
+    let Some(old_tok) = arg_string(args, 0).filter(|s| !s.is_empty()) else {
+        return Ok(JsValue::from(false));
+    };
+    let new_tok = arg_string(args, 1).unwrap_or_default();
+    let replaced = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let cur = d.get_attr(id, "class").unwrap_or("").to_owned();
+            let mut found = false;
+            let mut out: Vec<String> = Vec::new();
+            for t in cur.split_whitespace() {
+                if t == old_tok {
+                    found = true;
+                    if !new_tok.is_empty() && !out.iter().any(|x| x == &new_tok) {
+                        out.push(new_tok.clone());
+                    }
+                } else if !out.iter().any(|x| x == t) {
+                    out.push(t.to_owned());
+                }
+            }
+            if found {
+                d.set_attr(id, "class", &out.join(" "));
+            }
+            found
+        })
+    })
+    .unwrap_or(false);
+    Ok(JsValue::from(replaced))
+}
+
+fn classlist_for_each(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let Some(cb) = args.first().and_then(JsValue::as_object) else {
+        return Ok(JsValue::undefined());
+    };
+    let this_arg = args.get(1).cloned().unwrap_or_else(JsValue::undefined);
+    let toks = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.get_attr(id, "class")
+                .map(|c| c.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+    })
+    .unwrap_or_default();
+    for (idx, tok) in toks.into_iter().enumerate() {
+        let _ = cb.call(
+            &this_arg,
+            &[
+                JsValue::from(js_string!(tok)),
+                JsValue::from(idx as u32),
+                this.clone(),
+            ],
+            ctx,
+        );
+    }
+    Ok(JsValue::undefined())
+}
+
 /// Build the JS wrapper object for a DOM node: `id`, `className`,
 /// `tagName`, `textContent`, `classList`, `style`, `appendChild`,
 /// `addEventListener` (B2/B3 subset).
@@ -4240,6 +4581,12 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             .name(js_string!("set textContent"))
             .build();
 
+    let classlist_len_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(classlist_length_get),
+    )
+    .name(js_string!("get length"))
+    .build();
     let class_list = ObjectInitializer::new(ctx)
         // `this` inside classList methods is the classList object
         // itself, so it must carry the owner's `__nodeId` marker
@@ -4268,6 +4615,27 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             NativeFunction::from_fn_ptr(classlist_toggle),
             js_string!("toggle"),
             1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(classlist_replace),
+            js_string!("replace"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(classlist_item),
+            js_string!("item"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(classlist_for_each),
+            js_string!("forEach"),
+            1,
+        )
+        .accessor(
+            js_string!("length"),
+            Some(classlist_len_getter),
+            None,
+            Attribute::CONFIGURABLE,
         )
         .build();
 
@@ -4403,6 +4771,11 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         .property(
             js_string!("tagName"),
             js_string!(tag.to_uppercase()),
+            Attribute::READONLY,
+        )
+        .property(
+            js_string!("localName"),
+            js_string!(tag.to_lowercase()),
             Attribute::READONLY,
         )
         .property(
@@ -4596,19 +4969,85 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         )
         .build();
     obj.set(js_string!("style"), JsValue::from(style_obj), false, ctx)?;
-    // dataset: live-ish snapshot object (camelCase <-> data-* attrs).
-    // Reads/writes go through native fns keyed by __nodeId so React
-    // hydration probing `el.dataset.foo` gets real values.
-    let dataset_obj = ObjectInitializer::new(ctx)
-        .property(
-            js_string!("__nodeId"),
-            JsValue::from(id),
-            Attribute::READONLY,
-        )
-        .build();
+    // dataset: populate camelCase keys from data-* attributes so
+    // React/Closure/GitHub hydration probing `el.dataset.foo` sees real values.
+    let data_pairs = with_bridge(|bridge| {
+        bridge.with_document(|d| match d.node(id).map(|n| &n.data) {
+            Ok(NodeData::Element(el)) => el
+                .attrs
+                .iter()
+                .filter_map(|(k, v)| {
+                    k.strip_prefix("data-")
+                        .map(|rest| (rest.to_owned(), v.clone()))
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+    })
+    .unwrap_or_default();
+    let mut ds_init = ObjectInitializer::new(ctx);
+    ds_init.property(
+        js_string!("__nodeId"),
+        JsValue::from(id),
+        Attribute::READONLY,
+    );
+    for (rest, val) in data_pairs {
+        let camel = kebab_to_camel(&rest);
+        ds_init.property(
+            js_string!(camel),
+            JsValue::from(js_string!(val)),
+            Attribute::WRITABLE | Attribute::ENUMERABLE | Attribute::CONFIGURABLE,
+        );
+    }
+    let dataset_obj = ds_init.build();
     obj.set(
         js_string!("dataset"),
         JsValue::from(dataset_obj),
+        false,
+        ctx,
+    )?;
+    install_reflected_str_attr!(obj, ctx, "src", "src", elem_src_get, elem_src_set);
+    install_reflected_str_attr!(obj, ctx, "href", "href", elem_href_get, elem_href_set);
+    install_reflected_str_attr!(obj, ctx, "type", "type", elem_type_get, elem_type_set);
+    install_reflected_str_attr!(obj, ctx, "rel", "rel", elem_rel_get, elem_rel_set);
+    install_reflected_str_attr!(obj, ctx, "name", "name", elem_name_get, elem_name_set);
+    install_reflected_str_attr!(obj, ctx, "nonce", "nonce", elem_nonce_get, elem_nonce_set);
+    install_reflected_str_attr!(
+        obj,
+        ctx,
+        "crossOrigin",
+        "crossorigin",
+        elem_crossorigin_get,
+        elem_crossorigin_set
+    );
+    install_reflected_str_attr!(obj, ctx, "alt", "alt", elem_alt_get, elem_alt_set);
+    install_reflected_str_attr!(
+        obj,
+        ctx,
+        "placeholder",
+        "placeholder",
+        elem_placeholder_get,
+        elem_placeholder_set
+    );
+    install_reflected_bool_attr!(obj, ctx, "hidden", elem_hidden_get, elem_hidden_set);
+    install_reflected_bool_attr!(obj, ctx, "disabled", elem_disabled_get, elem_disabled_set);
+    install_reflected_bool_attr!(obj, ctx, "checked", elem_checked_get, elem_checked_set);
+    install_reflected_bool_attr!(obj, ctx, "open", elem_open_get, elem_open_set);
+    obj.set(
+        js_string!("getRootNode"),
+        native_fn(ctx, elem_get_root_node, "getRootNode"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("isSameNode"),
+        native_fn(ctx, elem_is_same_node, "isSameNode"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("compareDocumentPosition"),
+        native_fn(ctx, elem_compare_doc_pos, "compareDocumentPosition"),
         false,
         ctx,
     )?;
@@ -4801,13 +5240,20 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     for prop in [
         "clientWidth",
         "clientHeight",
+        "clientTop",
+        "clientLeft",
         "offsetWidth",
         "offsetHeight",
+        "offsetTop",
+        "offsetLeft",
+        "scrollWidth",
+        "scrollHeight",
         "scrollTop",
         "scrollLeft",
     ] {
         obj.set(js_string!(prop), JsValue::from(0_i32), false, ctx)?;
     }
+    obj.set(js_string!("offsetParent"), JsValue::null(), false, ctx)?;
     obj.set(
         js_string!("focus"),
         native_fn(ctx, elem_noop, "focus"),
@@ -8131,6 +8577,44 @@ mod tests {
         assert_eq!(
             res,
             "\"true;1;P;3;#text;BODY;SPAN;x;true;id,data-k;id=x|data-k=v;v;true;HTML;9;#document;number;0\""
+        );
+    }
+
+    #[test]
+    fn html_reflected_props_dataset_and_classlist_helpers() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let el = doc
+            .append_element(
+                body,
+                "a",
+                vec![
+                    ("id".into(), "link".into()),
+                    ("href".into(), "https://ex.test".into()),
+                    ("class".into(), "one two".into()),
+                    ("data-user-id".into(), "42".into()),
+                ],
+            )
+            .expect("a");
+        let _child = doc.append_element(el, "span", vec![]).expect("span");
+        engine.bridge().lock().unwrap().set_document(doc);
+        let res = engine
+            .eval(
+                "var a = document.getElementById('link'); \
+                 var s = a.firstChild; \
+                 a.hidden = true; var h1 = a.hidden; a.hidden = false; var h2 = a.hidden; \
+                 a.src = 'https://img.test/x.png'; \
+                 var rep = a.classList.replace('one', 'three'); \
+                 var seen = []; a.classList.forEach(function(c){ seen.push(c); }); \
+                 [a.localName, a.href, a.src, a.dataset.userId, h1, h2, a.getRootNode() === document, a.isSameNode(a), a.compareDocumentPosition(s), rep, a.classList.length, a.classList.item(0), seen.join(','), a.offsetParent === null].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(
+            res,
+            "\"a|https://ex.test|https://img.test/x.png|42|true|false|true|true|20|true|2|three|three,two|true\""
         );
     }
 }
