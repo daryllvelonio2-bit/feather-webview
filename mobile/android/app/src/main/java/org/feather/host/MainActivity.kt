@@ -2034,6 +2034,7 @@ class MainActivity : Activity() {
                         "\n=== $label TEXT Secure ===\n" + (nativeDebugDump(tab.handle, "text:Secure") ?: "") +
                         "\n=== $label TEXT Documentation ===\n" + (nativeDebugDump(tab.handle, "text:Documentation") ?: "") +
                         "\n=== $label TEXT Open app ===\n" + (nativeDebugDump(tab.handle, "text:Open app") ?: "") +
+                        "\n=== $label PAINT ===\n" + (nativeDebugDump(tab.handle, "paint:") ?: "") +
                         "\n=== $label HPLOGOO ===\n" + (nativeDebugDump(tab.handle, "hplogoo") ?: "") +
                         "\n=== $label SVG ===\n" + (nativeDebugDump(tab.handle, "tag:svg") ?: "") +
                         "\n=== $label IMG ===\n" + (nativeDebugDump(tab.handle, "tag:img") ?: "") +
