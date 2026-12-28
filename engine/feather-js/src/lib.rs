@@ -5431,6 +5431,32 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_value_get))
             .name(js_string!("get value"))
             .build();
+    let default_value_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_default_value_get),
+    )
+    .name(js_string!("get defaultValue"))
+    .build();
+    let default_value_setter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_default_value_set),
+    )
+    .name(js_string!("set defaultValue"))
+    .length(1)
+    .build();
+    let default_checked_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_default_checked_get),
+    )
+    .name(js_string!("get defaultChecked"))
+    .build();
+    let default_checked_setter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_default_checked_set),
+    )
+    .name(js_string!("set defaultChecked"))
+    .length(1)
+    .build();
     let value_setter =
         FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_value_set))
             .name(js_string!("set value"))
@@ -5631,6 +5657,18 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             js_string!("value"),
             Some(value_getter),
             Some(value_setter),
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("defaultValue"),
+            Some(default_value_getter),
+            Some(default_value_setter),
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("defaultChecked"),
+            Some(default_checked_getter),
+            Some(default_checked_setter),
             Attribute::CONFIGURABLE,
         )
         .accessor(
@@ -6681,6 +6719,84 @@ fn elem_value_set(
     };
     let value = arg_dom_string(args, 0, ctx);
     let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, "value", &value)));
+    Ok(JsValue::undefined())
+}
+
+fn elem_default_value_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let val = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            if d.tag_name(id).eq_ignore_ascii_case("textarea") {
+                d.text_content(id)
+            } else {
+                d.get_attr(id, "value").unwrap_or("").to_owned()
+            }
+        })
+    })
+    .unwrap_or_default();
+    Ok(JsValue::from(js_string!(val)))
+}
+
+fn elem_default_value_set(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let value = arg_dom_string(args, 0, ctx);
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            if d.tag_name(id).eq_ignore_ascii_case("textarea") {
+                d.clear_children(id);
+                let _ = d.append_child(id, NodeData::Text(value));
+            } else {
+                d.set_attr(id, "value", &value);
+            }
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn elem_default_checked_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(false));
+    };
+    let checked =
+        with_bridge(|bridge| bridge.with_document(|d| d.get_attr(id, "checked").is_some()))
+            .unwrap_or(false);
+    Ok(JsValue::from(checked))
+}
+
+fn elem_default_checked_set(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let on = args.first().is_some_and(JsValue::to_boolean);
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            if on {
+                d.set_attr(id, "checked", "");
+            } else {
+                d.remove_attr(id, "checked");
+            }
+        })
+    });
     Ok(JsValue::undefined())
 }
 
@@ -10280,5 +10396,33 @@ mod tests {
             engine.eval("globalThis.__res.join(',')").expect("res"),
             "\"ok:A,ok:B\""
         );
+    }
+
+    #[test]
+    fn form_default_value_and_default_checked_work() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        doc.append_element(html, "body", vec![]).expect("body");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let res = engine
+            .eval(
+                "var ta = document.createElement('textarea'); \
+                 var empty = ta.defaultValue.replace(/x/g, ''); \
+                 ta.defaultValue = 'hi'; \
+                 var inp = document.createElement('input'); \
+                 inp.defaultValue = 'abc'; \
+                 inp.defaultChecked = true; \
+                 var c1 = inp.defaultChecked; \
+                 inp.defaultChecked = false; \
+                 [empty, ta.defaultValue, inp.defaultValue, c1, inp.defaultChecked].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"|hi|abc|true|false\"");
     }
 }
