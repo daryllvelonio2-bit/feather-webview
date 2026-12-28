@@ -2926,31 +2926,33 @@ const WEB_API_SHIM: &str = r##"
           };
         };
       }
-      if (!g.__featherCreateElementWrapped && typeof g.document.createElement === "function") {
-        g.__featherCreateElementWrapped = true;
-        var __origCreateEl = g.document.createElement;
-        g.document.createElement = function(tag) {
-          var el = __origCreateEl.call(this, tag);
+      if (!g.__featherUpgradeCE) {
+        g.__featherUpgradeCE = function(el, tag) {
           if (!el) return el;
           var name = String(tag || "").toLowerCase();
           var ctor = g.customElements && typeof g.customElements.get === "function"
             ? g.customElements.get(name)
             : null;
-          if (typeof ctor === "function") {
-            if (ctor.prototype && typeof Object.setPrototypeOf === "function") {
-              try { Object.setPrototypeOf(el, ctor.prototype); } catch (_) {}
-            }
-            var prevCE = g.__featherCurrentCE;
-            g.__featherCurrentCE = el;
-            try {
-              var inst = new ctor();
-              if (inst && typeof inst === "object") {
-                el = inst;
+          if (typeof ctor !== "function") return el;
+          if (ctor.prototype && typeof Object.setPrototypeOf === "function") {
+            try { Object.setPrototypeOf(el, ctor.prototype); } catch (_) {}
+          }
+          var prevCE = g.__featherCurrentCE;
+          g.__featherCurrentCE = el;
+          try {
+            var inst = new ctor();
+            if (inst && typeof inst === "object") {
+              if (inst !== el) {
+                var keys = Object.getOwnPropertyNames(inst);
+                for (var i = 0; i < keys.length; i++) {
+                  var k = keys[i];
+                  try { el[k] = inst[k]; } catch (_) {}
+                }
               }
-            } catch (_) {
-            } finally {
-              g.__featherCurrentCE = prevCE;
             }
+          } catch (_) {
+          } finally {
+            g.__featherCurrentCE = prevCE;
           }
           return el;
         };
@@ -4722,11 +4724,34 @@ fn doc_create_element(
             .with_message("createElement needs a tag")
             .into());
     };
+    let tag_for_ce = tag.clone();
     let created = with_bridge(|bridge| {
         bridge.with_document(|d| d.append_element(d.document_node(), tag, Vec::new()))
     });
     match created {
-        Some(Ok(id)) => element_value(ctx, id),
+        Some(Ok(id)) => {
+            let el = element_value(ctx, id)?;
+            // Per HTML spec, valid custom element names always contain `-`.
+            if tag_for_ce.contains('-') {
+                if let Ok(hook) = ctx
+                    .global_object()
+                    .get(js_string!("__featherUpgradeCE"), ctx)
+                {
+                    if let Some(func) = hook.as_callable() {
+                        if let Ok(upgraded) = func.call(
+                            &JsValue::undefined(),
+                            &[el.clone(), JsValue::from(js_string!(tag_for_ce))],
+                            ctx,
+                        ) {
+                            if upgraded.is_object() {
+                                return Ok(upgraded);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(el)
+        }
         _ => Ok(JsValue::null()),
     }
 }
@@ -4762,11 +4787,34 @@ fn doc_create_element_ns(
         .filter(|t| !t.is_empty())
         .ok_or_else(|| JsNativeError::typ().with_message("createElementNS needs a tag"))?;
     let tag = tag.rsplit(':').next().unwrap_or(tag.as_str()).to_string();
+    let tag_for_ce = tag.clone();
     let created = with_bridge(|bridge| {
         bridge.with_document(|d| d.append_element(d.document_node(), tag, Vec::new()))
     });
     match created {
-        Some(Ok(id)) => element_value(ctx, id),
+        Some(Ok(id)) => {
+            let el = element_value(ctx, id)?;
+            // Per HTML spec, valid custom element names always contain `-`.
+            if tag_for_ce.contains('-') {
+                if let Ok(hook) = ctx
+                    .global_object()
+                    .get(js_string!("__featherUpgradeCE"), ctx)
+                {
+                    if let Some(func) = hook.as_callable() {
+                        if let Ok(upgraded) = func.call(
+                            &JsValue::undefined(),
+                            &[el.clone(), JsValue::from(js_string!(tag_for_ce))],
+                            ctx,
+                        ) {
+                            if upgraded.is_object() {
+                                return Ok(upgraded);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(el)
+        }
         _ => Ok(JsValue::null()),
     }
 }
@@ -10042,9 +10090,9 @@ mod tests {
                  customElements.define('x-inner', InnerEl); \
                  customElements.define('x-frame', FrameEl); \
                  var el = document.createElement('x-frame'); \
-                 [el instanceof FrameEl, el instanceof HTMLElement, el.delegate.ok, el.child.kind, el.ping(), el.tagName].join('|')",
+                 [el instanceof FrameEl, el instanceof HTMLElement, !!(el.delegate && el.delegate.ok), !!(el.child && el.child.kind === 'inner'), typeof el.ping === 'function' ? el.ping() : -1, el.tagName, typeof globalThis.__featherUpgradeCE].join('|')",
             )
             .expect("eval");
-        assert_eq!(res, "\"true|true|true|inner|42|X-FRAME\"");
+        assert_eq!(res, "\"true|true|true|true|42|X-FRAME|function\"");
     }
 }
