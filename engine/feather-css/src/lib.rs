@@ -2793,6 +2793,7 @@ fn parse_compound(text: &str) -> Option<Compound> {
     let mut classes = Vec::new();
     let mut attrs = Vec::new();
     let mut pseudos = Vec::new();
+    let mut saw_pseudo_element = false;
     // Explicit `fn` item (not a closure): the returned slice borrows
     // from `text`, so its lifetime must be tied to `text` alone --
     // a closure with two input refs gets the wrong elided lifetime
@@ -3040,7 +3041,7 @@ fn parse_compound(text: &str) -> Option<Compound> {
                     if i < bytes.len() && bytes[i] == b'(' {
                         let _ = read_paren_arg(bytes, text, &mut i);
                     }
-                    pseudos.push(Pseudo::Never);
+                    saw_pseudo_element = true;
                     continue;
                 }
                 let name = read_ident(bytes, text, &mut i).to_ascii_lowercase();
@@ -3143,6 +3144,9 @@ fn parse_compound(text: &str) -> Option<Compound> {
         && pseudos.is_empty()
     {
         return None;
+    }
+    if saw_pseudo_element {
+        pseudos.push(Pseudo::Never);
     }
     Some(Compound {
         tag,
