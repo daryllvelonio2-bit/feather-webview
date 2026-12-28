@@ -4458,6 +4458,38 @@ impl WebView {
     /// device-side screenshots can be paired with computed proof
     /// instead of guesses. Bounded (first 40 matches).
     pub fn debug_dump_matching(&self, needle: &str) -> String {
+        if let Some(want) = needle.strip_prefix("paint:") {
+            let lay_ref = self.linked_layout.borrow();
+            let Some(lay) = lay_ref.as_ref() else {
+                return "paint=<no layout>\n".to_string();
+            };
+            let list = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
+            let mut out = format!("ops={}\n", list.ops.len());
+            let mut shown = 0usize;
+            for op in &list.ops {
+                if shown >= 40 {
+                    break;
+                }
+                if let feather_paint::PaintOp::TextRun {
+                    x,
+                    y,
+                    text,
+                    color,
+                    font_size,
+                    ..
+                } = op
+                {
+                    if want.is_empty() || text.contains(want) {
+                        out.push_str(&format!(
+                            "RUN ({x:.0},{y:.0}) fs={font_size:.1} rgba=({},{},{},{}) text={text:?}\n",
+                            color.r, color.g, color.b, color.a
+                        ));
+                        shown += 1;
+                    }
+                }
+            }
+            return out;
+        }
         // Needle prefixes: `tag:<name>` matches element tag (case-
         // insensitive); `text:<substr>` matches text-node content;
         // anything else matches class/id substrings (legacy).
@@ -4532,7 +4564,7 @@ impl WebView {
                     if let Some(want) = text_needle {
                         if txt.contains(want.as_str()) {
                             let parent = doc.parent_of(id);
-                            let (pdisp, pop, pvis, pcls) = match parent {
+                            let (pdisp, pop, pvis, pov, pcol, pfs, pcls) = match parent {
                                 Some(pid) => {
                                     let st = styles.get(&pid);
                                     (
@@ -4542,14 +4574,56 @@ impl WebView {
                                             .unwrap_or_else(|| "-".into()),
                                         st.map(|s| s.visibility.clone())
                                             .unwrap_or_else(|| "-".into()),
+                                        st.map(|s| s.overflow_hidden.to_string())
+                                            .unwrap_or_else(|| "-".into()),
+                                        st.map(|s| {
+                                            format!(
+                                                "{},{},{},{}",
+                                                s.color.r, s.color.g, s.color.b, s.color.a
+                                            )
+                                        })
+                                        .unwrap_or_else(|| "-".into()),
+                                        st.map(|s| format!("{:.1}", s.font_size))
+                                            .unwrap_or_else(|| "-".into()),
                                         doc.get_attr(pid, "class").unwrap_or("").to_string(),
                                     )
                                 }
-                                None => ("-".into(), "-".into(), "-".into(), String::new()),
+                                None => (
+                                    "-".into(),
+                                    "-".into(),
+                                    "-".into(),
+                                    "-".into(),
+                                    "-".into(),
+                                    "-".into(),
+                                    String::new(),
+                                ),
                             };
+                            let mut arects = String::new();
+                            if let Some(l) = lay {
+                                let mut cur = doc.parent_of(id);
+                                let mut hops = 0usize;
+                                while let Some(aid) = cur {
+                                    if let Some((rx, ry, rw, rh, rv)) = find_rect(&l.root, aid) {
+                                        let ov = styles
+                                            .get(&aid)
+                                            .map(|s| usize::from(s.overflow_hidden))
+                                            .unwrap_or(0);
+                                        arects.push_str(&format!(
+                                            " {}({rx:.0},{ry:.0},{rw:.0}x{rh:.0},v={},ov={ov})",
+                                            doc.tag_name(aid),
+                                            usize::from(rv)
+                                        ));
+                                    }
+                                    cur = doc.parent_of(aid);
+                                    hops += 1;
+                                    if hops >= 7 {
+                                        break;
+                                    }
+                                }
+                            }
                             let snippet: String = txt.chars().take(48).collect();
                             out.push_str(&format!(
-                                "TEXT node={id} parentClass={pcls} parentDisplay={pdisp} parentOpacity={pop} parentVisibility={pvis} text={snippet:?} ancestry={}\n",
+                                "TEXT node={id} parentClass={pcls} parentDisplay={pdisp} parentOpacity={pop} parentVisibility={pvis} ov={pov} rgba=({pcol}) fs={pfs} text={snippet:?} ancestry={} rects=[{arects}]\n",
                                 ancestry_of(doc, id)
                             ));
                             *count += 1;
@@ -4570,21 +4644,32 @@ impl WebView {
             {
                 let st = styles.get(&id);
                 let cls = doc.get_attr(id, "class").unwrap_or("");
-                let (disp, pos, op, vis) = match st {
+                let (disp, pos, op, vis, ov, bs, mh) = match st {
                     Some(s) => (
                         format!("{:?}", s.display),
                         format!("{:?}", s.position),
                         s.opacity,
                         s.visibility.as_str(),
+                        usize::from(s.overflow_hidden),
+                        format!("{:?}", s.box_sizing),
+                        format!("{:?}", s.min_height),
                     ),
-                    None => ("<none>".into(), "-".into(), f32::NAN, "-"),
+                    None => (
+                        "<none>".into(),
+                        "-".into(),
+                        f32::NAN,
+                        "-",
+                        0,
+                        "-".into(),
+                        "-".into(),
+                    ),
                 };
                 let rect = lay
                     .and_then(|l| find_rect(&l.root, id))
                     .map(|(x, y, w, h, v)| format!("rect=({x:.0},{y:.0},{w:.0}x{h:.0},vis={v})"))
                     .unwrap_or_else(|| "rect=<none>".to_string());
                 out.push_str(&format!(
-                        "node={id} tag={} class={} display={} position={} opacity={op} visibility={vis} {}\n",
+                        "node={id} tag={} class={} display={} position={} opacity={op} visibility={vis} ov={ov} bs={bs} mh={mh} {}\n",
                         doc.tag_name(id),
                         cls,
                         disp,
