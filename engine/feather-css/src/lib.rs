@@ -1197,6 +1197,19 @@ pub struct ComputedStyle {
     pub z_index: Option<i32>,
     /// Column count parsed from `grid-template-columns` (0 = auto).
     pub grid_columns: usize,
+    /// Parsed track sizing definitions for `grid-template-columns`.
+    pub grid_template_columns: Vec<GridTrack>,
+}
+
+/// One parsed track entry from `grid-template-columns`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GridTrack {
+    /// `auto` / `min-content` / `max-content` / `fit-content(...)`.
+    Auto,
+    /// Fixed length (`px`, `rem`, `em`, etc.).
+    Fixed(Length),
+    /// Flexible fraction (`<N>fr`).
+    Fr(f32),
 }
 
 /// Default UA display per tag (very small P0 table).
@@ -1347,6 +1360,7 @@ impl Default for ComputedStyle {
             line_through: false,
             z_index: None,
             grid_columns: 0,
+            grid_template_columns: Vec::new(),
         }
     }
 }
@@ -4269,43 +4283,120 @@ const INHERITED: &[&str] = &[
     "direction",
 ];
 
-fn parse_grid_columns(value: &str) -> usize {
+fn parse_single_grid_track(tok: &str) -> GridTrack {
+    let t = tok.trim();
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("minmax(") && t.ends_with(')') {
+        let inner = &t[7..t.len() - 1];
+        let mut depth = 0usize;
+        let mut comma = None;
+        for (idx, ch) in inner.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    comma = Some(idx);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(pos) = comma {
+            return parse_single_grid_track(&inner[pos + 1..]);
+        }
+    }
+    if lower == "auto"
+        || lower == "min-content"
+        || lower == "max-content"
+        || lower.starts_with("fit-content(")
+    {
+        return GridTrack::Auto;
+    }
+    if let Some(num) = lower.strip_suffix("fr") {
+        if let Ok(f) = num.trim().parse::<f32>() {
+            if f.is_finite() && f >= 0.0 {
+                return GridTrack::Fr(f);
+            }
+        }
+    }
+    if let Some(len) = parse_length(t) {
+        if !matches!(
+            len,
+            Length::Auto
+                | Length::NoneKw
+                | Length::FitContent
+                | Length::MinContent
+                | Length::MaxContent
+        ) {
+            return GridTrack::Fixed(len);
+        }
+    }
+    GridTrack::Auto
+}
+
+fn parse_grid_tracks(value: &str) -> Vec<GridTrack> {
     let v = value.trim();
     if v.is_empty() || kw_eq(v, "none") {
-        return 0;
+        return Vec::new();
     }
-    let lower = v.to_ascii_lowercase();
-    if let Some(idx) = lower.find("repeat(") {
-        let rest = &v[idx + 7..];
-        if let Some(first) = rest.split(',').next().map(str::trim) {
-            if let Ok(n) = first.parse::<usize>() {
-                return n.clamp(1, 24);
-            }
-        }
-    }
-    // Count top-level space-separated tracks (skip inside parens).
+    let mut tracks = Vec::new();
     let mut depth = 0usize;
-    let mut count = 0usize;
-    let mut in_tok = false;
-    for ch in v.chars() {
-        match ch {
-            '(' => {
-                depth += 1;
-                if !in_tok && depth == 1 {
-                    count += 1;
-                    in_tok = true;
+    let mut start: Option<usize> = None;
+    let push_tok = |tok: &str, out: &mut Vec<GridTrack>| {
+        let t = tok.trim();
+        if t.is_empty() {
+            return;
+        }
+        let lower = t.to_ascii_lowercase();
+        if lower.starts_with("repeat(") && t.ends_with(')') {
+            let inner = &t[7..t.len() - 1];
+            if let Some((count_s, pat_s)) = inner.split_once(',') {
+                if let Ok(n) = count_s.trim().parse::<usize>() {
+                    let count = n.clamp(1, 24);
+                    let sub = parse_grid_tracks(pat_s);
+                    for _ in 0..count {
+                        for tr in &sub {
+                            if out.len() >= 24 {
+                                return;
+                            }
+                            out.push(*tr);
+                        }
+                    }
+                    return;
                 }
             }
-            ')' => depth = depth.saturating_sub(1),
-            c if c.is_whitespace() && depth == 0 => in_tok = false,
-            _ if depth == 0 && !in_tok => {
-                count += 1;
-                in_tok = true;
+        }
+        if out.len() < 24 {
+            out.push(parse_single_grid_track(t));
+        }
+    };
+    for (idx, ch) in v.char_indices() {
+        match ch {
+            '(' => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+                depth += 1;
             }
-            _ => {}
+            ')' => {
+                depth = depth.saturating_sub(1);
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if let Some(s) = start.take() {
+                    push_tok(&v[s..idx], &mut tracks);
+                }
+            }
+            _ => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+            }
         }
     }
-    count.min(24)
+    if let Some(s) = start {
+        push_tok(&v[s..], &mut tracks);
+    }
+    tracks
 }
 
 /// Extract the first `url(...)` reference from a CSS value
@@ -4818,7 +4909,9 @@ fn apply_declaration(
             }
         }
         "grid-template-columns" => {
-            style.grid_columns = parse_grid_columns(value);
+            let tracks = parse_grid_tracks(value);
+            style.grid_columns = tracks.len().min(24);
+            style.grid_template_columns = tracks;
         }
         "box-shadow" => {
             let v = value.trim();
