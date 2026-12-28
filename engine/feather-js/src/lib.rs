@@ -33,6 +33,7 @@ pub struct FetchRequest {
     pub url: String,
     pub method: String,
     pub content_type: Option<String>,
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
@@ -2706,6 +2707,11 @@ const WEB_API_SHIM: &str = r##"
       return s;
     }
   };
+  g.__featherDynamicImportAt = function(baseUrl) {
+    return function(spec) {
+      return g.__featherDynamicImport(spec, baseUrl);
+    };
+  };
   g.__featherDynamicImport = function(spec, baseUrl) {
     var url = g.__featherResolveModule(spec, baseUrl);
     if (!url || !/^https?:\/\//i.test(url)) {
@@ -4168,17 +4174,39 @@ const WEB_API_SHIM: &str = r##"
       var opts = init && typeof init === "object" ? init : {};
       var method = opts.method ? String(opts.method).toUpperCase() : "GET";
       var ct = "";
+      var hdrList = [];
+      function pushHdr(k, v) {
+        var name = String(k || "").trim();
+        var val = String(v === undefined || v === null ? "" : v);
+        if (!name) return;
+        var low = name.toLowerCase();
+        if (low === "content-type") {
+          ct = val;
+        } else if (low !== "host" && low !== "content-length" && low !== "connection") {
+          hdrList.push([name, val]);
+        }
+      }
       if (opts.headers && typeof opts.headers === "object") {
-        for (var hk in opts.headers) {
-          if (Object.prototype.hasOwnProperty.call(opts.headers, hk) && hk.toLowerCase() === "content-type") {
-            ct = String(opts.headers[hk]);
-            break;
+        if (typeof opts.headers.forEach === "function") {
+          try { opts.headers.forEach(function(v, k) { pushHdr(k, v); }); } catch (_) {}
+        } else if (Array.isArray(opts.headers)) {
+          for (var hi = 0; hi < opts.headers.length; hi++) {
+            var pair = opts.headers[hi];
+            if (Array.isArray(pair) && pair.length >= 2) pushHdr(pair[0], pair[1]);
+          }
+        } else {
+          for (var hk in opts.headers) {
+            if (Object.prototype.hasOwnProperty.call(opts.headers, hk)) {
+              pushHdr(hk, opts.headers[hk]);
+            }
           }
         }
       }
+      var hdrJson = "[]";
+      try { if (hdrList.length > 0) hdrJson = JSON.stringify(hdrList); } catch (_) {}
       var body = (opts.body !== undefined && opts.body !== null) ? String(opts.body) : "";
       return new Promise(function(resolve, reject) {
-        var id = g.__featherRawFetch(url, method, ct, body);
+        var id = g.__featherRawFetch(url, method, ct, body, hdrJson);
         if (!id) { reject(new Error("fetch unavailable")); return; }
         fetches[id] = { resolve: resolve, reject: reject };
       });
@@ -4858,6 +4886,13 @@ fn global_raw_fetch(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
     let body = arg_string(args, 3).unwrap_or_default().into_bytes();
+    let headers: Vec<(String, String)> = arg_string(args, 4)
+        .and_then(|s| serde_json::from_str::<Vec<(String, String)>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(k, _)| !k.trim().is_empty())
+        .take(32)
+        .collect();
     let id = with_bridge(|bridge| {
         let id = bridge.next_fetch_id();
         bridge.push_fetch(FetchRequest {
@@ -4865,6 +4900,7 @@ fn global_raw_fetch(
             url,
             method,
             content_type,
+            headers,
             body,
         });
         id
@@ -9823,6 +9859,7 @@ mod tests {
                 url: format!("https://example.com/{i}"),
                 method: "GET".to_owned(),
                 content_type: None,
+                headers: Vec::new(),
                 body: Vec::new(),
             });
         }

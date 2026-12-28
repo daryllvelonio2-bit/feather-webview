@@ -4345,12 +4345,12 @@ impl WebView {
                                             &base_url,
                                             req.content_type.as_deref(),
                                             &req.body,
-                                            &[],
+                                            &req.headers,
                                         )
                                         .map_err(|e| e.to_string())
                                 } else {
                                     loader
-                                        .get_for_top_site(&abs_url, &base_url, &[])
+                                        .get_for_top_site(&abs_url, &base_url, &req.headers)
                                         .map_err(|e| e.to_string())
                                 }
                             });
