@@ -917,7 +917,15 @@ fn layout_block_ctx(
             content_w = content_w.max(min_w);
         }
     }
-    let explicit_h = explicit_content_height(style, containing_w, viewport_h, viewport_w);
+    let explicit_h =
+        explicit_content_height(style, containing_w, viewport_h, viewport_w).or_else(|| {
+            let ar = style.aspect_ratio?;
+            if ar > 0.0 && content_w > 0.0 {
+                Some((content_w / ar).max(0.0))
+            } else {
+                None
+            }
+        });
     // CSS2.1 §10.3.3: distribute remaining horizontal free space to
     // `auto` left/right margins on in-flow non-positioned block boxes
     // (centers `margin: 0 auto` logos and page containers).
