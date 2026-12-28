@@ -606,7 +606,9 @@ pub trait JsEngine {
 
 /// Default per-eval wall budget: an infinite `while(1){}` must fail
 /// fast as a page error, not hang the host thread (B1, SECURITY §4).
-pub const DEFAULT_EVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+/// Sized generously enough for large real-world bundles on slower mobile
+/// or emulator CPUs (e.g. YouTube `base.js`).
+pub const DEFAULT_EVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// Shared DOM bridge state: the document plus the timer/microtask
 /// queues drained between tasks (B4). The document and timers live
@@ -2599,7 +2601,7 @@ const WEB_API_SHIM: &str = r##"
             else (0, eval)(info.code);
           } catch (e) {
             if (g.console && g.console.error) {
-              g.console.error("[script] " + g.__featherShortUrl(url) + ": " + (e && e.stack ? e.stack : String(e)));
+              g.console.error("[script] " + g.__featherShortUrl(url) + ": " + String(e) + (e && e.stack ? " | " + e.stack : ""));
             }
           } finally {
             if (g.document) g.document.currentScript = prev;
@@ -2614,7 +2616,7 @@ const WEB_API_SHIM: &str = r##"
         else (0, eval)(code);
       } catch (e) {
         if (g.console && g.console.error) {
-          g.console.error("[script] " + g.__featherShortUrl(url) + ": " + (e && e.stack ? e.stack : String(e)));
+          g.console.error("[script] " + g.__featherShortUrl(url) + ": " + String(e) + (e && e.stack ? " | " + e.stack : ""));
         }
       } finally {
         if (g.document) g.document.currentScript = prev;
@@ -7047,7 +7049,19 @@ fn elem_text_set(
         return Ok(JsValue::undefined());
     };
     let value = arg_dom_string(args, 0, ctx);
-    let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_text_content(id, &value)));
+    let _ = with_bridge(|bridge| {
+        let css = bridge.with_document(|d| {
+            d.set_text_content(id, &value);
+            if d.tag_name(id).eq_ignore_ascii_case("style") && is_in_document_tree(d, id) {
+                Some(value.clone())
+            } else {
+                None
+            }
+        });
+        if let Some(css) = css {
+            bridge.push_dynamic_css(css);
+        }
+    });
     Ok(JsValue::undefined())
 }
 
@@ -7495,6 +7509,15 @@ fn maybe_trigger_dynamic_resource(
                     return None;
                 }
                 Some(("__featherLoadDynamicLink", href, rel))
+            } else if tag.eq_ignore_ascii_case("style") {
+                if !is_in_document_tree(d, id) {
+                    return None;
+                }
+                let css = d.text_content(id);
+                if !css.trim().is_empty() {
+                    bridge.push_dynamic_css(css);
+                }
+                None
             } else {
                 None
             }
@@ -9746,5 +9769,27 @@ mod tests {
         assert_eq!(queued.len(), 1);
         assert_eq!(queued[0].url, "https://example.com/lazy.js");
         assert_eq!(engine.eval("globalThis.loads").expect("loads"), "3");
+    }
+
+    #[test]
+    fn dynamic_style_element_queues_css_on_insert_and_text_update() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", Vec::new()).expect("html");
+        let _head = doc.append_element(html, "head", Vec::new()).expect("head");
+        engine.bridge().lock().unwrap().set_document(doc);
+        engine
+            .eval(
+                "var s1 = document.createElement('style'); \
+                 s1.textContent = '.a { color: red; }'; \
+                 document.head.appendChild(s1); \
+                 var s2 = document.createElement('style'); \
+                 document.head.appendChild(s2); \
+                 s2.textContent = '.b { color: blue; }';",
+            )
+            .expect("eval");
+        let css = engine.bridge().lock().unwrap().drain_dynamic_css();
+        assert_eq!(css, vec![".a { color: red; }", ".b { color: blue; }"]);
     }
 }
