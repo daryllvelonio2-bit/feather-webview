@@ -4361,11 +4361,35 @@ impl WebView {
                                 let text =
                                     String::from_utf8_lossy(&r.body[..body_len]).into_owned();
                                 if let Some(engine) = self.js_engine.as_mut() {
+                                    if r.status >= 400 {
+                                        engine
+                                            .bridge()
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .push_console(
+                                                "warn",
+                                                &format!(
+                                                    "[fetch fail] {} {} {}",
+                                                    r.status, req.method, abs_url
+                                                ),
+                                            );
+                                    }
                                     engine.resolve_fetch(id, r.status, &ct, &r.final_url, &text);
                                 }
                             }
                             Err(msg) => {
                                 if let Some(engine) = self.js_engine.as_mut() {
+                                    engine
+                                        .bridge()
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .push_console(
+                                            "warn",
+                                            &format!(
+                                                "[fetch err] {} {}: {}",
+                                                req.method, abs_url, msg
+                                            ),
+                                        );
                                     engine.reject_fetch(id, &msg);
                                 }
                             }

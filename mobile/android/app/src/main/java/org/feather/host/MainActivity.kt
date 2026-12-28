@@ -2022,7 +2022,7 @@ class MainActivity : Activity() {
         // (lossless, immune to EMUI Log.i filtering) and emits via
         // Log.e in chunks. Includes console/script errors.
         tab.renderFrames += 1
-        if (tab.renderFrames == 1 || tab.renderFrames == 12) {
+        if (tab.renderFrames == 1 || tab.renderFrames == 12 || tab.renderFrames == 17) {
             val label = if (tab.renderFrames == 1) "EARLY" else "LATE"
             try {
                 val dump = synchronized(tab.engineLock) {

@@ -2717,7 +2717,7 @@ const WEB_API_SHIM: &str = r##"
     if (g.__featherPendingImports[url]) {
       return g.__featherPendingImports[url];
     }
-    if (g.__featherDynamicImportCount >= 64) {
+    if (g.__featherDynamicImportCount >= 256) {
       return Promise.reject(new TypeError("Dynamic import budget exceeded: " + url));
     }
     g.__featherDynamicImportCount++;
@@ -2749,9 +2749,10 @@ const WEB_API_SHIM: &str = r##"
     p.then(function() {
       delete g.__featherPendingImports[url];
       delete g.__featherVisitingModules[url];
-    }, function() {
+    }, function(err) {
       delete g.__featherPendingImports[url];
       delete g.__featherVisitingModules[url];
+      try { if (g.console && g.console.warn) g.console.warn("[import fail] " + url + ": " + err); } catch (_) {}
     });
     return p;
   };

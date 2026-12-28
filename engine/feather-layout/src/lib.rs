@@ -2565,7 +2565,7 @@ fn layout_grid(
     let num_rows = items.len().div_ceil(cols);
     let explicit_row_h = if num_rows == 1 {
         let eh = match parent_style.height {
-            Length::Auto | Length::NoneKw => 0.0,
+            Length::Auto | Length::NoneKw | Length::Percent(_) => 0.0,
             other => len_px(
                 other,
                 parent_style.font_size,
@@ -2575,7 +2575,7 @@ fn layout_grid(
             ),
         };
         let min_h = match parent_style.min_height {
-            Length::Auto | Length::NoneKw => 0.0,
+            Length::Auto | Length::NoneKw | Length::Percent(_) => 0.0,
             other => len_px(
                 other,
                 parent_style.font_size,
