@@ -4515,7 +4515,7 @@ fn classlist_for_each(
     let Some(id) = node_id_of(this, ctx) else {
         return Ok(JsValue::undefined());
     };
-    let Some(cb) = args.first().and_then(JsValue::as_object).cloned() else {
+    let Some(cb) = args.first().and_then(JsValue::as_object) else {
         return Ok(JsValue::undefined());
     };
     let this_arg = args.get(1).cloned().unwrap_or_else(JsValue::undefined);
@@ -4581,6 +4581,12 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             .name(js_string!("set textContent"))
             .build();
 
+    let classlist_len_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(classlist_length_get),
+    )
+    .name(js_string!("get length"))
+    .build();
     let class_list = ObjectInitializer::new(ctx)
         // `this` inside classList methods is the classList object
         // itself, so it must carry the owner's `__nodeId` marker
@@ -4627,14 +4633,7 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         )
         .accessor(
             js_string!("length"),
-            Some(
-                FunctionObjectBuilder::new(
-                    ctx.realm(),
-                    NativeFunction::from_fn_ptr(classlist_length_get),
-                )
-                .name(js_string!("get length"))
-                .build(),
-            ),
+            Some(classlist_len_getter),
             None,
             Attribute::CONFIGURABLE,
         )
