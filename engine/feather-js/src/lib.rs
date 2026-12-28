@@ -2289,6 +2289,12 @@ const WEB_API_SHIM: &str = r##"
   if (!g.__featherPendingImports) {
     g.__featherPendingImports = Object.create(null);
   }
+  if (!g.__featherDynamicImportCount) {
+    g.__featherDynamicImportCount = 0;
+  }
+  if (!g.__featherVisitingModules) {
+    g.__featherVisitingModules = Object.create(null);
+  }
   g.__featherResolveModule = function(spec, baseUrl) {
     var s = String(spec || "").trim();
     if (!s) return "";
@@ -2312,12 +2318,17 @@ const WEB_API_SHIM: &str = r##"
     if (!url || !/^https?:\/\//i.test(url)) {
       return Promise.reject(new TypeError("Cannot resolve module: " + spec));
     }
-    if (g.__featherLoadedModules[url]) {
+    if (g.__featherLoadedModules[url] || g.__featherVisitingModules[url]) {
       return Promise.resolve(g.__featherModules[url] || {});
     }
     if (g.__featherPendingImports[url]) {
       return g.__featherPendingImports[url];
     }
+    if (g.__featherDynamicImportCount >= 64) {
+      return Promise.reject(new TypeError("Dynamic import budget exceeded: " + url));
+    }
+    g.__featherDynamicImportCount++;
+    g.__featherVisitingModules[url] = true;
     var p = g.fetch(url).then(function(resp) {
       if (!resp || !resp.ok) throw new TypeError("Failed to fetch module: " + url);
       return resp.text();
@@ -2329,18 +2340,25 @@ const WEB_API_SHIM: &str = r##"
       var depPromises = [];
       for (var i = 0; i < deps.length; i++) {
         var d = deps[i];
-        if (d && d !== url && !g.__featherLoadedModules[d]) {
+        if (d && d !== url && !g.__featherLoadedModules[d] && !g.__featherVisitingModules[d]) {
           depPromises.push(g.__featherDynamicImport(d, url));
         }
       }
       return Promise.all(depPromises).then(function() {
         g.__featherLoadedModules[url] = true;
+        delete g.__featherVisitingModules[url];
         (0, eval)(info.code);
         return g.__featherModules[url] || {};
       });
     });
     g.__featherPendingImports[url] = p;
-    p.then(function() { delete g.__featherPendingImports[url]; }, function() { delete g.__featherPendingImports[url]; });
+    p.then(function() {
+      delete g.__featherPendingImports[url];
+      delete g.__featherVisitingModules[url];
+    }, function() {
+      delete g.__featherPendingImports[url];
+      delete g.__featherVisitingModules[url];
+    });
     return p;
   };
   if (!g.customElements) {

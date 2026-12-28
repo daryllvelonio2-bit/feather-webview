@@ -358,6 +358,40 @@ fn resolved_flex_basis(
     }
 }
 
+thread_local! {
+    static INTRINSIC_WIDTH_CACHE: std::cell::RefCell<Option<HashMap<NodeId, f32>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct IntrinsicCacheGuard {
+    active: bool,
+}
+
+impl IntrinsicCacheGuard {
+    fn enter() -> Self {
+        let active = INTRINSIC_WIDTH_CACHE.with(|cell| {
+            let mut opt = cell.borrow_mut();
+            if opt.is_none() {
+                *opt = Some(HashMap::new());
+                true
+            } else {
+                false
+            }
+        });
+        Self { active }
+    }
+}
+
+impl Drop for IntrinsicCacheGuard {
+    fn drop(&mut self) {
+        if self.active {
+            INTRINSIC_WIDTH_CACHE.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+        }
+    }
+}
+
 /// Maximum-content width estimate for shrink-to-fit items/floats.
 fn intrinsic_content_width(
     doc: &Document,
@@ -365,6 +399,24 @@ fn intrinsic_content_width(
     id: NodeId,
     style: &ComputedStyle,
 ) -> f32 {
+    intrinsic_content_width_inner(doc, styles, id, style, 0)
+}
+
+fn intrinsic_content_width_inner(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    id: NodeId,
+    style: &ComputedStyle,
+    depth: usize,
+) -> f32 {
+    if depth > 24 {
+        return 0.0;
+    }
+    if let Some(cached) =
+        INTRINSIC_WIDTH_CACHE.with(|cell| cell.borrow().as_ref().and_then(|m| m.get(&id).copied()))
+    {
+        return cached;
+    }
     let mut max_w = 0.0f32;
     let mut text_run = String::new();
     let flush_text = |text: &mut String, max_w: &mut f32| {
@@ -411,15 +463,17 @@ fn intrinsic_content_width(
                     // Percentage/sizing-keyword widths have no fixed
                     // intrinsic here: measure content instead of
                     // resolving against a bogus 1e6 base.
-                    intrinsic_content_width(doc, styles, child, cstyle)
+                    intrinsic_content_width_inner(doc, styles, child, cstyle, depth + 1)
                 } else if let Some(w) = explicit_content_width(cstyle, 1e6, 800.0, 800.0) {
                     w
                 } else {
-                    intrinsic_content_width(doc, styles, child, cstyle)
+                    intrinsic_content_width_inner(doc, styles, child, cstyle, depth + 1)
                 };
-                let pad = paddings(cstyle, 1e6, 800.0, 800.0);
-                let border = border_widths(cstyle, 1e6, 800.0, 800.0);
-                let mar = margins(cstyle, 1e6, 800.0, 800.0);
+                // Use 0.0 as containing-width base so percent paddings/
+                // borders/margins never inflate intrinsic width to 1e6 px.
+                let pad = paddings(cstyle, 0.0, 800.0, 800.0);
+                let border = border_widths(cstyle, 0.0, 800.0, 800.0);
+                let mar = margins(cstyle, 0.0, 800.0, 800.0);
                 let outer = cw + pad.3 + pad.1 + border.3 + border.1 + mar.3 + mar.1;
                 // Inline-level siblings sit side-by-side (their widths
                 // ADD); block-level children stack (max wins). Flex/
@@ -454,6 +508,11 @@ fn intrinsic_content_width(
         }
     }
     flush_text(&mut text_run, &mut max_w);
+    INTRINSIC_WIDTH_CACHE.with(|cell| {
+        if let Some(m) = cell.borrow_mut().as_mut() {
+            m.insert(id, max_w);
+        }
+    });
     max_w
 }
 
@@ -478,6 +537,7 @@ pub fn layout_with_viewport_height(
     viewport_width: f32,
     viewport_height: f32,
 ) -> Layout {
+    let _intrinsic_cache = IntrinsicCacheGuard::enter();
     let html = doc.find_first_by_tag("html").unwrap_or(doc.document_node());
     let vw = if viewport_width > 0.0 {
         viewport_width
@@ -3969,6 +4029,27 @@ mod tests {
             acts.rect.width >= 140.0,
             "auto right grid column should not be crushed to 131px, got {}",
             acts.rect.width
+        );
+    }
+
+    #[test]
+    fn deep_nested_flex_grid_intrinsic_width_is_bounded_and_ignores_percent_padding() {
+        let mut html = String::new();
+        for _ in 0..30 {
+            html.push_str("<div class=g><div class=f>");
+        }
+        html.push_str("<span class=leaf>ok</span>");
+        for _ in 0..30 {
+            html.push_str("</div></div>");
+        }
+        let (_, lay) = build(
+            &html,
+            ".g { display: grid; grid-template-columns: auto 1fr; padding-left: 10%; } .f { display: flex; margin-left: 5%; }",
+        );
+        assert!(
+            lay.root.rect.width < 10_000.0,
+            "percent padding/margin must not inflate intrinsic width to 1e6, got {}",
+            lay.root.rect.width
         );
     }
 }
