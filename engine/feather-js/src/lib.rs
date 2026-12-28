@@ -2208,7 +2208,9 @@ const WEB_API_SHIM: &str = r##"
       else if (t.code) { (0, eval)(t.code); }
     } catch (e) {
       var _src = String(t.fn || t.code || "").replace(/\s+/g, " ").slice(0, 140);
-      try { g.console && g.console.error("timer task failed: " + String(e) + " | fn=" + _src); } catch (_) {}
+      var _stk = "";
+      try { if (e && e.stack) _stk = " | stack=" + String(e.stack).replace(/\s+/g, " ").slice(0, 260); } catch (_) {}
+      try { g.console && g.console.error("timer task failed: " + String(e) + " | fn=" + _src + _stk); } catch (_) {}
       throw e;
     } finally {
       if (t.repeat && !t.cleared) {
@@ -2635,7 +2637,50 @@ const WEB_API_SHIM: &str = r##"
           });
         } catch (_) {}
       }
+      if (g.document.defaultView === undefined) {
+        try {
+          Object.defineProperty(g.document, "defaultView", {
+            get: function() { return g; },
+            configurable: true
+          });
+        } catch (_) {}
+      }
+      if (g.document.scrollingElement === undefined) {
+        try {
+          Object.defineProperty(g.document, "scrollingElement", {
+            get: function() { return g.document.documentElement || g.document.body || null; },
+            configurable: true
+          });
+        } catch (_) {}
+      }
+      if (g.document.nodeType === undefined) {
+        try { g.document.nodeType = 9; } catch (_) {}
+      }
+      if (g.document.nodeName === undefined) {
+        try { g.document.nodeName = "#document"; } catch (_) {}
+      }
+      if (g.document.timeline === undefined) {
+        try {
+          g.document.timeline = {
+            get currentTime() { return g.performance && g.performance.now ? g.performance.now() : 0; }
+          };
+        } catch (_) {}
+      }
+      ["scripts", "images", "forms", "links"].forEach(function(prop) {
+        if (g.document[prop] === undefined) {
+          var tag = prop === "scripts" ? "script" : prop === "images" ? "img" : prop === "forms" ? "form" : "a";
+          try {
+            Object.defineProperty(g.document, prop, {
+              get: function() { return g.document.getElementsByTagName(tag); },
+              configurable: true
+            });
+          } catch (_) {}
+        }
+      });
     } catch (e) {}
+  }
+  if (g.Error && !g.Error.captureStackTrace) {
+    g.Error.captureStackTrace = function() {};
   }
   if (!g.getSelection) {
     g.getSelection = function() {
@@ -4309,6 +4354,42 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     )
     .name(js_string!("get previousElementSibling"))
     .build();
+    let owner_doc_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_owner_document_get),
+    )
+    .name(js_string!("get ownerDocument"))
+    .build();
+    let parent_el_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_parent_element_get),
+    )
+    .name(js_string!("get parentElement"))
+    .build();
+    let next_sib_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_next_sibling_get),
+    )
+    .name(js_string!("get nextSibling"))
+    .build();
+    let prev_sib_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_prev_sibling_get),
+    )
+    .name(js_string!("get previousSibling"))
+    .build();
+    let attrs_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_attributes_get),
+    )
+    .name(js_string!("get attributes"))
+    .build();
+    let node_type = if tag.is_empty() { 3_i32 } else { 1_i32 };
+    let node_name = if tag.is_empty() {
+        "#text".to_owned()
+    } else {
+        tag.to_uppercase()
+    };
     let inner_text_getter =
         FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_text_get))
             .name(js_string!("get innerText"))
@@ -4323,6 +4404,46 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             js_string!("tagName"),
             js_string!(tag.to_uppercase()),
             Attribute::READONLY,
+        )
+        .property(
+            js_string!("nodeName"),
+            js_string!(node_name),
+            Attribute::READONLY,
+        )
+        .property(
+            js_string!("nodeType"),
+            JsValue::from(node_type),
+            Attribute::READONLY,
+        )
+        .accessor(
+            js_string!("ownerDocument"),
+            Some(owner_doc_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("parentElement"),
+            Some(parent_el_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("nextSibling"),
+            Some(next_sib_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("previousSibling"),
+            Some(prev_sib_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("attributes"),
+            Some(attrs_getter),
+            None,
+            Attribute::CONFIGURABLE,
         )
         .accessor(
             js_string!("id"),
@@ -4514,6 +4635,18 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     obj.set(
         js_string!("hasAttribute"),
         native_fn(ctx, elem_has_attribute, "hasAttribute"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("hasAttributes"),
+        native_fn(ctx, elem_has_attributes, "hasAttributes"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("getAttributeNames"),
+        native_fn(ctx, elem_get_attribute_names, "getAttributeNames"),
         false,
         ctx,
     )?;
@@ -4791,6 +4924,204 @@ fn elem_has_attribute(
     let has = with_bridge(|bridge| bridge.with_document(|d| d.get_attr(id, &name).is_some()))
         .unwrap_or(false);
     Ok(JsValue::from(has))
+}
+
+fn elem_has_attributes(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(false));
+    };
+    let has = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            matches!(d.node(id).map(|n| &n.data), Ok(NodeData::Element(el)) if !el.attrs.is_empty())
+        })
+    })
+    .unwrap_or(false);
+    Ok(JsValue::from(has))
+}
+
+fn elem_get_attribute_names(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+            ctx,
+        )));
+    };
+    let names = with_bridge(|bridge| {
+        bridge.with_document(|d| match d.node(id).map(|n| &n.data) {
+            Ok(NodeData::Element(el)) => {
+                el.attrs.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>()
+            }
+            _ => Vec::new(),
+        })
+    })
+    .unwrap_or_default();
+    let vals = names
+        .into_iter()
+        .map(|k| JsValue::from(js_string!(k)))
+        .collect::<Vec<_>>();
+    Ok(JsValue::from(
+        boa_engine::object::builtins::JsArray::from_iter(vals, ctx),
+    ))
+}
+
+fn elem_attributes_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return wrap_node_list(Vec::new(), ctx);
+    };
+    let attrs = with_bridge(|bridge| {
+        bridge.with_document(|d| match d.node(id).map(|n| &n.data) {
+            Ok(NodeData::Element(el)) => el.attrs.clone(),
+            _ => Vec::new(),
+        })
+    })
+    .unwrap_or_default();
+    let mut vals = Vec::with_capacity(attrs.len());
+    for (k, v) in attrs {
+        let item = ObjectInitializer::new(ctx)
+            .property(
+                js_string!("name"),
+                js_string!(k.clone()),
+                Attribute::READONLY,
+            )
+            .property(
+                js_string!("value"),
+                js_string!(v.clone()),
+                Attribute::READONLY,
+            )
+            .property(js_string!("nodeName"), js_string!(k), Attribute::READONLY)
+            .property(js_string!("nodeValue"), js_string!(v), Attribute::READONLY)
+            .property(
+                js_string!("specified"),
+                JsValue::from(true),
+                Attribute::READONLY,
+            )
+            .build();
+        vals.push(JsValue::from(item));
+    }
+    let list = wrap_node_list(vals, ctx)?;
+    if let Some(obj) = list.as_object() {
+        let _ = obj.set(
+            js_string!("getNamedItem"),
+            native_fn(ctx, attrs_get_named_item, "getNamedItem"),
+            false,
+            ctx,
+        );
+    }
+    Ok(list)
+}
+
+fn attrs_get_named_item(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(want) = arg_string(args, 0) else {
+        return Ok(JsValue::null());
+    };
+    let Some(obj) = this.as_object() else {
+        return Ok(JsValue::null());
+    };
+    let len = obj.get(js_string!("length"), ctx)?.to_u32(ctx).unwrap_or(0);
+    for i in 0..len {
+        let entry = obj.get(i, ctx)?;
+        if let Some(eobj) = entry.as_object() {
+            let name = eobj
+                .get(js_string!("name"), ctx)?
+                .to_string(ctx)?
+                .to_std_string_escaped();
+            if name.eq_ignore_ascii_case(&want) {
+                return Ok(entry);
+            }
+        }
+    }
+    Ok(JsValue::null())
+}
+
+fn elem_owner_document_get(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    ctx.global_object().get(js_string!("document"), ctx)
+}
+
+fn elem_parent_element_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let pid = d.parent_of(id)?;
+            (!d.tag_name(pid).is_empty()).then_some(pid)
+        })
+    });
+    match found {
+        Some(Some(pid)) => element_value(ctx, pid),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn elem_next_sibling_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let pid = d.parent_of(id)?;
+            let kids = d.children_of(pid);
+            let pos = kids.iter().position(|&c| c == id)?;
+            kids.get(pos + 1).copied()
+        })
+    });
+    match found {
+        Some(Some(cid)) => element_value(ctx, cid),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+fn elem_prev_sibling_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let pid = d.parent_of(id)?;
+            let kids = d.children_of(pid);
+            let pos = kids.iter().position(|&c| c == id)?;
+            if pos == 0 {
+                None
+            } else {
+                kids.get(pos - 1).copied()
+            }
+        })
+    });
+    match found {
+        Some(Some(cid)) => element_value(ctx, cid),
+        _ => Ok(JsValue::null()),
+    }
 }
 
 fn elem_parent_get(
@@ -7770,5 +8101,36 @@ mod tests {
             )
             .expect("eval");
         assert_eq!(res, "\"1:P:true:https://ex.test/entry.js:0\"");
+    }
+
+    #[test]
+    fn dom_core_node_properties_and_attributes() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let p = doc
+            .append_element(
+                body,
+                "p",
+                vec![("id".into(), "x".into()), ("data-k".into(), "v".into())],
+            )
+            .expect("p");
+        let _t = doc.append_text(p, "hi").expect("text");
+        let _s = doc.append_element(body, "span", vec![]).expect("span");
+        engine.bridge().lock().unwrap().set_document(doc);
+        let res = engine
+            .eval(
+                "var el = document.getElementById('x'); \
+                 var names = el.getAttributeNames().join(','); \
+                 var it = []; for (var a of el.attributes) it.push(a.name + '=' + a.value); \
+                 [el.ownerDocument === document, el.nodeType, el.nodeName, el.firstChild.nodeType, el.firstChild.nodeName, el.parentElement.tagName, el.nextSibling.tagName, el.nextSibling.previousSibling.id, el.hasAttributes(), names, it.join('|'), el.attributes.getNamedItem('data-k').value, document.defaultView === globalThis, document.scrollingElement.tagName, document.nodeType, document.nodeName, typeof document.timeline.currentTime, document.scripts.length].join(';')",
+            )
+            .expect("eval");
+        assert_eq!(
+            res,
+            "\"true;1;P;3;#text;BODY;SPAN;x;true;id,data-k;id=x|data-k=v;v;true;HTML;9;#document;number;0\""
+        );
     }
 }
