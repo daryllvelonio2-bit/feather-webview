@@ -13,12 +13,6 @@
 //! reach a registered `onInvoke` handler. Unknown/denied methods
 //! reject -32601/-32603 (never forwarded); >16 MB args reject
 //! -32600. Engine-only seam; no shell coupling.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::type_complexity
-)]
 
 use std::sync::{Arc, Mutex};
 
