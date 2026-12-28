@@ -1623,9 +1623,15 @@ fn layout_block_children(
                             | Length::MaxContent
                     ) {
                         let intrinsic = intrinsic_content_width(doc, styles, child_id, child_ref);
+                        let pad = paddings(child_ref, content_w, viewport_h, viewport_w);
+                        let border = border_widths(child_ref, content_w, viewport_h, viewport_w);
+                        let pad_border_h = pad.3 + pad.1 + border.3 + border.1;
                         let mut s = child_ref.clone();
-                        s.box_sizing = BoxSizing::ContentBox;
-                        s.width = Length::Px(intrinsic.max(0.0));
+                        s.width = if s.box_sizing == BoxSizing::BorderBox {
+                            Length::Px(intrinsic.max(0.0) + pad_border_h)
+                        } else {
+                            Length::Px(intrinsic.max(0.0))
+                        };
                         owned_float_style = s;
                         &owned_float_style
                     } else {
@@ -2138,10 +2144,23 @@ fn compose_item_style(
     content_h: Option<f32>,
 ) -> ComputedStyle {
     let mut s = item.style.clone();
-    s.box_sizing = BoxSizing::ContentBox;
-    s.width = Length::Px(content_w.max(0.0));
+    let pad_border_h = item.pad.3 + item.pad.1 + item.border.3 + item.border.1;
+    let pad_border_v = item.pad.0 + item.pad.2 + item.border.0 + item.border.2;
+    let w = content_w.max(0.0);
+    s.width = if s.box_sizing == BoxSizing::BorderBox {
+        Length::Px(w + pad_border_h)
+    } else {
+        Length::Px(w)
+    };
     s.height = match content_h.or(item.explicit_h) {
-        Some(h) => Length::Px(h.max(0.0)),
+        Some(h) => {
+            let h = h.max(0.0);
+            if s.box_sizing == BoxSizing::BorderBox {
+                Length::Px(h + pad_border_v)
+            } else {
+                Length::Px(h)
+            }
+        }
         None => Length::Auto,
     };
     s
@@ -3767,6 +3786,34 @@ mod tests {
             wrap.rect.width > 30.0,
             "display:contents should contribute intrinsic width, got {}",
             wrap.rect.width
+        );
+    }
+
+    #[test]
+    fn floated_border_box_button_honors_min_height() {
+        let (doc, lay) = build(
+            "<button class=b><i class=ic>Search</i></button>",
+            ".b { float: right; box-sizing: border-box; min-height: 44px; padding: 8px 16px; border: 1px solid #000; } .ic { display: inline-block; width: 22px; height: 22px; text-indent: -9999px; }",
+        );
+        let btn = find(&lay.root, "button", &doc).expect("button");
+        assert!(
+            (btn.rect.height - 44.0).abs() < 0.5,
+            "floated border-box button should be 44px tall, got {}",
+            btn.rect.height
+        );
+    }
+
+    #[test]
+    fn flex_item_border_box_honors_min_height() {
+        let (doc, lay) = build(
+            "<div class=row><button class=b><i class=ic></i></button></div>",
+            ".row { display: flex; } .b { box-sizing: border-box; min-height: 44px; padding: 8px 16px; border: 1px solid #000; } .ic { display: inline-block; width: 22px; height: 22px; }",
+        );
+        let btn = find(&lay.root, "button", &doc).expect("button");
+        assert!(
+            (btn.rect.height - 44.0).abs() < 0.5,
+            "flex item border-box button should be 44px tall, got {}",
+            btn.rect.height
         );
     }
 }

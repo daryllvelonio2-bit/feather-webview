@@ -4644,7 +4644,7 @@ impl WebView {
             {
                 let st = styles.get(&id);
                 let cls = doc.get_attr(id, "class").unwrap_or("");
-                let (disp, pos, op, vis, ov, bs, mh) = match st {
+                let (disp, pos, op, vis, ov, bs, mh, extra) = match st {
                     Some(s) => (
                         format!("{:?}", s.display),
                         format!("{:?}", s.position),
@@ -4653,6 +4653,24 @@ impl WebView {
                         usize::from(s.overflow_hidden),
                         format!("{:?}", s.box_sizing),
                         format!("{:?}", s.min_height),
+                        format!(
+                            "w={:?} mw={:?} xw={:?} pd=({:?},{:?},{:?},{:?}) bd=({:?},{:?},{:?},{:?}) mr=({:?},{:?},{:?},{:?})",
+                            s.width,
+                            s.min_width,
+                            s.max_width,
+                            s.padding_top,
+                            s.padding_right,
+                            s.padding_bottom,
+                            s.padding_left,
+                            s.border_width[0],
+                            s.border_width[1],
+                            s.border_width[2],
+                            s.border_width[3],
+                            s.margin_top,
+                            s.margin_right,
+                            s.margin_bottom,
+                            s.margin_left,
+                        ),
                     ),
                     None => (
                         "<none>".into(),
@@ -4662,6 +4680,7 @@ impl WebView {
                         0,
                         "-".into(),
                         "-".into(),
+                        "-".into(),
                     ),
                 };
                 let rect = lay
@@ -4669,7 +4688,7 @@ impl WebView {
                     .map(|(x, y, w, h, v)| format!("rect=({x:.0},{y:.0},{w:.0}x{h:.0},vis={v})"))
                     .unwrap_or_else(|| "rect=<none>".to_string());
                 out.push_str(&format!(
-                        "node={id} tag={} class={} display={} position={} opacity={op} visibility={vis} ov={ov} bs={bs} mh={mh} {}\n",
+                        "node={id} tag={} class={} display={} position={} opacity={op} visibility={vis} ov={ov} bs={bs} mh={mh} {extra} {}\n",
                         doc.tag_name(id),
                         cls,
                         disp,
