@@ -10074,6 +10074,15 @@ mod tests {
     #[test]
     fn custom_elements_create_element_runs_constructor_and_prototype() {
         let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        doc.append_element(html, "body", vec![]).expect("body");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
         let res = engine
             .eval(
                 "class InnerEl extends HTMLElement { \
