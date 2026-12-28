@@ -1590,6 +1590,11 @@ fn layout_block_children(
                     continue;
                 }
                 if child_ref.float != Float::None {
+                    let same_line_right_float = if !inline_block_row.is_empty() {
+                        Some((inline_block_row_y, inline_block_x))
+                    } else {
+                        None
+                    };
                     flush_inline_block_row(
                         children,
                         &mut inline_block_row,
@@ -1650,7 +1655,15 @@ fn layout_block_children(
                     );
                     let outer_w = probe.rect.width + cm.3 + cm.1;
                     let outer_h = probe.rect.height + cm.0 + cm.2;
-                    let mut top = cursor_y;
+                    let mut top = match same_line_right_float {
+                        Some((ry, rx))
+                            if child_ref.float == Float::Right
+                                && (content_x + content_w) - rx >= outer_w - 0.5 =>
+                        {
+                            ry
+                        }
+                        _ => cursor_y,
+                    };
                     let mut place_x = content_x;
                     for _ in 0..64 {
                         let mut left = content_x;
@@ -3814,6 +3827,24 @@ mod tests {
             (btn.rect.height - 44.0).abs() < 0.5,
             "flex item border-box button should be 44px tall, got {}",
             btn.rect.height
+        );
+    }
+
+    #[test]
+    fn right_float_sits_beside_inline_block_with_negative_margin() {
+        let (doc, lay) = build(
+            "<fieldset class=fs><div class=si></div><button class=b></button></fieldset>",
+            ".fs { margin: 0 66px 0 0; padding: 0; border: 0; } \
+             .si { display: inline-block; width: 100%; height: 44px; margin-right: -66px; } \
+             .b { float: right; box-sizing: border-box; width: 56px; height: 44px; padding: 0; border: 0; }",
+        );
+        let si = find(&lay.root, "div", &doc).expect("search-input");
+        let btn = find(&lay.root, "button", &doc).expect("button");
+        assert!(
+            (btn.rect.y - si.rect.y).abs() < 0.5,
+            "right float should share row y with inline-block sibling: si={:?} btn={:?}",
+            si.rect,
+            btn.rect
         );
     }
 }

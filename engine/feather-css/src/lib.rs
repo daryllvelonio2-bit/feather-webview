@@ -2793,6 +2793,7 @@ fn parse_compound(text: &str) -> Option<Compound> {
     let mut classes = Vec::new();
     let mut attrs = Vec::new();
     let mut pseudos = Vec::new();
+    let mut saw_pseudo_element = false;
     // Explicit `fn` item (not a closure): the returned slice borrows
     // from `text`, so its lifetime must be tied to `text` alone --
     // a closure with two input refs gets the wrong elided lifetime
@@ -3027,20 +3028,20 @@ fn parse_compound(text: &str) -> Option<Compound> {
             b':' => {
                 i += 1;
                 if i < bytes.len() && bytes[i] == b':' {
-                    // Pseudo-element (`::before`, `::after`, …): the
-                    // engine paints no generated content, so the
-                    // pseudo-element itself matches nothing — but the
-                    // rest of the compound still counts (browsers
-                    // apply the rule to the element's generated box;
-                    // ignoring the pseudo-element keeps the box
-                    // styled, which is closer to correct than dropping
-                    // the whole rule). Consume name + optional `(...)`
-                    // and continue.
+                    // Pseudo-element (`::before`, `::after`,
+                    // `::-webkit-scrollbar`, `::backdrop`, …): the
+                    // engine paints no generated content, so consume
+                    // the pseudo-element forgivingly (keeping the
+                    // stylesheet alive) and push `Pseudo::Never` so
+                    // pseudo-element declarations NEVER apply to the
+                    // host element (e.g. `html::-webkit-scrollbar {
+                    // width: 12px }` shrinking `<html>` to 12px).
                     i += 1;
                     let _name = read_ident(bytes, text, &mut i);
                     if i < bytes.len() && bytes[i] == b'(' {
                         let _ = read_paren_arg(bytes, text, &mut i);
                     }
+                    saw_pseudo_element = true;
                     continue;
                 }
                 let name = read_ident(bytes, text, &mut i).to_ascii_lowercase();
@@ -3143,6 +3144,9 @@ fn parse_compound(text: &str) -> Option<Compound> {
         && pseudos.is_empty()
     {
         return None;
+    }
+    if saw_pseudo_element {
+        pseudos.push(Pseudo::Never);
     }
     Some(Compound {
         tag,
@@ -7531,9 +7535,34 @@ mod tests {
         assert_eq!(st.font_size, 22.0);
         assert_eq!(st.font_weight, 700);
         assert_eq!(st.line_height, 2.0);
-        assert_eq!(st.text_align, "right");
+        // Pseudo-elements never match their host element.
+        assert_eq!(st.text_align, "left");
         // :some-future-pseudo never matches statically.
         assert_eq!(st.visibility, "visible");
+    }
+
+    #[test]
+    fn pseudo_element_rules_never_style_host_element() {
+        let (doc, _body, div) = doc_with_div(vec![], "x");
+        let html = doc.find_first_by_tag("html").expect("html");
+        let css = parse_stylesheet(
+            "html { width: auto; display: block; border: 0; } \
+             html::-webkit-scrollbar { width: 12px; } \
+             html::-webkit-scrollbar-thumb { border: 2px solid #000; } \
+             html::-webkit-scrollbar-button { display: none; } \
+             div::before { opacity: 0; width: 1px; } \
+             div::after { display: none; }",
+            393,
+        );
+        let cs = compute_styles(&doc, &css, 393);
+        let hs = cs.get(&html).expect("html");
+        assert_eq!(hs.display, Display::Block);
+        assert_eq!(hs.width, Length::Auto);
+        assert_eq!(hs.border_width[0], Length::Px(0.0));
+        let ds = cs.get(&div).expect("div");
+        assert_eq!(ds.display, Display::Block);
+        assert_eq!(ds.opacity, 1.0);
+        assert_eq!(ds.width, Length::Auto);
     }
 
     #[test]
