@@ -5734,6 +5734,63 @@ pub fn compute_styles(
     }
     walk(doc, doc.document_node(), &mut elements);
 
+    // Index author selectors by rightmost compound key (id > class >
+    // tag > universal) so compute_styles runs in O(elements * matching)
+    // instead of scanning every rule in multi-MB stylesheets per element.
+    // Drop selectors whose rightmost compound contains Pseudo::Never
+    // (hover/focus-visible/pseudo-elements) because they can never match
+    // statically. Each selector lives in exactly one bucket and carries
+    // its original monotonic declaration order_base, so cascade winners
+    // are byte-identical to a full linear scan.
+    struct IndexedSel<'a> {
+        sel: &'a Selector,
+        declarations: &'a [Declaration],
+        order_base: usize,
+    }
+    let mut by_id: std::collections::HashMap<&str, Vec<IndexedSel<'_>>> =
+        std::collections::HashMap::new();
+    let mut by_class: std::collections::HashMap<&str, Vec<IndexedSel<'_>>> =
+        std::collections::HashMap::new();
+    let mut by_tag: std::collections::HashMap<String, Vec<IndexedSel<'_>>> =
+        std::collections::HashMap::new();
+    let mut universal: Vec<IndexedSel<'_>> = Vec::new();
+    let mut author_order_cursor = 0usize;
+    for rule in &author.rules {
+        for sel in &rule.selectors {
+            let base = author_order_cursor;
+            author_order_cursor += rule.declarations.len();
+            let Some((last, _)) = sel.parts.last() else {
+                continue;
+            };
+            if last.pseudos.iter().any(|p| matches!(p, Pseudo::Never)) {
+                continue;
+            }
+            let entry = IndexedSel {
+                sel,
+                declarations: &rule.declarations,
+                order_base: base,
+            };
+            if let Some(id_key) = last.ids.first() {
+                by_id.entry(id_key.as_str()).or_default().push(entry);
+            } else if let Some(cls_key) = last.classes.first() {
+                by_class.entry(cls_key.as_str()).or_default().push(entry);
+            } else if let Some(tag_key) = last.tag.as_deref().filter(|t| *t != "*") {
+                by_tag
+                    .entry(tag_key.to_ascii_lowercase())
+                    .or_default()
+                    .push(entry);
+            } else {
+                universal.push(entry);
+            }
+        }
+    }
+    let ua_order_cap: usize = ua
+        .rules
+        .iter()
+        .map(|r| r.selectors.len() * r.declarations.len())
+        .sum();
+    let inline_order_base = ua_order_cap + author_order_cursor;
+
     let mut computed: std::collections::HashMap<NodeId, ComputedStyle> =
         std::collections::HashMap::new();
     let mut custom_vars: std::collections::HashMap<
@@ -5807,22 +5864,69 @@ pub fn compute_styles(
                 }
             }
         }
-        // Author rules.
-        for rule in &author.rules {
-            for sel in &rule.selectors {
-                if matches_selector(doc, id, sel) {
-                    for decl in &rule.declarations {
+        // Author rules (via rightmost-compound RuleIndex).
+        fn apply_bucket<'a>(
+            doc: &Document,
+            id: NodeId,
+            ua_order_cap: usize,
+            bucket: &[IndexedSel<'a>],
+            winners: &mut Vec<Winner<'a>>,
+        ) {
+            for entry in bucket {
+                if matches_selector(doc, id, entry.sel) {
+                    for (di, decl) in entry.declarations.iter().enumerate() {
                         let origin = if decl.important {
                             Origin::AuthorImportant
                         } else {
                             Origin::Author
                         };
-                        consider(&mut winners, origin, sel.specificity, order, decl);
-                        order += 1;
+                        consider(
+                            winners,
+                            origin,
+                            entry.sel.specificity,
+                            ua_order_cap + entry.order_base + di,
+                            decl,
+                        );
                     }
                 }
             }
         }
+        apply_bucket(doc, id, ua_order_cap, &universal, &mut winners);
+        let tag_lower = tag.to_ascii_lowercase();
+        if let Some(bucket) = by_tag.get(tag_lower.as_str()) {
+            apply_bucket(doc, id, ua_order_cap, bucket, &mut winners);
+        }
+        if let Some(el_id) = doc.get_attr(id, "id") {
+            if let Some(bucket) = by_id.get(el_id) {
+                apply_bucket(doc, id, ua_order_cap, bucket, &mut winners);
+            }
+        }
+        if let Some(class_attr) = doc.get_attr(id, "class") {
+            for (byte_idx, _) in class_attr.match_indices(|c: char| !c.is_whitespace()) {
+                // Process only the start of each whitespace-delimited token.
+                if byte_idx > 0
+                    && !class_attr[..byte_idx]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_whitespace)
+                {
+                    continue;
+                }
+                let rest = &class_attr[byte_idx..];
+                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                let cls = &rest[..end];
+                if class_attr[..byte_idx]
+                    .split_whitespace()
+                    .any(|prev| prev == cls)
+                {
+                    continue;
+                }
+                if let Some(bucket) = by_class.get(cls) {
+                    apply_bucket(doc, id, ua_order_cap, bucket, &mut winners);
+                }
+            }
+        }
+        order = inline_order_base;
         // Inline style attribute (owned Vec outlives the loop below).
         let inline_decls: Vec<Declaration> = match doc.get_attr(id, "style") {
             Some(inline) => parse_declarations(inline),
@@ -7871,5 +7975,34 @@ mod tests {
         assert!((cs.get(&body).expect("body").font_size - 14.0).abs() < 0.01);
         assert!((cs.get(&btn).expect("btn").font_size - 16.0).abs() < 0.01);
         assert_eq!(cs.get(&btn).expect("btn").min_height, Length::Px(44.0));
+    }
+
+    #[test]
+    fn rule_index_preserves_cascade_source_order_and_dedupes_classes() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let div = doc
+            .append_element(
+                body,
+                "div",
+                vec![
+                    ("id".into(), "hero".into()),
+                    ("class".into(), "a b a".into()),
+                ],
+            )
+            .expect("div");
+        let css = parse_stylesheet(
+            "* { font-size: 11px; } div { font-size: 12px; color: rgb(1,2,3); } .a { color: rgb(4,5,6); } .b { color: rgb(7,8,9); } .a.b:hover { color: rgb(255,0,0); } #hero { background-color: rgb(10,20,30); } [id=\"hero\"] { background-color: rgb(99,99,99); }",
+            393,
+        );
+        let cs = compute_styles(&doc, &css, 393);
+        let st = cs.get(&div).expect("div");
+        assert_eq!(st.font_size, 12.0);
+        // .b comes after .a with equal specificity (0,1,0); :hover ignored.
+        assert_eq!(st.color, Color::rgb(7, 8, 9));
+        // #hero (1,0,0) beats [id="hero"] (0,1,0) regardless of source order.
+        assert_eq!(st.background_color, Color::rgb(10, 20, 30));
     }
 }
