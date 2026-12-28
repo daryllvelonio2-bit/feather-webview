@@ -2758,7 +2758,7 @@ const WEB_API_SHIM: &str = r##"
     }, function(err) {
       delete g.__featherPendingImports[url];
       delete g.__featherVisitingModules[url];
-      try { if (g.console && g.console.warn) g.console.warn("[import fail] " + url + ": " + err); } catch (_) {}
+      try { if (g.console && g.console.warn) g.console.warn("[import fail] " + url + ": " + err + (err && err.stack ? " | " + err.stack : "")); } catch (_) {}
     });
     return p;
   };
@@ -4061,12 +4061,17 @@ const WEB_API_SHIM: &str = r##"
         s = (bp || "https") + ":" + s;
       } else if (s.indexOf("://") < 0 && base) {
         var b = String(base);
+        var bhi = b.indexOf("#");
+        if (bhi >= 0) b = b.slice(0, bhi);
+        var bqi = b.indexOf("?");
+        if (bqi >= 0) b = b.slice(0, bqi);
         var parts = b.split("://");
         var pr = parts[0] + "://";
         var rest = parts.slice(1).join("://");
         var si = rest.indexOf("/");
         var origin = pr + (si >= 0 ? rest.slice(0, si) : rest);
         if (s.charAt(0) === "/") s = origin + s;
+        else if (si < 0) s = origin + "/" + s;
         else s = b.slice(0, b.lastIndexOf("/") + 1) + s;
       }
       var sp = s.split("://");
@@ -4083,7 +4088,22 @@ const WEB_API_SHIM: &str = r##"
       var noHash = hi >= 0 ? tail.slice(0, hi) : tail;
       var qi = noHash.indexOf("?");
       this.search = qi >= 0 ? noHash.slice(qi) : "";
-      this.pathname = qi >= 0 ? noHash.slice(0, qi) : noHash;
+      var rawPath = qi >= 0 ? noHash.slice(0, qi) : noHash;
+      var segs = rawPath.split("/");
+      var normSegs = [];
+      for (var npi = 0; npi < segs.length; npi++) {
+        var seg = segs[npi];
+        if (seg === "." || (seg === "" && npi === 0)) continue;
+        if (seg === "..") {
+          if (normSegs.length > 0 && normSegs[normSegs.length - 1] !== "") normSegs.pop();
+        } else {
+          normSegs.push(seg);
+        }
+      }
+      if (rawPath.length > 1 && (rawPath.slice(-2) === "/." || rawPath.slice(-3) === "/..")) {
+        normSegs.push("");
+      }
+      this.pathname = "/" + normSegs.join("/");
       this.href = this.origin + this.pathname + this.search + this.hash;
       var urlSelf = this;
       this.searchParams = new g.URLSearchParams(this.search);
@@ -4170,9 +4190,10 @@ const WEB_API_SHIM: &str = r##"
   };
   if (typeof g.fetch !== "function") {
     g.fetch = function(input, init) {
-      var url = (typeof input === "string") ? input : (input && input.url ? String(input.url) : String(input));
+      var isReq = input && typeof input === "object" && typeof input.url === "string";
+      var url = (typeof input === "string") ? input : (isReq ? String(input.url) : String(input));
       var opts = init && typeof init === "object" ? init : {};
-      var method = opts.method ? String(opts.method).toUpperCase() : "GET";
+      var method = String(opts.method || (isReq && input.method) || "GET").toUpperCase();
       var ct = "";
       var hdrList = [];
       function pushHdr(k, v) {
@@ -4186,25 +4207,27 @@ const WEB_API_SHIM: &str = r##"
           hdrList.push([name, val]);
         }
       }
-      if (opts.headers && typeof opts.headers === "object") {
-        if (typeof opts.headers.forEach === "function") {
-          try { opts.headers.forEach(function(v, k) { pushHdr(k, v); }); } catch (_) {}
-        } else if (Array.isArray(opts.headers)) {
-          for (var hi = 0; hi < opts.headers.length; hi++) {
-            var pair = opts.headers[hi];
+      var rawHeaders = opts.headers || (isReq ? input.headers : null);
+      if (rawHeaders && typeof rawHeaders === "object") {
+        if (typeof rawHeaders.forEach === "function") {
+          try { rawHeaders.forEach(function(v, k) { pushHdr(k, v); }); } catch (_) {}
+        } else if (Array.isArray(rawHeaders)) {
+          for (var hi = 0; hi < rawHeaders.length; hi++) {
+            var pair = rawHeaders[hi];
             if (Array.isArray(pair) && pair.length >= 2) pushHdr(pair[0], pair[1]);
           }
         } else {
-          for (var hk in opts.headers) {
-            if (Object.prototype.hasOwnProperty.call(opts.headers, hk)) {
-              pushHdr(hk, opts.headers[hk]);
+          for (var hk in rawHeaders) {
+            if (Object.prototype.hasOwnProperty.call(rawHeaders, hk)) {
+              pushHdr(hk, rawHeaders[hk]);
             }
           }
         }
       }
       var hdrJson = "[]";
       try { if (hdrList.length > 0) hdrJson = JSON.stringify(hdrList); } catch (_) {}
-      var body = (opts.body !== undefined && opts.body !== null) ? String(opts.body) : "";
+      var rawBody = opts.body !== undefined ? opts.body : (isReq ? input.body : undefined);
+      var body = (rawBody !== undefined && rawBody !== null) ? String(rawBody) : "";
       return new Promise(function(resolve, reject) {
         var id = g.__featherRawFetch(url, method, ct, body, hdrJson);
         if (!id) { reject(new Error("fetch unavailable")); return; }
@@ -10141,5 +10164,40 @@ mod tests {
             )
             .expect("eval");
         assert_eq!(res, "\"true|true|true|true|42|X-FRAME|function\"");
+    }
+
+    #[test]
+    fn fetch_request_preserves_method_headers_body_and_url_normalizes_dots() {
+        let mut engine = BoaEngine::new();
+        let u = engine
+            .eval(
+                "[new URL('./chunk.js', 'https://ex.test/a/b/entry.js?x=1/2').href, \
+                  new URL('../up.js', 'https://ex.test/a/b/entry.js').href, \
+                  new URL('./x.js', 'https://ex.test').href].join('|')",
+            )
+            .expect("url");
+        assert_eq!(
+            u,
+            "\"https://ex.test/a/b/chunk.js|https://ex.test/a/up.js|https://ex.test/x.js\""
+        );
+        engine
+            .eval(
+                "var req = new Request('https://ex.test/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Same-Domain': '1' }, body: '{\"a\":1}' }); \
+                 fetch(req);",
+            )
+            .expect("fetch");
+        let reqs = engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain_fetches_up_to(4);
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].method, "POST");
+        assert_eq!(reqs[0].content_type.as_deref(), Some("application/json"));
+        assert_eq!(reqs[0].body, br#"{"a":1}"#);
+        assert!(reqs[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("x-same-domain") && v == "1"));
     }
 }
