@@ -10198,6 +10198,6 @@ mod tests {
         assert!(reqs[0]
             .headers
             .iter()
-            .any(|(k, v)| k == "X-Same-Domain" && v == "1" || k == "x-same-domain" && v == "1"));
+            .any(|(k, v)| k.eq_ignore_ascii_case("x-same-domain") && v == "1"));
     }
 }
