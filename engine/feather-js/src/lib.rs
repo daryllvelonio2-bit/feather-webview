@@ -2437,6 +2437,28 @@ const WEB_API_SHIM: &str = r##"
       dispatchEvent: function() { return true; }
     };
   }
+  if (!g.screen) {
+    g.screen = {
+      width: g.innerWidth || 393,
+      height: g.innerHeight || 852,
+      availWidth: g.innerWidth || 393,
+      availHeight: g.innerHeight || 852,
+      colorDepth: 24,
+      pixelDepth: 24,
+      orientation: {
+        type: "portrait-primary",
+        angle: 0,
+        lock: function() { return Promise.resolve(); },
+        unlock: function() {},
+        addEventListener: function() {},
+        removeEventListener: function() {},
+        dispatchEvent: function() { return true; }
+      },
+      addEventListener: function() {},
+      removeEventListener: function() {},
+      dispatchEvent: function() { return true; }
+    };
+  }
   if (!g.navigation) {
     g.navigation = {
       currentEntry: {
