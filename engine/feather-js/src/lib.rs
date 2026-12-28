@@ -3064,7 +3064,34 @@ const WEB_API_SHIM: &str = r##"
   if (!g.alert) g.alert = function() {};
   if (!g.confirm) g.confirm = function() { return false; };
   if (!g.prompt) g.prompt = function() { return null; };
-  if (!g.postMessage) g.postMessage = function() {};
+  if (!g.postMessage) {
+    g.postMessage = function(data, targetOrigin) {
+      var origin = (g.location && g.location.origin) ? g.location.origin : "";
+      if (typeof targetOrigin === "string" && targetOrigin !== "*" && targetOrigin !== "" && origin && targetOrigin !== origin) {
+        return;
+      }
+      g.setTimeout(function() {
+        var ev = {
+          type: "message",
+          data: data,
+          origin: origin,
+          source: g,
+          target: g,
+          currentTarget: g,
+          ports: [],
+          defaultPrevented: false,
+          preventDefault: function() { this.defaultPrevented = true; },
+          stopPropagation: function() {}
+        };
+        if (typeof g.onmessage === "function") {
+          try { g.onmessage.call(g, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e)); }
+        }
+        if (typeof g.__featherDispatchEvent === "function") {
+          g.__featherDispatchEvent("window", ev);
+        }
+      }, 0);
+    };
+  }
   if (!g.focus) g.focus = function() {};
   if (!g.blur) g.blur = function() {};
   if (!g.close) g.close = function() {};
@@ -3310,11 +3337,53 @@ const WEB_API_SHIM: &str = r##"
   }
   if (!g.MessageChannel) {
     g.MessageChannel = function MessageChannel() {
-      var mkPort = function() {
-        return { postMessage: function() {}, close: function() {}, start: function() {}, onmessage: null, addEventListener: function() {}, removeEventListener: function() {} };
+      var mkPort = function(getPeer) {
+        var listeners = [];
+        var closed = false;
+        var port = {
+          onmessage: null,
+          onmessageerror: null,
+          _closed: false,
+          postMessage: function(data) {
+            if (closed) return;
+            var peer = getPeer();
+            if (!peer || peer._closed) return;
+            g.setTimeout(function() {
+              if (closed || peer._closed) return;
+              var ev = {
+                type: "message",
+                data: data,
+                target: peer,
+                currentTarget: peer,
+                ports: [],
+                defaultPrevented: false,
+                preventDefault: function() { this.defaultPrevented = true; },
+                stopPropagation: function() {}
+              };
+              if (typeof peer.onmessage === "function") {
+                try { peer.onmessage.call(peer, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e)); }
+              }
+              peer.__dispatch(ev);
+            }, 0);
+          },
+          close: function() { closed = true; port._closed = true; },
+          start: function() {},
+          addEventListener: function(t, fn) { if (t === "message" && typeof fn === "function") listeners.push(fn); },
+          removeEventListener: function(t, fn) { if (t === "message") listeners = listeners.filter(function(f) { return f !== fn; }); },
+          __dispatch: function(ev) {
+            var list = listeners.slice();
+            for (var i = 0; i < list.length; i++) {
+              try { list[i].call(port, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e)); }
+            }
+          }
+        };
+        return port;
       };
-      this.port1 = mkPort();
-      this.port2 = mkPort();
+      var p1, p2;
+      p1 = mkPort(function() { return p2; });
+      p2 = mkPort(function() { return p1; });
+      this.port1 = p1;
+      this.port2 = p2;
     };
   }
   if (!g.Worker) {
@@ -9557,5 +9626,31 @@ mod tests {
             "class CtorBox { constructor() { const a = 10; let b = 32; this.v = a + b; } } globalThis.ctorVal = new CtorBox().v;",
         );
         assert_eq!(engine.eval("globalThis.ctorVal").expect("ctorVal"), "42");
+    }
+
+    #[test]
+    fn message_channel_and_window_post_message_deliver_async() {
+        let mut engine = BoaEngine::new();
+        engine
+            .eval(
+                "globalThis.msgs = []; \
+                 var ch = new MessageChannel(); \
+                 ch.port1.onmessage = function(ev) { globalThis.msgs.push('p1:' + ev.data); }; \
+                 ch.port1.addEventListener('message', function(ev) { globalThis.msgs.push('l1:' + ev.data); }); \
+                 ch.port2.postMessage('tick'); \
+                 window.addEventListener('message', function(ev) { globalThis.msgs.push('win:' + ev.data); }); \
+                 window.postMessage('hi', '*'); \
+                 var closedCh = new MessageChannel(); \
+                 closedCh.port1.onmessage = function() { globalThis.msgs.push('bad'); }; \
+                 closedCh.port1.close(); \
+                 closedCh.port2.postMessage('drop');",
+            )
+            .expect("eval");
+        assert_eq!(engine.eval("globalThis.msgs.length").expect("sync"), "0");
+        assert!(engine.run_event_loop_turn() >= 2);
+        assert_eq!(
+            engine.eval("globalThis.msgs.join('|')").expect("async"),
+            "\"p1:tick|l1:tick|win:hi\""
+        );
     }
 }
