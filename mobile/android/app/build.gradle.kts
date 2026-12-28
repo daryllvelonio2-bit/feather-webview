@@ -13,10 +13,9 @@ android {
         targetSdk = 35
         versionCode = 4
         versionName = "0.2.1"
-        // arm64-v8a only: physical Android devices (mobile-first,
-        // ADR-006). Verification runs on the physical handset via
-        // scrcpy virtual display; no emulator ABI is packaged.
-        ndk { abiFilters += listOf("arm64-v8a") }
+        // Package arm64-v8a for physical Android devices and x86_64 for
+        // local KVM emulator verification (e.g. Android Studio AVD).
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     buildTypes {
