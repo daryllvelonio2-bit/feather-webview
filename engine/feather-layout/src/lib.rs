@@ -2562,6 +2562,39 @@ fn layout_grid(
             shift_subtree(ch, dx, dy);
         }
     }
+    let num_rows = items.len().div_ceil(cols);
+    let explicit_row_h = if num_rows == 1 {
+        let eh = match parent_style.height {
+            Length::Auto | Length::NoneKw => 0.0,
+            other => len_px(
+                other,
+                parent_style.font_size,
+                viewport_h,
+                viewport_h,
+                viewport_w,
+            ),
+        };
+        let min_h = match parent_style.min_height {
+            Length::Auto | Length::NoneKw => 0.0,
+            other => len_px(
+                other,
+                parent_style.font_size,
+                viewport_h,
+                viewport_h,
+                viewport_w,
+            ),
+        };
+        let pad = paddings(parent_style, content_w, viewport_h, viewport_w);
+        let bd = border_widths(parent_style, content_w, viewport_h, viewport_w);
+        let raw = eh.max(min_h);
+        if parent_style.box_sizing == feather_css::BoxSizing::BorderBox {
+            (raw - pad.0 - pad.2 - bd.0 - bd.2).max(0.0)
+        } else {
+            raw.max(0.0)
+        }
+    } else {
+        0.0
+    };
     for chunk in items.chunks(cols) {
         let mut row_h = 0.0f32;
         let row_start = children.len();
@@ -2658,8 +2691,9 @@ fn layout_grid(
             align_items,
             feather_css::AlignItems::Center | feather_css::AlignItems::FlexEnd
         ) {
+            let align_row_h = row_h.max(explicit_row_h);
             for b in &mut children[row_start..] {
-                let v_free = row_h - b.rect.height;
+                let v_free = align_row_h - b.rect.height;
                 if v_free > 0.0 {
                     let dy = match align_items {
                         feather_css::AlignItems::Center => v_free * 0.5,
