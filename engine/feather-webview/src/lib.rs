@@ -4220,16 +4220,18 @@ impl WebView {
                 guard.drain_dynamic_css()
             };
             if !new_css.is_empty() {
+                let vw = self.css_viewport_width();
                 for chunk in new_css {
                     self.stylesheet_text.push('\n');
                     self.stylesheet_text.push_str(&chunk);
+                    let parsed = feather_css::parse_stylesheet_with_scheme_and_contrast(
+                        &chunk,
+                        vw,
+                        self.color_scheme,
+                        self.contrast_preference,
+                    );
+                    self.stylesheet_snapshot.merge(parsed);
                 }
-                self.stylesheet_snapshot = feather_css::parse_stylesheet_with_scheme_and_contrast(
-                    &self.stylesheet_text,
-                    self.css_viewport_width(),
-                    self.color_scheme,
-                    self.contrast_preference,
-                );
                 self.linked_layout.get_mut().take();
                 self.styles = feather_css::compute_styles(
                     &self.document,
@@ -4350,16 +4352,18 @@ impl WebView {
             (None, Vec::new())
         };
         if !new_css.is_empty() {
+            let vw = self.css_viewport_width();
             for chunk in new_css {
                 self.stylesheet_text.push('\n');
                 self.stylesheet_text.push_str(&chunk);
+                let parsed = feather_css::parse_stylesheet_with_scheme_and_contrast(
+                    &chunk,
+                    vw,
+                    self.color_scheme,
+                    self.contrast_preference,
+                );
+                self.stylesheet_snapshot.merge(parsed);
             }
-            self.stylesheet_snapshot = feather_css::parse_stylesheet_with_scheme_and_contrast(
-                &self.stylesheet_text,
-                self.css_viewport_width(),
-                self.color_scheme,
-                self.contrast_preference,
-            );
         }
         if let Some(mutated) = mutated {
             self.document = mutated;

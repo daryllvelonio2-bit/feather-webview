@@ -255,6 +255,15 @@ pub struct Stylesheet {
     pub keyframes: Vec<Keyframes>,
 }
 
+impl Stylesheet {
+    /// Append another parsed stylesheet's rules and keyframes in source
+    /// order without re-parsing the existing sheet.
+    pub fn merge(&mut self, mut other: Stylesheet) {
+        self.rules.append(&mut other.rules);
+        self.keyframes.append(&mut other.keyframes);
+    }
+}
+
 /// RGBA color (8-bit channels).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Color {
