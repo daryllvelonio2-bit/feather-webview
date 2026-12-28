@@ -1111,10 +1111,11 @@ impl BoaEngine {
         let context = boa_engine::Context::builder().build().ok();
         if let Some(context) = context {
             let mut context = context;
-            // Cap JS call recursion below the OS thread stack guard so
-            // deeply nested site scripts (e.g. Facebook) throw instead
-            // of triggering SIGSEGV.
-            context.runtime_limits_mut().set_recursion_limit(128);
+            // Cap JS call recursion below the OS thread stack guard (8 MB on
+            // Android main/feather-engine threads) so deeply nested site
+            // scripts throw instead of overflowing, while still allowing
+            // real-world RxJS/Angular/React call chains (~12 frames/step).
+            context.runtime_limits_mut().set_recursion_limit(384);
             install_dom(&mut context);
             Self {
                 context: Some(context),
@@ -9966,5 +9967,17 @@ mod tests {
             res,
             "\"https://example.com/p?a=1&b=2|2|1|x=9,x=8|https://cdn.test/a.js\""
         );
+    }
+
+    #[test]
+    fn recursion_limit_allows_200_frames_and_bounds_runaway() {
+        let mut engine = BoaEngine::new();
+        let ok = engine
+            .eval("function d(n) { return n <= 0 ? 0 : 1 + d(n - 1); } d(200);")
+            .expect("200-deep recursion should succeed");
+        assert_eq!(ok, "200");
+        assert!(engine
+            .eval("function inf() { return inf(); } inf();")
+            .is_err());
     }
 }
