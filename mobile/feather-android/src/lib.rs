@@ -93,6 +93,40 @@ fn install_panic_log_hook() {
 #[cfg(not(target_os = "android"))]
 fn install_panic_log_hook() {}
 
+#[cfg(target_os = "android")]
+fn install_system_fallback_fonts() {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // Load standard Android fallback fonts once so CJK, Arabic/Persian,
+        // Devanagari, Thai, and Hebrew render instead of tofu boxes.
+        let cjk_loaded = [
+            "/system/fonts/DroidSansChinese.ttf",
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+        ]
+        .iter()
+        .any(|path| {
+            std::fs::read(path)
+                .map(|bytes| feather_webview::register_fallback_font(&bytes))
+                .unwrap_or(false)
+        });
+        let _ = cjk_loaded;
+        for path in [
+            "/system/fonts/NotoNaskhArabic-Regular.ttf",
+            "/system/fonts/NotoSansDevanagari-Regular.otf",
+            "/system/fonts/NotoSansThai-Regular.ttf",
+            "/system/fonts/NotoSansHebrew-Regular.ttf",
+        ] {
+            if let Ok(bytes) = std::fs::read(path) {
+                let _ = feather_webview::register_fallback_font(&bytes);
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+fn install_system_fallback_fonts() {}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_feather_host_MainActivity_nativeCreate(
     mut env: JNIEnv<'_>,
@@ -101,6 +135,7 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeCreate(
     height: jint,
 ) -> jlong {
     install_panic_log_hook();
+    install_system_fallback_fonts();
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let size = (
             u32::try_from(width).unwrap_or(360),
