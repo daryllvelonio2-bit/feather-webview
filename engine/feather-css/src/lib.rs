@@ -1149,6 +1149,7 @@ pub struct ComputedStyle {
     pub justify_content: JustifyContent,
     /// `align-items`.
     pub align_items: AlignItems,
+    pub justify_items: AlignItems,
     /// `align-self`.
     pub align_self: AlignSelf,
     /// `flex-grow`.
@@ -1336,6 +1337,7 @@ impl Default for ComputedStyle {
             flex_wrap: FlexWrap::NoWrap,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
+            justify_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
             flex_grow: 0.0,
             flex_shrink: 1.0,
@@ -4850,6 +4852,20 @@ fn apply_declaration(
         "align-items" => {
             if let Some(a) = AlignItems::parse(value) {
                 style.align_items = a;
+            }
+        }
+        "justify-items" => {
+            if let Some(j) = AlignItems::parse(value) {
+                style.justify_items = j;
+            }
+        }
+        "place-items" => {
+            let mut toks = value.split_whitespace();
+            if let Some(first) = toks.next() {
+                if let Some(a) = AlignItems::parse(first) {
+                    style.align_items = a;
+                    style.justify_items = toks.next().and_then(AlignItems::parse).unwrap_or(a);
+                }
             }
         }
         "align-self" => {
