@@ -2731,10 +2731,81 @@ const WEB_API_SHIM: &str = r##"
   if (!g.scroll) g.scroll = function() {};
   if (!g.scrollTo) g.scrollTo = function() {};
   if (!g.scrollBy) g.scrollBy = function() {};
+  if (!g.alert) g.alert = function() {};
+  if (!g.confirm) g.confirm = function() { return false; };
+  if (!g.prompt) g.prompt = function() { return null; };
+  if (!g.postMessage) g.postMessage = function() {};
+  if (!g.focus) g.focus = function() {};
+  if (!g.blur) g.blur = function() {};
+  if (!g.close) g.close = function() {};
+  if (!g.open) g.open = function() { return null; };
+  if (!g.print) g.print = function() {};
+  if (!g.OfflineAudioContext) g.OfflineAudioContext = function OfflineAudioContext() {};
+  if (g.outerWidth === undefined) g.outerWidth = g.innerWidth || 393;
+  if (g.outerHeight === undefined) g.outerHeight = g.innerHeight || 852;
+  if (g.screenX === undefined) g.screenX = 0;
+  if (g.screenY === undefined) g.screenY = 0;
+  if (g.screenLeft === undefined) g.screenLeft = 0;
+  if (g.screenTop === undefined) g.screenTop = 0;
   if (g.scrollY === undefined) g.scrollY = 0;
   if (g.scrollX === undefined) g.scrollX = 0;
   if (g.pageYOffset === undefined) g.pageYOffset = 0;
   if (g.pageXOffset === undefined) g.pageXOffset = 0;
+  if (g.console) {
+    ["trace", "group", "groupEnd", "groupCollapsed", "time", "timeEnd", "dir", "table", "count"].forEach(function(m) {
+      if (typeof g.console[m] !== "function") g.console[m] = function() {};
+    });
+    if (typeof g.console.assert !== "function") {
+      g.console.assert = function(ok) {
+        if (!ok && g.console.error) g.console.error.apply(g.console, ["Assertion failed"].concat(Array.prototype.slice.call(arguments, 1)));
+      };
+    }
+  }
+  if (g.document) {
+    try {
+      if (!g.document.createComment) {
+        g.document.createComment = function(data) {
+          return {
+            nodeType: 8, nodeName: "#comment", data: String(data || ""),
+            textContent: String(data || ""), nodeValue: String(data || ""),
+            parentNode: null, nextSibling: null, previousSibling: null,
+            ownerDocument: g.document, remove: function() {}, cloneNode: function() { return g.document.createComment(data); }
+          };
+        };
+      }
+      if (!g.document.createEvent) {
+        g.document.createEvent = function() {
+          return {
+            type: "", bubbles: false, cancelable: false, defaultPrevented: false,
+            initEvent: function(t, b, c) { this.type = String(t || ""); this.bubbles = !!b; this.cancelable = !!c; },
+            initCustomEvent: function(t, b, c, d) { this.type = String(t || ""); this.bubbles = !!b; this.cancelable = !!c; this.detail = d; },
+            preventDefault: function() { this.defaultPrevented = true; },
+            stopPropagation: function() {},
+            stopImmediatePropagation: function() {}
+          };
+        };
+      }
+      if (!g.document.getElementsByName) {
+        g.document.getElementsByName = function(name) {
+          var want = String(name || "");
+          var out = [];
+          var all = g.document.getElementsByTagName ? g.document.getElementsByTagName("*") : [];
+          for (var i = 0; i < all.length; i++) {
+            if (all[i].getAttribute && all[i].getAttribute("name") === want) out.push(all[i]);
+          }
+          out.item = function(idx) { return (idx >= 0 && idx < out.length) ? out[idx] : null; };
+          return out;
+        };
+      }
+      if (!g.document.elementFromPoint) g.document.elementFromPoint = function() { return g.document.body || null; };
+      if (!g.document.elementsFromPoint) g.document.elementsFromPoint = function() { return g.document.body ? [g.document.body] : []; };
+      if (!g.document.adoptNode) g.document.adoptNode = function(n) { return n; };
+      if (!g.document.open) g.document.open = function() { return g.document; };
+      if (!g.document.close) g.document.close = function() {};
+      if (!g.document.write) g.document.write = function() {};
+      if (!g.document.writeln) g.document.writeln = function() {};
+    } catch (_) {}
+  }
   if (typeof g.Promise === "function" && !g.Promise.withResolvers) {
     g.Promise.withResolvers = function() {
       var resolve, reject;
@@ -5051,6 +5122,96 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         false,
         ctx,
     )?;
+    obj.set(
+        js_string!("setAttributeNS"),
+        native_fn(ctx, elem_set_attribute_ns, "setAttributeNS"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("getAttributeNS"),
+        native_fn(ctx, elem_get_attribute_ns, "getAttributeNS"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("hasAttributeNS"),
+        native_fn(ctx, elem_has_attribute_ns, "hasAttributeNS"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("removeAttributeNS"),
+        native_fn(ctx, elem_remove_attribute_ns, "removeAttributeNS"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("insertAdjacentElement"),
+        native_fn(ctx, elem_insert_adjacent_element, "insertAdjacentElement"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("insertAdjacentText"),
+        native_fn(ctx, elem_insert_adjacent_text, "insertAdjacentText"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("scroll"),
+        native_fn(ctx, elem_noop, "scroll"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("scrollTo"),
+        native_fn(ctx, elem_noop, "scrollTo"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("scrollBy"),
+        native_fn(ctx, elem_noop, "scrollBy"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("setPointerCapture"),
+        native_fn(ctx, elem_noop, "setPointerCapture"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("releasePointerCapture"),
+        native_fn(ctx, elem_noop, "releasePointerCapture"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("hasPointerCapture"),
+        native_fn(ctx, elem_return_false, "hasPointerCapture"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("checkVisibility"),
+        native_fn(ctx, elem_return_true, "checkVisibility"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("getAnimations"),
+        native_fn(ctx, elem_return_empty_array, "getAnimations"),
+        false,
+        ctx,
+    )?;
+    obj.set(
+        js_string!("animate"),
+        native_fn(ctx, elem_animate, "animate"),
+        false,
+        ctx,
+    )?;
     // childNodes is now a lazy accessor (avoids recursive Eager DOM
     // wrapper explosion on large pages like GitHub/ChatGPT).
     obj.set(
@@ -5303,6 +5464,156 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         ctx,
     )?;
     Ok(JsValue::from(obj))
+}
+
+fn elem_return_false(
+    _this: &JsValue,
+    _args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    Ok(JsValue::from(false))
+}
+
+fn elem_return_true(
+    _this: &JsValue,
+    _args: &[JsValue],
+    _ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    Ok(JsValue::from(true))
+}
+
+fn elem_return_empty_array(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
+        ctx,
+    )))
+}
+
+fn elem_animate(
+    _this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let finished = boa_engine::object::builtins::JsPromise::resolve(JsValue::undefined(), ctx);
+    let anim = ObjectInitializer::new(ctx)
+        .property(
+            js_string!("finished"),
+            JsValue::from(finished),
+            Attribute::READONLY,
+        )
+        .function(native_fn_ptr(elem_noop), js_string!("cancel"), 0)
+        .function(native_fn_ptr(elem_noop), js_string!("play"), 0)
+        .function(native_fn_ptr(elem_noop), js_string!("pause"), 0)
+        .function(native_fn_ptr(elem_noop), js_string!("finish"), 0)
+        .function(native_fn_ptr(elem_noop), js_string!("addEventListener"), 2)
+        .function(
+            native_fn_ptr(elem_noop),
+            js_string!("removeEventListener"),
+            2,
+        )
+        .build();
+    Ok(JsValue::from(anim))
+}
+
+fn native_fn_ptr(
+    f: fn(&JsValue, &[JsValue], &mut boa_engine::Context) -> JsResult<JsValue>,
+) -> NativeFunction {
+    NativeFunction::from_fn_ptr(f)
+}
+
+fn elem_get_attribute_ns(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(name) = args.get(1) else {
+        return Ok(JsValue::null());
+    };
+    elem_get_attribute(this, std::slice::from_ref(name), ctx)
+}
+
+fn elem_set_attribute_ns(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    if args.len() < 3 {
+        return Ok(JsValue::undefined());
+    }
+    elem_set_attribute(this, &args[1..3], ctx)
+}
+
+fn elem_has_attribute_ns(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(name) = args.get(1) else {
+        return Ok(JsValue::from(false));
+    };
+    elem_has_attribute(this, std::slice::from_ref(name), ctx)
+}
+
+fn elem_remove_attribute_ns(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(name) = args.get(1) else {
+        return Ok(JsValue::undefined());
+    };
+    elem_remove_attribute(this, std::slice::from_ref(name), ctx)
+}
+
+fn elem_insert_adjacent_element(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(pos) = arg_string(args, 0).map(|s| s.to_ascii_lowercase()) else {
+        return Ok(JsValue::null());
+    };
+    let Some(target) = args.get(1).cloned() else {
+        return Ok(JsValue::null());
+    };
+    match pos.as_str() {
+        "beforebegin" => elem_before(this, std::slice::from_ref(&target), ctx)?,
+        "afterend" => elem_after(this, std::slice::from_ref(&target), ctx)?,
+        "afterbegin" => elem_prepend(this, std::slice::from_ref(&target), ctx)?,
+        "beforeend" => elem_append_child(this, std::slice::from_ref(&target), ctx)?,
+        _ => return Ok(JsValue::null()),
+    };
+    Ok(target)
+}
+
+fn elem_insert_adjacent_text(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(pos) = arg_string(args, 0).map(|s| s.to_ascii_lowercase()) else {
+        return Ok(JsValue::undefined());
+    };
+    let text = arg_dom_string(args, 1, ctx);
+    let node_id = with_bridge(|bridge| {
+        bridge.with_document(|d| d.append_child(d.document_node(), NodeData::Text(text)))
+    })
+    .and_then(Result::ok);
+    let Some(tid) = node_id else {
+        return Ok(JsValue::undefined());
+    };
+    let tval = element_value(ctx, tid)?;
+    let _ = match pos.as_str() {
+        "beforebegin" => elem_before(this, std::slice::from_ref(&tval), ctx),
+        "afterend" => elem_after(this, std::slice::from_ref(&tval), ctx),
+        "afterbegin" => elem_prepend(this, std::slice::from_ref(&tval), ctx),
+        "beforeend" => elem_append_child(this, std::slice::from_ref(&tval), ctx),
+        _ => return Ok(JsValue::undefined()),
+    };
+    Ok(JsValue::undefined())
 }
 
 fn elem_get_attribute(
@@ -8615,6 +8926,33 @@ mod tests {
         assert_eq!(
             res,
             "\"a|https://ex.test|https://img.test/x.png|42|true|false|true|true|20|true|2|three|three,two|true\""
+        );
+    }
+
+    #[test]
+    fn missing_web_methods_comment_event_and_ns_attrs() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        doc.append_element(body, "div", vec![("id".into(), "host".into())])
+            .expect("div");
+        engine.bridge().lock().unwrap().set_document(doc);
+        let res = engine
+            .eval(
+                "var d = document.getElementById('host'); \
+                 var c = document.createComment('x'); \
+                 var ev = document.createEvent('Event'); ev.initEvent('custom', true, true); \
+                 d.setAttributeNS('http://www.w3.org/1999/xlink', 'role', 'main'); \
+                 var s = document.createElement('span'); \
+                 d.insertAdjacentElement('beforeend', s); \
+                 [c.nodeType, ev.type, d.getAttributeNS('', 'role'), d.hasAttributeNS('', 'role'), d.children.length, typeof d.animate, typeof d.checkVisibility, d.checkVisibility(), typeof window.postMessage, typeof window.alert, window.outerWidth > 0, document.getElementsByName('missing').length].join(':')",
+            )
+            .expect("eval");
+        assert_eq!(
+            res,
+            "\"8:custom:main:true:1:function:function:true:function:function:true:0\""
         );
     }
 }
