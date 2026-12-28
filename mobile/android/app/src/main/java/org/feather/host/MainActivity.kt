@@ -1851,12 +1851,12 @@ class MainActivity : Activity() {
             val right = left + rw * zoom
             val bottom = top + rh * zoom
             if (cur > 0.5f) {
-                fill.color = Color.parseColor("#FF8A00")
-                stroke.color = Color.parseColor("#B35A00")
+                fill.color = Color.parseColor("#88FF8A00")
+                stroke.color = Color.parseColor("#CCB35A00")
                 canvas.drawRect(left, top, right, bottom, fill)
                 canvas.drawRect(left, top, right, bottom, stroke)
             } else {
-                fill.color = Color.parseColor("#FFE08A")
+                fill.color = Color.parseColor("#88FFE08A")
                 canvas.drawRect(left, top, right, bottom, fill)
             }
         }

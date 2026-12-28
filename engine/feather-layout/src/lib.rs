@@ -2388,13 +2388,83 @@ fn layout_grid(
     )
     .max(0.0);
     let total_gap = col_gap * cols.saturating_sub(1) as f32;
-    let col_w = ((content_w - total_gap) / cols as f32).max(1.0);
+    let avail_w = (content_w - total_gap).max(0.0);
+    let tracks = &parent_style.grid_template_columns;
+    let non_uniform = tracks.len() >= cols
+        && tracks[..cols]
+            .iter()
+            .any(|t| !matches!(t, feather_css::GridTrack::Fr(f) if *f == 1.0));
+    let col_widths: Vec<f32> = if non_uniform {
+        let mut widths = vec![0.0f32; cols];
+        let mut fixed_sum = 0.0f32;
+        let mut fr_sum = 0.0f32;
+        for (j, tr) in tracks[..cols].iter().enumerate() {
+            match *tr {
+                feather_css::GridTrack::Fixed(len) => {
+                    let w = len_px(
+                        len,
+                        parent_style.font_size,
+                        content_w,
+                        viewport_h,
+                        viewport_w,
+                    )
+                    .max(0.0);
+                    widths[j] = w;
+                    fixed_sum += w;
+                }
+                feather_css::GridTrack::Auto => {
+                    let mut max_intr = 0.0f32;
+                    for chunk in items.chunks(cols) {
+                        if let Some(&cid) = chunk.get(j) {
+                            let default_style = ComputedStyle::default();
+                            let cstyle = styles.get(&cid).unwrap_or(&default_style);
+                            let cw = if let Some(ew) =
+                                explicit_content_width(cstyle, content_w, viewport_h, viewport_w)
+                            {
+                                ew
+                            } else {
+                                intrinsic_content_width(doc, styles, cid, cstyle)
+                            };
+                            let cp = paddings(cstyle, content_w, viewport_h, viewport_w);
+                            let cb = border_widths(cstyle, content_w, viewport_h, viewport_w);
+                            let cm = margins(cstyle, content_w, viewport_h, viewport_w);
+                            max_intr = max_intr.max(cw + cp.3 + cp.1 + cb.3 + cb.1 + cm.3 + cm.1);
+                        }
+                    }
+                    let w = max_intr.clamp(0.0, content_w);
+                    widths[j] = w;
+                    fixed_sum += w;
+                }
+                feather_css::GridTrack::Fr(f) => {
+                    fr_sum += f.max(0.0);
+                }
+            }
+        }
+        let free = (avail_w - fixed_sum).max(0.0);
+        if fr_sum > 0.0 {
+            for (j, tr) in tracks[..cols].iter().enumerate() {
+                if let feather_css::GridTrack::Fr(f) = *tr {
+                    widths[j] = (free * (f.max(0.0) / fr_sum)).max(1.0);
+                }
+            }
+        }
+        widths
+    } else {
+        vec![(avail_w / cols as f32).max(1.0); cols]
+    };
+    let mut col_x = Vec::with_capacity(cols);
+    let mut cx = content_x;
+    for &cw in &col_widths {
+        col_x.push(cx);
+        cx += cw + col_gap;
+    }
     let mut y = content_y;
     let line_h = feather_text::line_height_px(parent_style.font_size, parent_style.line_height);
     for chunk in items.chunks(cols) {
         let mut row_h = 0.0f32;
         for (idx, &cid) in chunk.iter().enumerate() {
-            let x = content_x + idx as f32 * (col_w + col_gap);
+            let x = col_x[idx];
+            let col_w = col_widths[idx].max(1.0);
             if let Ok(node) = doc.node(cid) {
                 if let NodeData::Text(raw) = &node.data {
                     let trimmed = raw.trim();
@@ -3884,6 +3954,21 @@ mod tests {
             (bx.rect.x - expected_x).abs() < 0.5,
             "margin: 0 auto should center at x={expected_x}, got {}",
             bx.rect.x
+        );
+    }
+
+    #[test]
+    fn grid_auto_1fr_auto_gives_header_buttons_full_width() {
+        let (doc, lay) = build(
+            "<header class=h><button class=menu></button><div class=mid></div><div class=acts><span class=a>Open app</span><span class=b>Log in</span></div></header>",
+            "body { margin: 0; } .h { display: grid; grid-template-columns: auto 1fr auto; width: 393px; } .menu { width: 44px; height: 44px; } .acts { display: flex; } .a { width: 80px; } .b { width: 65px; }",
+        );
+        let hdr = find(&lay.root, "header", &doc).expect("header");
+        let acts = &hdr.children[2];
+        assert!(
+            acts.rect.width >= 140.0,
+            "auto right grid column should not be crushed to 131px, got {}",
+            acts.rect.width
         );
     }
 }
