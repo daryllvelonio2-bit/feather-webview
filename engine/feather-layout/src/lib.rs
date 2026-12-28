@@ -796,6 +796,46 @@ fn ancestor_group_hidden(
     false
 }
 
+/// True when text from node `id` must not paint because it is
+/// lifted out of a hidden context by layout (block direct-text
+/// runs, grid bare-text items, flex anonymous items): any
+/// ancestor group kill — `opacity: 0`, or `text-indent <= -500px`
+/// (the off-screen-text idiom) — or effectively-hidden
+/// `visibility`. Per CSS2.1, `visibility` is inherited but
+/// overridable: the nearest styled ancestor decides, so a
+/// `visibility: visible` descendant inside a `hidden` ancestor
+/// still paints (unlike opacity groups, which kill regardless).
+/// The cascade stores the inherited computed value per element,
+/// so walking bottom-up the first node WITH a style entry
+/// decides visibility; opacity/indent keep walking to the root.
+fn ancestor_text_hidden(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    id: NodeId,
+) -> bool {
+    let mut cur: Option<NodeId> = Some(id);
+    let mut visibility_hidden = false;
+    let mut visibility_decided = false;
+    let mut depth = 0usize;
+    while let Some(nid) = cur {
+        if let Some(s) = styles.get(&nid) {
+            if s.opacity <= 0.0 || matches!(s.text_indent, Length::Px(v) if v <= -500.0) {
+                return true;
+            }
+            if !visibility_decided {
+                visibility_hidden = !visibility_visible(s);
+                visibility_decided = true;
+            }
+        }
+        cur = doc.parent_of(nid);
+        depth += 1;
+        if depth > 128 {
+            break;
+        }
+    }
+    visibility_hidden
+}
+
 fn visibility_visible(style: &ComputedStyle) -> bool {
     !style.visibility.eq_ignore_ascii_case("hidden")
 }
@@ -1447,10 +1487,12 @@ fn layout_block_children(
             return;
         }
         // Closeout7: lifted inline runs carry the contributing
-        // node's id. If that node sits inside an opacity:0 group
-        // (closed dropdown/menu), the run must not paint — layout
-        // lifted it, so paint ancestry no longer protects it.
-        if node.is_some_and(|n| ancestor_group_hidden(doc, styles, n)) {
+        // node's id. If that node sits inside a hidden group
+        // (opacity:0 closed dropdown/menu, or effectively-hidden
+        // visibility / off-screen text), the run must not paint —
+        // layout lifted it, so paint ancestry no longer protects
+        // it.
+        if node.is_some_and(|n| ancestor_text_hidden(doc, styles, n)) {
             text.clear();
             *node = None;
             return;
@@ -1629,6 +1671,13 @@ fn layout_block_children(
         match &child.data {
             NodeData::Text(text) => {
                 if matches!(parent_style.text_indent, Length::Px(v) if v <= -500.0) {
+                    continue;
+                }
+                // Hidden-context lift: bare text inside an
+                // effectively-hidden ancestor (visibility:hidden
+                // without re-show, opacity:0 group, or off-screen
+                // text-indent) must not enter the parent's run.
+                if ancestor_text_hidden(doc, styles, child_id) {
                     continue;
                 }
                 if inline_node.is_none() {
@@ -2611,6 +2660,13 @@ fn layout_grid(
             let col_w = col_widths[idx].max(1.0);
             if let Ok(node) = doc.node(cid) {
                 if let NodeData::Text(raw) = &node.data {
+                    // Hidden-context lift: bare grid text under an
+                    // effectively-hidden ancestor must not emit a
+                    // visible Text box (parent style alone decides
+                    // nothing here).
+                    if ancestor_text_hidden(doc, styles, cid) {
+                        continue;
+                    }
                     let trimmed = raw.trim();
                     let w = feather_text::measure_text(
                         trimmed,
@@ -2855,6 +2911,12 @@ fn layout_flex(
             // (Spliced display:contents text lands here too.)
             let trimmed = raw.trim();
             if trimmed.is_empty() {
+                continue;
+            }
+            // Hidden-context lift: anonymous flex text under an
+            // effectively-hidden ancestor must not become an item
+            // (flex_text_box only consults the parent style).
+            if ancestor_text_hidden(doc, styles, child_id) {
                 continue;
             }
             let item_style: &ComputedStyle = parent_style;
@@ -3648,6 +3710,106 @@ mod tests {
         assert!(all
             .iter()
             .any(|l| l.contains("VisiblePara") && l.contains("vis=true")));
+    }
+
+    #[test]
+    fn hidden_header_direct_text_does_not_lift() {
+        // GitHub device residual (926ca69): header button labels
+        // ("Navigation Menu", "Sign in") inside a visually-hidden
+        // (visibility:hidden, no re-show) wrapper emitted as
+        // visible in-flow text via the block direct-text arm.
+        // ancestor_text_hidden must suppress the lifted run,
+        // while plain visible header text still paints.
+        let html = "<header><div class=vh><button>Navigation Menu</button><a>Sign in</a></div><span>HomeLabel</span></header><p>VisiblePara</p>";
+        let css = ".vh { visibility: hidden; } p { margin: 0; }";
+        let (_doc, lay) = build(html, css);
+        fn texts(b: &LayoutBox, out: &mut Vec<String>) {
+            if b.kind == BoxKind::Text {
+                out.push(format!("{}|vis={}|op={}", b.text, b.visible, b.opacity));
+            }
+            for c in &b.children {
+                texts(c, out);
+            }
+        }
+        let mut all = Vec::new();
+        texts(&lay.root, &mut all);
+        for secret in ["Navigation Menu", "Sign in"] {
+            assert!(
+                !all.iter()
+                    .any(|l| l.contains(secret) && l.contains("vis=true")),
+                "hidden header text painted visible: {secret} in {all:?}"
+            );
+        }
+        assert!(all
+            .iter()
+            .any(|l| l.contains("HomeLabel") && l.contains("vis=true")));
+        assert!(all
+            .iter()
+            .any(|l| l.contains("VisiblePara") && l.contains("vis=true")));
+    }
+
+    #[test]
+    fn flex_anonymous_text_under_hidden_ancestor_suppressed() {
+        // Flex anonymous items consulted only the parent style:
+        // bare text under a visibility:hidden ancestor emitted a
+        // visible box. The item-creation gate must drop it, while
+        // a visibility:visible re-show descendant still paints
+        // (CSS2.1 override) and sibling visible text is kept.
+        let html = "<div class=hid><div class=row>FlexSecret</div></div><div class=row><span class=reshow>ReshowWord</span>FlexVisible</div>";
+        let css =
+            ".hid { visibility: hidden; } .row { display: flex; } .reshow { visibility: visible; }";
+        let (_doc, lay) = build(html, css);
+        fn texts(b: &LayoutBox, out: &mut Vec<String>) {
+            if b.kind == BoxKind::Text {
+                out.push(format!("{}|vis={}|op={}", b.text, b.visible, b.opacity));
+            }
+            for c in &b.children {
+                texts(c, out);
+            }
+        }
+        let mut all = Vec::new();
+        texts(&lay.root, &mut all);
+        assert!(
+            !all.iter()
+                .any(|l| l.contains("FlexSecret") && l.contains("vis=true")),
+            "flex hidden-ancestor text painted visible: {all:?}"
+        );
+        assert!(all
+            .iter()
+            .any(|l| l.contains("FlexVisible") && l.contains("vis=true")));
+        assert!(all
+            .iter()
+            .any(|l| l.contains("ReshowWord") && l.contains("vis=true")));
+    }
+
+    #[test]
+    fn grid_bare_text_under_hidden_ancestor_suppressed() {
+        // Grid bare-text emitter used parent_style only; text
+        // under a visibility:hidden ancestor emitted visible.
+        // The emitter gate must drop it; visible grid text in a
+        // sibling grid still emits.
+        let html =
+            "<div class=hid><div class=g>GridSecret</div></div><div class=g>GridVisible</div>";
+        let css = ".hid { visibility: hidden; } .g { display: grid; }";
+        let (_doc, lay) = build(html, css);
+        fn texts(b: &LayoutBox, out: &mut Vec<String>) {
+            if b.kind == BoxKind::Text {
+                out.push(format!("{}|vis={}|op={}", b.text, b.visible, b.opacity));
+            }
+            for c in &b.children {
+                texts(c, out);
+            }
+        }
+        let mut all = Vec::new();
+        texts(&lay.root, &mut all);
+        assert!(
+            !all.iter()
+                .any(|l| l.contains("GridSecret") && l.contains("vis=true")),
+            "grid hidden-ancestor text painted visible: {all:?}"
+        );
+        assert!(all
+            .iter()
+            .any(|l| l.contains("GridVisible") && l.contains("vis=true")));
     }
 
     #[test]
