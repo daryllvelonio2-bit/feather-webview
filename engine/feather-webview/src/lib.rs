@@ -7267,6 +7267,8 @@ fn collect_images_into(
         candidates.into_iter().next().map(|(u, _)| u)
     }
 
+    #[cfg(not(feature = "net"))]
+    let _ = (loader, https_only);
     let mut gathered: Vec<(feather_dom::NodeId, String)> = Vec::new();
     walk_gather(
         doc,
@@ -7364,7 +7366,24 @@ fn collect_images_into(
         if starts_with_ignore_case(s, "http://") || starts_with_ignore_case(s, "https://") {
             Some(s.to_string())
         } else {
-            resolve_resource(base_url, s)
+            #[cfg(feature = "net")]
+            {
+                resolve_resource(base_url, s)
+            }
+            #[cfg(not(feature = "net"))]
+            {
+                if let Some(rest) = s.strip_prefix('/') {
+                    if let Some(scheme_end) = base_url.find("://") {
+                        let after_scheme = &base_url[scheme_end + 3..];
+                        let origin_len = after_scheme.find('/').unwrap_or(after_scheme.len());
+                        return Some(format!(
+                            "{}/{rest}",
+                            &base_url[..scheme_end + 3 + origin_len]
+                        ));
+                    }
+                }
+                Some(s.to_string())
+            }
         }
     }
     fn gather_use_sprite_urls(
@@ -9100,10 +9119,8 @@ mod tests {
                 Some("https://example.test/"),
             )
             .expect("load");
-        webview
-            .svg_sprites
-            .insert("https://example.test/assets/icons.svg".to_string(), parsed);
-        webview.attempted_media.clear();
+        let mut sprites = HashMap::new();
+        sprites.insert("https://example.test/assets/icons.svg".to_string(), parsed);
         let mut styles = webview.styles.clone();
         let mut imgs = HashMap::new();
         let mut attempted = HashMap::new();
@@ -9117,7 +9134,7 @@ mod tests {
             393.0,
             &mut imgs,
             &mut attempted,
-            &mut webview.svg_sprites,
+            &mut sprites,
         );
         assert!(added >= 2, "expected both ext and local SVG icons decoded");
         let ext_has_ink = imgs.values().any(|img| {
