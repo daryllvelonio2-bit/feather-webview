@@ -2330,6 +2330,10 @@ pub struct WebView {
     styles: std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
     /// Decoded `<img>` sources keyed by node id (A7, data: URIs).
     images: HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
+    /// Cached external SVG sprite sheets keyed by absolute URL.
+    svg_sprites: HashMap<String, HashMap<String, SvgSpriteEntry>>,
+    /// Signature hashes of media nodes already attempted for the current DOM.
+    attempted_media: HashMap<feather_dom::NodeId, u64>,
     /// Phone-size viewport cap in CSS px (0 = uncapped); Android/compact
     /// hosts set this at construction (M1: mobile form factor first).
     max_viewport_css_w: u32,
@@ -2484,6 +2488,8 @@ impl WebView {
             document: feather_dom::Document::new(),
             styles: std::collections::HashMap::new(),
             images: HashMap::new(),
+            svg_sprites: HashMap::new(),
+            attempted_media: HashMap::new(),
             max_viewport_css_w: 0,
             linked_layout: std::cell::RefCell::new(None),
             density: 1.0,
@@ -3085,12 +3091,15 @@ impl WebView {
         // same styles) and before layout/paint. Scale 1.0 + floor 0
         // is a byte-identical no-op.
         apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
+        self.svg_sprites.clear();
+        self.attempted_media.clear();
         self.images = {
             #[cfg(feature = "net")]
             {
                 let viewport_w = self.css_viewport_width() as f32;
                 let loader_slot = self.loader.as_mut();
-                collect_images(
+                let mut imgs = HashMap::new();
+                collect_images_into(
                     &doc,
                     &mut self.styles,
                     &url,
@@ -3098,12 +3107,17 @@ impl WebView {
                     self.https_only,
                     &self.protocol_handlers,
                     viewport_w,
-                )
+                    &mut imgs,
+                    &mut self.attempted_media,
+                    &mut self.svg_sprites,
+                );
+                imgs
             }
             #[cfg(not(feature = "net"))]
             {
                 let viewport_w = self.css_viewport_width() as f32;
-                collect_images(
+                let mut imgs = HashMap::new();
+                collect_images_into(
                     &doc,
                     &mut self.styles,
                     &url,
@@ -3111,7 +3125,11 @@ impl WebView {
                     self.https_only,
                     &self.protocol_handlers,
                     viewport_w,
-                )
+                    &mut imgs,
+                    &mut self.attempted_media,
+                    &mut self.svg_sprites,
+                );
+                imgs
             }
         };
         // A new document starts scrolled to the top.
@@ -3718,11 +3736,13 @@ impl WebView {
                 // arena (`clone_without_listeners()`) for a
                 // read-only walk — `collect_images` only reads the
                 // document and mutates the disjoint `styles` map.
+                self.attempted_media.clear();
                 #[cfg(feature = "net")]
                 {
                     let viewport_w = self.css_viewport_width() as f32;
                     let loader_slot = self.loader.as_mut();
-                    self.images = collect_images(
+                    let mut imgs = HashMap::new();
+                    collect_images_into(
                         &self.document,
                         &mut self.styles,
                         &url,
@@ -3730,12 +3750,17 @@ impl WebView {
                         self.https_only,
                         &self.protocol_handlers,
                         viewport_w,
+                        &mut imgs,
+                        &mut self.attempted_media,
+                        &mut self.svg_sprites,
                     );
+                    self.images = imgs;
                 }
                 #[cfg(not(feature = "net"))]
                 {
                     let viewport_w = self.css_viewport_width() as f32;
-                    self.images = collect_images(
+                    let mut imgs = HashMap::new();
+                    collect_images_into(
                         &self.document,
                         &mut self.styles,
                         &url,
@@ -3743,7 +3768,11 @@ impl WebView {
                         self.https_only,
                         &self.protocol_handlers,
                         viewport_w,
+                        &mut imgs,
+                        &mut self.attempted_media,
+                        &mut self.svg_sprites,
                     );
+                    self.images = imgs;
                 }
                 // Lane-60 follow-up fix: `self.document` now holds
                 // the adopted (script-mutated) document. The tail
@@ -3938,6 +3967,7 @@ impl WebView {
                 );
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
                 apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
+                self.refresh_dynamic_images();
             }
             // E2: invokes queued by timer scripts (incl. IPC result
             // deliveries) forward/reject here; answer deliveries ride
@@ -3970,6 +4000,7 @@ impl WebView {
                 );
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
                 apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
+                self.refresh_dynamic_images();
             }
             self.drain_pending_fetches();
             self.drain_ipc_invokes();
@@ -4376,8 +4407,39 @@ impl WebView {
                 feather_css::compute_styles(&self.document, &self.stylesheet_snapshot, self.size.0);
             apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
             apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
+            self.refresh_dynamic_images();
         }
         self.drain_console_events();
+    }
+
+    /// Incrementally fetch/decode any newly inserted or modified `<img>`,
+    /// `<picture>`, CSS `background-image`, or inline `<svg>` nodes after
+    /// JS mutates the DOM. Nodes already attempted with the same signature
+    /// hash are skipped so unchanged pages incur zero extra fetches.
+    #[cfg(feature = "js")]
+    fn refresh_dynamic_images(&mut self) {
+        let url = self.current_url.clone().unwrap_or_default();
+        let viewport_w = self.css_viewport_width() as f32;
+        #[cfg(feature = "net")]
+        let loader_slot = self.loader.as_mut();
+        #[cfg(not(feature = "net"))]
+        let loader_slot: ImageLoader<'_> = None;
+        let added = collect_images_into(
+            &self.document,
+            &mut self.styles,
+            &url,
+            loader_slot,
+            self.https_only,
+            &self.protocol_handlers,
+            viewport_w,
+            &mut self.images,
+            &mut self.attempted_media,
+            &mut self.svg_sprites,
+        );
+        if added > 0 {
+            apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
+            self.linked_layout.get_mut().take();
+        }
     }
 
     #[cfg(not(feature = "js"))]
@@ -5860,11 +5922,13 @@ impl WebView {
             feather_css::compute_styles(&self.document, &self.stylesheet_snapshot, self.size.0);
         apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
         let url = self.current_url.clone().unwrap_or_default();
+        self.attempted_media.clear();
         #[cfg(feature = "net")]
         {
             let viewport_w = self.css_viewport_width() as f32;
             let loader_slot = self.loader.as_mut();
-            self.images = collect_images(
+            let mut imgs = HashMap::new();
+            collect_images_into(
                 &self.document,
                 &mut self.styles,
                 &url,
@@ -5872,13 +5936,18 @@ impl WebView {
                 self.https_only,
                 &self.protocol_handlers,
                 viewport_w,
+                &mut imgs,
+                &mut self.attempted_media,
+                &mut self.svg_sprites,
             );
+            self.images = imgs;
         }
         self.linked_layout.get_mut().take();
         #[cfg(not(feature = "net"))]
         {
             let viewport_w = self.css_viewport_width() as f32;
-            self.images = collect_images(
+            let mut imgs = HashMap::new();
+            collect_images_into(
                 &self.document,
                 &mut self.styles,
                 &url,
@@ -5886,7 +5955,11 @@ impl WebView {
                 self.https_only,
                 &self.protocol_handlers,
                 viewport_w,
+                &mut imgs,
+                &mut self.attempted_media,
+                &mut self.svg_sprites,
             );
+            self.images = imgs;
         }
     }
 
@@ -6664,7 +6737,259 @@ type ImageLoader<'a> = Option<&'a mut feather_net::Loader>;
 #[cfg(not(feature = "net"))]
 type ImageLoader<'a> = Option<&'a mut ()>;
 
-fn collect_images(
+#[derive(Clone, Debug)]
+struct SvgSpriteEntry {
+    view_box: Option<String>,
+    inner_xml: String,
+}
+
+fn fnv_hash_str(seed: u64, s: &str) -> u64 {
+    let mut h = seed;
+    for b in s.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn media_src_signature(src: &str) -> u64 {
+    fnv_hash_str(0xcbf2_9ce4_8422_2325, src.trim())
+}
+
+fn svg_node_signature(doc: &feather_dom::Document, id: feather_dom::NodeId) -> u64 {
+    fn walk(doc: &feather_dom::Document, id: feather_dom::NodeId, h: &mut u64, depth: usize) {
+        if depth > 12 {
+            return;
+        }
+        *h = fnv_hash_str(*h, doc.tag_name(id));
+        if doc.tag_name(id).eq_ignore_ascii_case("use") {
+            if let Some(href) = use_href_of(doc, id) {
+                *h = fnv_hash_str(*h, href);
+            }
+        }
+        let children = doc.children_of(id);
+        *h = h.wrapping_mul(0x0100_0000_01b3) ^ (children.len() as u64);
+        for &c in children {
+            walk(doc, c, h, depth + 1);
+        }
+    }
+    let mut h = 0xcbf2_9ce4_8422_2325u64 ^ 0x5356_4731;
+    if let Some(w) = doc.get_attr(id, "width") {
+        h = fnv_hash_str(h, w);
+    }
+    if let Some(ht) = doc.get_attr(id, "height") {
+        h = fnv_hash_str(h, ht);
+    }
+    if let Some(vb) = doc.get_attr(id, "viewbox") {
+        h = fnv_hash_str(h, vb);
+    }
+    walk(doc, id, &mut h, 0);
+    h
+}
+
+fn use_href_of(doc: &feather_dom::Document, id: feather_dom::NodeId) -> Option<&str> {
+    doc.get_attr(id, "href")
+        .or_else(|| doc.get_attr(id, "xlink:href"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn split_use_href(href: &str) -> (Option<&str>, &str) {
+    if let Some(frag) = href.strip_prefix('#') {
+        (None, frag)
+    } else if let Some((url, frag)) = href.split_once('#') {
+        (Some(url).filter(|u| !u.is_empty()), frag)
+    } else {
+        (None, "")
+    }
+}
+
+fn extract_xml_attr(tag_head: &str, attr_name: &str) -> Option<String> {
+    let bytes = tag_head.as_bytes();
+    let needle = attr_name.as_bytes();
+    let mut i = 0usize;
+    while i + needle.len() < bytes.len() {
+        let prev_is_ws = i > 0 && bytes[i - 1].is_ascii_whitespace();
+        if prev_is_ws && bytes[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            let mut j = i + needle.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                    let quote = bytes[j];
+                    let start = j + 1;
+                    if let Some(rel_end) = bytes[start..].iter().position(|&b| b == quote) {
+                        return Some(tag_head[start..start + rel_end].to_string());
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_svg_elements_by_tag(
+    svg_xml: &str,
+    tag: &str,
+    out: &mut HashMap<String, SvgSpriteEntry>,
+) {
+    let bytes = svg_xml.as_bytes();
+    let tbytes = tag.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let Some(rel_lt) = bytes[pos..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+        let lt = pos + rel_lt;
+        let after = lt + 1;
+        if after + tbytes.len() > bytes.len() {
+            break;
+        }
+        let next_ok = after + tbytes.len() == bytes.len()
+            || matches!(
+                bytes[after + tbytes.len()],
+                b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'
+            );
+        if !bytes[after..after + tbytes.len()].eq_ignore_ascii_case(tbytes) || !next_ok {
+            pos = after;
+            continue;
+        }
+        let Some(rel_gt) = bytes[after..].iter().position(|&b| b == b'>') else {
+            break;
+        };
+        let gt = after + rel_gt;
+        let head = &svg_xml[after..gt];
+        let self_closing = head.trim_end().ends_with('/');
+        if self_closing {
+            pos = gt + 1;
+            continue;
+        }
+        let id = extract_xml_attr(head, "id").filter(|s| !s.trim().is_empty());
+        let view_box = extract_xml_attr(head, "viewBox").filter(|s| !s.trim().is_empty());
+        let body_start = gt + 1;
+        let mut scan = body_start;
+        let mut depth = 1usize;
+        let mut body_end = None;
+        while scan < bytes.len() {
+            let Some(rl) = bytes[scan..].iter().position(|&b| b == b'<') else {
+                break;
+            };
+            let p = scan + rl;
+            let a = p + 1;
+            if a < bytes.len() && bytes[a] == b'/' {
+                let ca = a + 1;
+                if ca + tbytes.len() <= bytes.len()
+                    && bytes[ca..ca + tbytes.len()].eq_ignore_ascii_case(tbytes)
+                {
+                    let end_ok = ca + tbytes.len() == bytes.len()
+                        || matches!(
+                            bytes[ca + tbytes.len()],
+                            b' ' | b'\t' | b'\r' | b'\n' | b'>'
+                        );
+                    if end_ok {
+                        depth -= 1;
+                        if let Some(cg) = bytes[ca..].iter().position(|&b| b == b'>') {
+                            if depth == 0 {
+                                body_end = Some((p, ca + cg + 1));
+                                break;
+                            }
+                            scan = ca + cg + 1;
+                            continue;
+                        }
+                    }
+                }
+            } else if a + tbytes.len() <= bytes.len()
+                && bytes[a..a + tbytes.len()].eq_ignore_ascii_case(tbytes)
+            {
+                let open_ok = a + tbytes.len() == bytes.len()
+                    || matches!(
+                        bytes[a + tbytes.len()],
+                        b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'
+                    );
+                if open_ok {
+                    if let Some(og) = bytes[a..].iter().position(|&b| b == b'>') {
+                        let ohead = &svg_xml[a..a + og];
+                        if !ohead.trim_end().ends_with('/') {
+                            depth += 1;
+                        }
+                        scan = a + og + 1;
+                        continue;
+                    }
+                }
+            }
+            scan = a;
+        }
+        if let Some((end, next_pos)) = body_end {
+            if let Some(sym_id) = id {
+                out.entry(sym_id).or_insert_with(|| SvgSpriteEntry {
+                    view_box,
+                    inner_xml: svg_xml[body_start..end].to_string(),
+                });
+            }
+            pos = next_pos;
+        } else {
+            break;
+        }
+    }
+}
+
+fn parse_svg_sprite_symbols(svg_xml: &str) -> HashMap<String, SvgSpriteEntry> {
+    let mut out = HashMap::new();
+    extract_svg_elements_by_tag(svg_xml, "symbol", &mut out);
+    extract_svg_elements_by_tag(svg_xml, "g", &mut out);
+    out
+}
+
+fn replace_current_color(raw: &str, current_hex: &str) -> String {
+    if !raw.contains("currentColor") && !raw.contains("currentcolor") {
+        let low = raw.to_ascii_lowercase();
+        if !low.contains("currentcolor") {
+            return raw.to_string();
+        }
+    }
+    let mut out = String::with_capacity(raw.len());
+    let low = raw.to_ascii_lowercase();
+    let mut i = 0usize;
+    while let Some(pos) = low[i..].find("currentcolor") {
+        out.push_str(&raw[i..i + pos]);
+        out.push_str(current_hex);
+        i += pos + 12;
+    }
+    out.push_str(&raw[i..]);
+    out
+}
+
+fn collect_local_svg_defs(
+    doc: &feather_dom::Document,
+    id: feather_dom::NodeId,
+    in_svg: bool,
+    out: &mut HashMap<String, feather_dom::NodeId>,
+) {
+    let tag = doc.tag_name(id);
+    let now_in_svg = in_svg
+        || tag.eq_ignore_ascii_case("svg")
+        || tag.eq_ignore_ascii_case("defs")
+        || tag.eq_ignore_ascii_case("symbol");
+    if now_in_svg {
+        if let Some(el_id) = doc.get_attr(id, "id").map(str::trim) {
+            if !el_id.is_empty() {
+                out.entry(el_id.to_string()).or_insert(id);
+            }
+        }
+    }
+    for &c in doc.children_of(id) {
+        collect_local_svg_defs(doc, c, now_in_svg, out);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_images_into(
     doc: &feather_dom::Document,
     styles: &mut HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
     base_url: &str,
@@ -6672,7 +6997,10 @@ fn collect_images(
     https_only: bool,
     protocol_handlers: &HashMap<String, ProtocolHandler>,
     viewport_width: f32,
-) -> HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> {
+    out: &mut HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>>,
+    attempted: &mut HashMap<feather_dom::NodeId, u64>,
+    svg_sprites: &mut HashMap<String, HashMap<String, SvgSpriteEntry>>,
+) -> usize {
     // Gather (node, chosen-src) pairs first — `<img src>`/`srcset`,
     // `<picture>` `<source>`, and CSS `background-image: url(...)`
     // elements — then fetch them in one parallel batch through the
@@ -6939,6 +7267,8 @@ fn collect_images(
         candidates.into_iter().next().map(|(u, _)| u)
     }
 
+    #[cfg(not(feature = "net"))]
+    let _ = (loader, https_only);
     let mut gathered: Vec<(feather_dom::NodeId, String)> = Vec::new();
     walk_gather(
         doc,
@@ -6947,12 +7277,17 @@ fn collect_images(
         viewport_width,
         &mut gathered,
     );
+    // Filter out image nodes already attempted with the exact same src signature.
+    gathered.retain(|(id, src)| {
+        let sig = media_src_signature(src);
+        attempted.get(id) != Some(&sig)
+    });
 
     // Inline `<svg>` rasterization (Google wordmark/icons, GitHub
     // octicons, Wikipedia/ChatGPT/Gemini/YouTube UI icons): serialize
-    // visible inline `<svg>` subtrees and decode via resvg (already
-    // enabled on feather-paint). Promote inline display to inline-block
-    // so layout emits a box that PaintOp::Image draws into.
+    // visible inline `<svg>` subtrees, expand local & external `<use>`
+    // sprite references, and decode via resvg. Promote inline display
+    // to inline-block so layout emits a box that PaintOp::Image draws into.
     const MAX_INLINE_SVGS: usize = 60;
     const MAX_INLINE_SVG_BYTES: usize = 64 * 1024;
     fn svg_attr_name(name: &str) -> &str {
@@ -7011,19 +7346,7 @@ fn collect_images(
         }
     }
     fn sanitize_svg_attr(raw: &str, current_hex: &str, is_style: bool) -> String {
-        let mut val = raw.to_string();
-        if val.contains("currentColor") || val.contains("currentcolor") {
-            let mut out = String::with_capacity(val.len());
-            let low = val.to_ascii_lowercase();
-            let mut i = 0usize;
-            while let Some(pos) = low[i..].find("currentcolor") {
-                out.push_str(&val[i..i + pos]);
-                out.push_str(current_hex);
-                i += pos + 12;
-            }
-            out.push_str(&val[i..]);
-            val = out;
-        }
+        let mut val = replace_current_color(raw, current_hex);
         if is_style && val.contains("var(") {
             let kept: Vec<&str> = val
                 .split(';')
@@ -7035,6 +7358,56 @@ fn collect_images(
         }
         val
     }
+    fn resolve_abs_url(base_url: &str, s: &str) -> Option<String> {
+        let s = s.trim();
+        if s.is_empty() {
+            return None;
+        }
+        if starts_with_ignore_case(s, "http://") || starts_with_ignore_case(s, "https://") {
+            Some(s.to_string())
+        } else {
+            #[cfg(feature = "net")]
+            {
+                resolve_resource(base_url, s)
+            }
+            #[cfg(not(feature = "net"))]
+            {
+                if let Some(rest) = s.strip_prefix('/') {
+                    if let Some(scheme_end) = base_url.find("://") {
+                        let after_scheme = &base_url[scheme_end + 3..];
+                        let origin_len = after_scheme.find('/').unwrap_or(after_scheme.len());
+                        return Some(format!(
+                            "{}/{rest}",
+                            &base_url[..scheme_end + 3 + origin_len]
+                        ));
+                    }
+                }
+                Some(s.to_string())
+            }
+        }
+    }
+    fn gather_use_sprite_urls(
+        doc: &feather_dom::Document,
+        id: feather_dom::NodeId,
+        base_url: &str,
+        out: &mut Vec<String>,
+    ) {
+        if doc.tag_name(id).eq_ignore_ascii_case("use") {
+            if let Some(href) = use_href_of(doc, id) {
+                let (url_opt, frag) = split_use_href(href);
+                if let (Some(raw_url), true) = (url_opt, !frag.is_empty()) {
+                    if let Some(abs) = resolve_abs_url(base_url, raw_url) {
+                        if !out.contains(&abs) {
+                            out.push(abs);
+                        }
+                    }
+                }
+            }
+        }
+        for &c in doc.children_of(id) {
+            gather_use_sprite_urls(doc, c, base_url, out);
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     fn serialize_svg_node(
         doc: &feather_dom::Document,
@@ -7043,6 +7416,9 @@ fn collect_images(
         root_wh: Option<(f32, f32)>,
         is_root: bool,
         depth: usize,
+        base_url: &str,
+        local_defs: &HashMap<String, feather_dom::NodeId>,
+        svg_sprites: &HashMap<String, HashMap<String, SvgSpriteEntry>>,
         out: &mut String,
     ) -> bool {
         if depth > 24 || out.len() > MAX_INLINE_SVG_BYTES {
@@ -7062,6 +7438,164 @@ fn collect_images(
                     || tag.eq_ignore_ascii_case("style")
                     || tag.eq_ignore_ascii_case("foreignObject")
                 {
+                    return true;
+                }
+                if tag.eq_ignore_ascii_case("use") {
+                    let Some(href) = use_href_of(doc, id) else {
+                        return true;
+                    };
+                    let (url_opt, frag) = split_use_href(href);
+                    if frag.is_empty() {
+                        return true;
+                    }
+                    let use_x = doc
+                        .get_attr(id, "x")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let use_y = doc
+                        .get_attr(id, "y")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let use_w = doc
+                        .get_attr(id, "width")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let use_h = doc
+                        .get_attr(id, "height")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let write_forwarded_attrs = |buf: &mut String| {
+                        for (k, v) in &el.attrs {
+                            let ak = svg_attr_name(k);
+                            if matches!(ak, "href" | "xlink:href" | "x" | "y" | "width" | "height")
+                            {
+                                continue;
+                            }
+                            let sv = sanitize_svg_attr(v, current_hex, ak == "style");
+                            if sv.is_empty() && v.contains("var(") {
+                                continue;
+                            }
+                            buf.push(' ');
+                            buf.push_str(ak);
+                            buf.push_str("=\"");
+                            xml_escape_into(buf, &sv, true);
+                            buf.push('"');
+                        }
+                    };
+                    if let Some(raw_url) = url_opt {
+                        let Some(abs) = resolve_abs_url(base_url, raw_url) else {
+                            return true;
+                        };
+                        let Some(entry) = svg_sprites.get(&abs).and_then(|m| m.get(frag)) else {
+                            return true;
+                        };
+                        let inner = replace_current_color(&entry.inner_xml, current_hex);
+                        if out.len() + inner.len() > MAX_INLINE_SVG_BYTES {
+                            return false;
+                        }
+                        if let Some(vb) = &entry.view_box {
+                            out.push_str("<svg");
+                            if let Some(x) = use_x {
+                                out.push_str(&format!(" x=\"{x}\""));
+                            }
+                            if let Some(y) = use_y {
+                                out.push_str(&format!(" y=\"{y}\""));
+                            }
+                            if let Some(w) = use_w {
+                                out.push_str(&format!(" width=\"{w}\""));
+                            }
+                            if let Some(h) = use_h {
+                                out.push_str(&format!(" height=\"{h}\""));
+                            }
+                            out.push_str(" viewBox=\"");
+                            xml_escape_into(out, vb, true);
+                            out.push('"');
+                            write_forwarded_attrs(out);
+                            out.push('>');
+                            out.push_str(&inner);
+                            out.push_str("</svg>");
+                        } else {
+                            out.push_str("<g");
+                            if use_x.is_some() || use_y.is_some() {
+                                let tx = use_x.unwrap_or("0");
+                                let ty = use_y.unwrap_or("0");
+                                out.push_str(&format!(" transform=\"translate({tx},{ty})\""));
+                            }
+                            write_forwarded_attrs(out);
+                            out.push('>');
+                            out.push_str(&inner);
+                            out.push_str("</g>");
+                        }
+                        return true;
+                    }
+                    let Some(&target_id) = local_defs.get(frag) else {
+                        return true;
+                    };
+                    if doc.tag_name(target_id).eq_ignore_ascii_case("symbol") {
+                        out.push_str("<svg");
+                        if let Some(x) = use_x {
+                            out.push_str(&format!(" x=\"{x}\""));
+                        }
+                        if let Some(y) = use_y {
+                            out.push_str(&format!(" y=\"{y}\""));
+                        }
+                        if let Some(w) = use_w {
+                            out.push_str(&format!(" width=\"{w}\""));
+                        }
+                        if let Some(h) = use_h {
+                            out.push_str(&format!(" height=\"{h}\""));
+                        }
+                        if let Some(vb) = doc
+                            .get_attr(target_id, "viewbox")
+                            .or_else(|| doc.get_attr(target_id, "viewBox"))
+                        {
+                            out.push_str(" viewBox=\"");
+                            xml_escape_into(out, vb, true);
+                            out.push('"');
+                        }
+                        write_forwarded_attrs(out);
+                        out.push('>');
+                        for &c in doc.children_of(target_id) {
+                            if !serialize_svg_node(
+                                doc,
+                                c,
+                                current_hex,
+                                None,
+                                false,
+                                depth + 1,
+                                base_url,
+                                local_defs,
+                                svg_sprites,
+                                out,
+                            ) {
+                                return false;
+                            }
+                        }
+                        out.push_str("</svg>");
+                    } else {
+                        out.push_str("<g");
+                        if use_x.is_some() || use_y.is_some() {
+                            let tx = use_x.unwrap_or("0");
+                            let ty = use_y.unwrap_or("0");
+                            out.push_str(&format!(" transform=\"translate({tx},{ty})\""));
+                        }
+                        write_forwarded_attrs(out);
+                        out.push('>');
+                        let ok = serialize_svg_node(
+                            doc,
+                            target_id,
+                            current_hex,
+                            None,
+                            false,
+                            depth + 1,
+                            base_url,
+                            local_defs,
+                            svg_sprites,
+                            out,
+                        );
+                        out.push_str("</g>");
+                        return ok;
+                    }
                     return true;
                 }
                 out.push('<');
@@ -7107,7 +7641,18 @@ fn collect_images(
                 } else {
                     out.push('>');
                     for &c in children {
-                        if !serialize_svg_node(doc, c, current_hex, None, false, depth + 1, out) {
+                        if !serialize_svg_node(
+                            doc,
+                            c,
+                            current_hex,
+                            None,
+                            false,
+                            depth + 1,
+                            base_url,
+                            local_defs,
+                            svg_sprites,
+                            out,
+                        ) {
                             return false;
                         }
                     }
@@ -7159,10 +7704,26 @@ fn collect_images(
     }
     let mut inline_svgs: Vec<feather_dom::NodeId> = Vec::new();
     gather_inline_svgs(doc, doc.document_node(), styles, false, &mut inline_svgs);
+    inline_svgs.retain(|id| {
+        let sig = svg_node_signature(doc, *id);
+        attempted.get(id) != Some(&sig)
+    });
+    if gathered.is_empty() && inline_svgs.is_empty() {
+        return 0;
+    }
 
-    // Batch-fetch through the loader in parallel (stylesheets/scripts
-    // pattern). data:/protocol/file refs go through
-    // `fetch_subresource` individually below.
+    // Collect external SVG sprite sheets referenced by `<use href="url#id">`.
+    let mut sprite_urls: Vec<String> = Vec::new();
+    for &svg_id in &inline_svgs {
+        gather_use_sprite_urls(doc, svg_id, base_url, &mut sprite_urls);
+    }
+    sprite_urls.retain(|u| !svg_sprites.contains_key(u));
+    let mut local_defs: HashMap<String, feather_dom::NodeId> = HashMap::new();
+    if !inline_svgs.is_empty() {
+        collect_local_svg_defs(doc, doc.document_node(), false, &mut local_defs);
+    }
+
+    // Batch-fetch images and external SVG sprite sheets in parallel.
     #[cfg(feature = "net")]
     let prefetched: HashMap<String, Vec<u8>> = {
         let mut loader_slot = loader;
@@ -7175,14 +7736,7 @@ fn collect_images(
             if dispatch_protocol(protocol_handlers, s).is_some() {
                 continue;
             }
-            let abs = if starts_with_ignore_case(s, "http://")
-                || starts_with_ignore_case(s, "https://")
-            {
-                Some(s.to_string())
-            } else {
-                resolve_resource(base_url, s)
-            };
-            if let Some(a) = abs {
+            if let Some(a) = resolve_abs_url(base_url, s) {
                 if !((starts_with_ignore_case(base_url, "https://") || https_only)
                     && starts_with_ignore_case(&a, "http://"))
                 {
@@ -7190,16 +7744,19 @@ fn collect_images(
                 }
             }
         }
-        // Keep the loader for the individual fallbacks below via a
-        // re-threaded slot: batch first, then singles.
+        for sp in &sprite_urls {
+            if !((starts_with_ignore_case(base_url, "https://") || https_only)
+                && starts_with_ignore_case(sp, "http://"))
+            {
+                batch.push(sp.clone());
+            }
+        }
         let map = match loader_slot.as_deref_mut() {
-            Some(l) => l.get_many_for_top_site(&batch, base_url, 16 * 1024 * 1024),
-            None => HashMap::new(),
+            Some(l) if !batch.is_empty() => {
+                l.get_many_for_top_site(&batch, base_url, 16 * 1024 * 1024)
+            }
+            _ => HashMap::new(),
         };
-        // Stash the consumed loader back by leaking through the
-        // prefetched map's shadow: singles below re-acquire through
-        // `loader` — but it was moved. Instead, fetch singles here
-        // and merge into the map.
         let mut merged = map;
         if let Some(l) = loader_slot.as_mut() {
             for (_, src) in &gathered {
@@ -7210,14 +7767,7 @@ fn collect_images(
                 if dispatch_protocol(protocol_handlers, s).is_some() {
                     continue;
                 }
-                let abs = if starts_with_ignore_case(s, "http://")
-                    || starts_with_ignore_case(s, "https://")
-                {
-                    Some(s.to_string())
-                } else {
-                    resolve_resource(base_url, s)
-                };
-                if let Some(a) = abs {
+                if let Some(a) = resolve_abs_url(base_url, s) {
                     if let std::collections::hash_map::Entry::Vacant(entry) =
                         merged.entry(a.clone())
                     {
@@ -7232,9 +7782,27 @@ fn collect_images(
         }
         merged
     };
+    #[cfg(feature = "net")]
+    for sp in &sprite_urls {
+        let parsed = prefetched
+            .get(sp)
+            .map(|b| parse_svg_sprite_symbols(&String::from_utf8_lossy(b)))
+            .unwrap_or_default();
+        svg_sprites.insert(sp.clone(), parsed);
+    }
+    #[cfg(not(feature = "net"))]
+    for sp in &sprite_urls {
+        let bytes = dispatch_protocol(protocol_handlers, sp)
+            .or_else(|| resolve_file_resource(sp, base_url));
+        let parsed = bytes
+            .map(|b| parse_svg_sprite_symbols(&String::from_utf8_lossy(&b)))
+            .unwrap_or_default();
+        svg_sprites.insert(sp.clone(), parsed);
+    }
 
-    let mut out: HashMap<feather_dom::NodeId, Arc<feather_paint::ImageData>> = HashMap::new();
+    let mut added = 0usize;
     for (id, src) in &gathered {
+        attempted.insert(*id, media_src_signature(src));
         #[cfg(feature = "net")]
         let bytes = {
             let s = src.trim();
@@ -7361,13 +7929,12 @@ fn collect_images(
                     }
                 }
                 out.insert(*id, Arc::new(data));
+                added += 1;
             }
         }
     }
     for svg_id in inline_svgs {
-        if out.contains_key(&svg_id) {
-            continue;
-        }
+        attempted.insert(svg_id, svg_node_signature(doc, svg_id));
         let (current_hex, root_wh) = match styles.get(&svg_id) {
             Some(s) => {
                 let c = s.color;
@@ -7392,7 +7959,18 @@ fn collect_images(
             None => ("#000000".to_string(), None),
         };
         let mut xml = String::new();
-        if !serialize_svg_node(doc, svg_id, &current_hex, root_wh, true, 0, &mut xml) {
+        if !serialize_svg_node(
+            doc,
+            svg_id,
+            &current_hex,
+            root_wh,
+            true,
+            0,
+            base_url,
+            &local_defs,
+            svg_sprites,
+            &mut xml,
+        ) {
             continue;
         }
         match feather_paint::decode_svg(xml.as_bytes()) {
@@ -7412,6 +7990,7 @@ fn collect_images(
                     }
                 }
                 out.insert(svg_id, Arc::new(data));
+                added += 1;
             }
             Err(e) => {
                 tracing::warn!(
@@ -7422,7 +8001,7 @@ fn collect_images(
             }
         }
     }
-    out
+    added
 }
 
 /// Percent-decode a `data:` text payload (rest after `data:`, lowercased
@@ -8513,5 +9092,68 @@ mod tests {
         assert_eq!(styles[&pre].height, feather_css::Length::Auto);
         assert_eq!(styles[&pic].width, feather_css::Length::Px(24.0));
         assert_eq!(styles[&pic].height, feather_css::Length::Px(120.0));
+    }
+
+    #[test]
+    fn svg_sprite_symbols_and_use_expansion_work() {
+        let sprite = r#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0">
+            <defs>
+                <symbol id="ds-menu" viewBox="0 0 24 24">
+                    <path d="M3 6h18v2H3zM3 16h18v2H3z" fill="currentColor"/>
+                </symbol>
+            </defs>
+        </svg>"#;
+        let parsed = parse_svg_sprite_symbols(sprite);
+        let sym = parsed.get("ds-menu").expect("symbol");
+        assert_eq!(sym.view_box.as_deref(), Some("0 0 24 24"));
+        assert!(sym.inner_xml.contains("M3 6h18v2H3z"));
+
+        let mut webview = WebView::new().expect("build");
+        webview
+            .load_html(
+                r##"<html><body>
+                    <svg width="0" height="0"><symbol id="local-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="currentColor"/></symbol></svg>
+                    <svg id="ext" width="24" height="24" style="color:#ff0000"><use href="/assets/icons.svg#ds-menu"></use></svg>
+                    <svg id="loc" width="24" height="24" style="color:#0000ff"><use href="#local-dot"></use></svg>
+                </body></html>"##,
+                Some("https://example.test/"),
+            )
+            .expect("load");
+        let mut sprites = HashMap::new();
+        sprites.insert("https://example.test/assets/icons.svg".to_string(), parsed);
+        let mut styles = webview.styles.clone();
+        let mut imgs = HashMap::new();
+        let mut attempted = HashMap::new();
+        let added = collect_images_into(
+            webview.document(),
+            &mut styles,
+            "https://example.test/",
+            None,
+            false,
+            &webview.protocol_handlers,
+            393.0,
+            &mut imgs,
+            &mut attempted,
+            &mut sprites,
+        );
+        assert!(added >= 2, "expected both ext and local SVG icons decoded");
+        let ext_has_ink = imgs.values().any(|img| {
+            img.rgba
+                .chunks_exact(4)
+                .any(|p| p[0] > 200 && p[1] < 40 && p[2] < 40 && p[3] > 200)
+        });
+        let loc_has_ink = imgs.values().any(|img| {
+            img.rgba
+                .chunks_exact(4)
+                .any(|p| p[2] > 200 && p[0] < 40 && p[1] < 40 && p[3] > 200)
+        });
+        assert!(
+            ext_has_ink,
+            "external sprite <use> should render red pixels"
+        );
+        assert!(
+            loc_has_ink,
+            "local cross-SVG <use> should render blue pixels"
+        );
     }
 }
