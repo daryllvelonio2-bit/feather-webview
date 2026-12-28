@@ -4044,12 +4044,16 @@ const WEB_API_SHIM: &str = r##"
       ok: status >= 200 && status < 300,
       status: status,
       statusText: "",
+      type: "basic",
+      redirected: false,
+      bodyUsed: false,
       url: url,
-      headers: {
-        get: function(k) { return String(k || "").toLowerCase() === "content-type" ? ct : null; }
-      },
+      headers: new g.Headers(ct ? { "content-type": ct } : undefined),
+      clone: function() { return resp; },
       text: function() { return Promise.resolve(body); },
-      json: function() { return Promise.resolve().then(function() { return JSON.parse(body); }); }
+      json: function() { return Promise.resolve().then(function() { return JSON.parse(body); }); },
+      arrayBuffer: function() { return Promise.resolve(new g.TextEncoder().encode(body).buffer); },
+      blob: function() { return Promise.resolve(new g.Blob([body], { type: ct || "" })); }
     };
     f.resolve(resp);
   };
@@ -9857,6 +9861,39 @@ mod tests {
         assert_eq!(
             res,
             "\"loading|rs:interactive|dcl:interactive|rs:complete|load:complete#true\""
+        );
+    }
+
+    #[test]
+    fn fetch_response_uses_full_headers_api() {
+        let mut engine = BoaEngine::new();
+        engine
+            .eval(
+                "globalThis.hdr = ''; \
+                 fetch('https://example.com/data').then(function(r) { \
+                   globalThis.hdr = [ \
+                     r.headers.has('content-type'), \
+                     r.headers.has('x-missing'), \
+                     r.headers.get('Content-Type'), \
+                     typeof r.headers.forEach, \
+                     typeof r.clone, \
+                     typeof r.arrayBuffer \
+                   ].join('|'); \
+                 });",
+            )
+            .expect("eval");
+        let queued = engine.bridge().lock().unwrap().drain_fetches();
+        assert_eq!(queued.len(), 1);
+        engine.resolve_fetch(
+            queued[0].id,
+            200,
+            "application/javascript",
+            "https://example.com/data",
+            "ok",
+        );
+        assert_eq!(
+            engine.eval("globalThis.hdr").expect("hdr"),
+            "\"true|false|application/javascript|function|function|function\""
         );
     }
 }
