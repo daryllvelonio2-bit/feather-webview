@@ -90,7 +90,8 @@ class MainActivity : Activity() {
     }
     private val pumpHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val postLoadPumpDelaysMs = longArrayOf(
-        80L, 180L, 320L, 500L, 750L, 1050L, 1400L, 1850L, 2400L, 3100L, 4000L, 5200L
+        80L, 180L, 320L, 500L, 750L, 1050L, 1400L, 1850L, 2400L, 3100L, 4000L, 5200L,
+        6800L, 8800L, 11500L, 15000L, 19500L
     )
 
     private fun schedulePostLoadPumps(tab: Tab, gen: Long) {
