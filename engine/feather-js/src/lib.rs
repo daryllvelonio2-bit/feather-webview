@@ -4098,7 +4098,7 @@ fn js_value_to_json_text(value: &JsValue, ctx: &mut Context) -> String {
             if let Some(json) = json_obj.as_object() {
                 if let Ok(method) = json.get(js_string!("stringify"), ctx) {
                     if let Some(func) = method.as_object() {
-                        if let Ok(out) = func.call(&json_obj, &[value.clone()], ctx) {
+                        if let Ok(out) = func.call(&json_obj, std::slice::from_ref(value), ctx) {
                             if let Some(text) = out.as_string().map(|s| s.to_std_string_escaped()) {
                                 return text;
                             }
