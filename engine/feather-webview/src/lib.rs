@@ -3486,6 +3486,9 @@ impl WebView {
                         self.web_storage.clone(),
                     );
                 let _ = engine.eval(&seed_js);
+                let _ = engine.eval(
+                    "if (typeof globalThis.__featherSeedInitialResources === 'function') globalThis.__featherSeedInitialResources();",
+                );
                 if !import_map.exact.is_empty() || !import_map.prefixes.is_empty() {
                     let map_json = serde_json::json!({
                         "exact": import_map.exact,

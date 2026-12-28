@@ -2470,9 +2470,35 @@ const WEB_API_SHIM: &str = r##"
   if (!g.__featherStartedResources) {
     g.__featherStartedResources = Object.create(null);
   }
+  if (!g.__featherStartedUrls) {
+    g.__featherStartedUrls = Object.create(null);
+  }
   if (!g.__featherDynamicResourceCount) {
     g.__featherDynamicResourceCount = 0;
   }
+  g.__featherSeedInitialResources = function() {
+    if (!g.document || typeof g.document.getElementsByTagName !== "function") return;
+    var scripts = g.document.getElementsByTagName("script");
+    for (var i = 0; i < scripts.length; i++) {
+      var s = scripts[i] && scripts[i].getAttribute ? scripts[i].getAttribute("src") : "";
+      if (s) {
+        var su = g.__featherResolveResourceUrl(s);
+        if (su) g.__featherStartedUrls[su] = true;
+      }
+    }
+    var links = g.document.getElementsByTagName("link");
+    for (var j = 0; j < links.length; j++) {
+      var el = links[j];
+      var rel = String((el && el.getAttribute && el.getAttribute("rel")) || "").toLowerCase();
+      if (rel.split(/\s+/).indexOf("stylesheet") >= 0) {
+        var h = el.getAttribute ? el.getAttribute("href") : "";
+        if (h) {
+          var hu = g.__featherResolveResourceUrl(h);
+          if (hu) g.__featherStartedUrls[hu] = true;
+        }
+      }
+    }
+  };
   g.__featherResolveResourceUrl = function(raw) {
     var s = String(raw || "").trim();
     if (!s) return "";
@@ -2537,8 +2563,14 @@ const WEB_API_SHIM: &str = r##"
     if (!mode) return;
     var url = g.__featherResolveResourceUrl(src);
     if (!url || !/^https?:\/\//i.test(url)) return;
+    if (g.__featherStartedUrls[url] || (mode === "module" && g.__featherLoadedModules[url])) {
+      g.__featherStartedResources[key] = true;
+      g.__featherFireResourceEvent(el, key, "load");
+      return;
+    }
     if (g.__featherDynamicResourceCount >= 128) return;
     g.__featherStartedResources[key] = true;
+    g.__featherStartedUrls[url] = true;
     g.__featherDynamicResourceCount++;
     g.fetch(url).then(function(resp) {
       if (!resp || !resp.ok) {
@@ -2606,8 +2638,14 @@ const WEB_API_SHIM: &str = r##"
     if (!isSheet) return;
     var url = g.__featherResolveResourceUrl(href);
     if (!url || !/^https?:\/\//i.test(url)) return;
+    if (g.__featherStartedUrls[url]) {
+      g.__featherStartedResources[key] = true;
+      g.__featherFireResourceEvent(el, key, "load");
+      return;
+    }
     if (g.__featherDynamicResourceCount >= 128) return;
     g.__featherStartedResources[key] = true;
+    g.__featherStartedUrls[url] = true;
     g.__featherDynamicResourceCount++;
     g.fetch(url).then(function(resp) {
       if (!resp || !resp.ok) {
@@ -9652,5 +9690,61 @@ mod tests {
             engine.eval("globalThis.msgs.join('|')").expect("async"),
             "\"p1:tick|l1:tick|win:hi\""
         );
+    }
+
+    #[test]
+    fn dynamic_resource_url_dedup_skips_seeded_and_duplicate_urls() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", Vec::new()).expect("html");
+        let head = doc.append_element(html, "head", Vec::new()).expect("head");
+        let _existing = doc
+            .append_element(
+                head,
+                "script",
+                vec![(
+                    "src".to_owned(),
+                    "https://example.com/initial.js".to_owned(),
+                )],
+            )
+            .expect("script");
+        let _existing_css = doc
+            .append_element(
+                head,
+                "link",
+                vec![
+                    ("rel".to_owned(), "stylesheet".to_owned()),
+                    ("href".to_owned(), "https://example.com/base.css".to_owned()),
+                ],
+            )
+            .expect("link");
+        engine.bridge().lock().unwrap().set_document(doc);
+        engine
+            .eval(
+                "globalThis.__featherSeedInitialResources(); \
+                 globalThis.loads = 0; \
+                 var s1 = document.createElement('script'); \
+                 s1.src = 'https://example.com/initial.js'; \
+                 s1.onload = function() { globalThis.loads++; }; \
+                 document.head.appendChild(s1); \
+                 var l1 = document.createElement('link'); \
+                 l1.rel = 'stylesheet'; \
+                 l1.href = 'https://example.com/base.css'; \
+                 l1.onload = function() { globalThis.loads++; }; \
+                 document.head.appendChild(l1); \
+                 var s2 = document.createElement('script'); \
+                 s2.src = 'https://example.com/lazy.js'; \
+                 document.head.appendChild(s2); \
+                 var s3 = document.createElement('script'); \
+                 s3.src = 'https://example.com/lazy.js'; \
+                 s3.onload = function() { globalThis.loads++; }; \
+                 document.head.appendChild(s3);",
+            )
+            .expect("eval");
+        let queued = engine.bridge().lock().unwrap().drain_fetches();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].url, "https://example.com/lazy.js");
+        assert_eq!(engine.eval("globalThis.loads").expect("loads"), "3");
     }
 }
