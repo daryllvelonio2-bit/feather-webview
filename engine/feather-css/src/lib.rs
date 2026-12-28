@@ -1545,9 +1545,7 @@ fn parse_color_mix(v: &str) -> Option<Color> {
         return None;
     }
     let space = parts[0].trim();
-    if strip_ascii_case_insensitive_prefix(space, "in ").is_none() {
-        return None;
-    }
+    strip_ascii_case_insensitive_prefix(space, "in ")?;
     let parse_stop = |raw: &str| -> Option<(Color, Option<f32>)> {
         let toks = split_top_level_whitespace(raw);
         match toks.as_slice() {
