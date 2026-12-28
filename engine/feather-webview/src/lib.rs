@@ -1332,10 +1332,11 @@ fn compute_resolved_image_size(
         None
     };
     let new_h = if auto_h {
-        Some(match (css_w, attr_h, attr_w) {
-            (Some(cw), _, _) if iw > 0.0 => cw * ih / iw,
-            (None, Some(h), _) => h,
-            (None, None, Some(w)) if iw > 0.0 => w * ih / iw,
+        Some(match (css_w, style.aspect_ratio, attr_h, attr_w) {
+            (Some(cw), Some(ar), _, _) if ar > 0.0 => cw / ar,
+            (Some(cw), _, _, _) if iw > 0.0 => cw * ih / iw,
+            (None, _, Some(h), _) => h,
+            (None, _, None, Some(w)) if iw > 0.0 => w * ih / iw,
             _ => ih,
         })
     } else if is_svg {

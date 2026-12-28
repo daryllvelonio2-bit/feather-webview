@@ -160,15 +160,13 @@ pub enum Pseudo {
     NthChild(i32, i32),
     /// Dynamic states never match in static computation.
     Hover,
-    /// `:where(<selectors>)` — matches when any inner selector-list
-    /// entry is a compound matching this element (complex selectors
-    /// inside are approximated to their rightmost compound; see
-    /// `parse_compound`). Zero specificity per spec.
-    Where(Vec<Compound>),
-    /// `:not(<selectors>)` — matches when NO inner compound matches.
-    Not(Vec<Compound>),
+    /// `:where(<selectors>)` — matches when any inner selector
+    /// matches (full combinators preserved). Zero specificity per spec.
+    Where(Vec<Selector>),
+    /// `:not(<selectors>)` — matches when NO inner selector matches.
+    Not(Vec<Selector>),
     /// `:is(<selectors>)` — like `:where` but inner specificity counts.
-    Is(Vec<Compound>),
+    Is(Vec<Selector>),
     /// `:has(<selectors>)` — matches when any descendant matches an
     /// inner compound (descendant-relative form; leading `>` also
     /// supported). Specificity counts the inner candidates.
@@ -1204,6 +1202,8 @@ pub struct ComputedStyle {
     pub grid_columns: usize,
     /// Parsed track sizing definitions for `grid-template-columns`.
     pub grid_template_columns: Vec<GridTrack>,
+    /// CSS `aspect-ratio` (`width / height`), if explicitly set.
+    pub aspect_ratio: Option<f32>,
 }
 
 /// One parsed track entry from `grid-template-columns`.
@@ -1367,6 +1367,7 @@ impl Default for ComputedStyle {
             z_index: None,
             grid_columns: 0,
             grid_template_columns: Vec::new(),
+            aspect_ratio: None,
         }
     }
 }
@@ -2823,13 +2824,38 @@ fn expand_flex_flow_shorthand(value: &str, important: bool) -> Vec<Declaration> 
 /// one class — the parse already bounds nesting via the paren
 /// reader, this only bounds specificity recursion).
 fn compound_specificity(c: &Compound) -> (u32, u32, u32) {
+    compound_specificity_depth(c, 0)
+}
+
+fn compound_specificity_depth(c: &Compound, depth: u32) -> (u32, u32, u32) {
     fn inner_max(list: &[Compound], depth: u32) -> (u32, u32, u32) {
         let mut best = (0u32, 0u32, 0u32);
         for inner in list {
             let s = if depth >= 4 {
                 (0, 1, 0)
             } else {
-                compound_specificity(inner)
+                compound_specificity_depth(inner, depth + 1)
+            };
+            if s > best {
+                best = s;
+            }
+        }
+        best
+    }
+    fn inner_sel_max(list: &[Selector], depth: u32) -> (u32, u32, u32) {
+        let mut best = (0u32, 0u32, 0u32);
+        for sel in list {
+            let s = if depth >= 4 {
+                (0, 1, 0)
+            } else {
+                let mut acc = (0u32, 0u32, 0u32);
+                for (comp, _) in &sel.parts {
+                    let cs = compound_specificity_depth(comp, depth + 1);
+                    acc.0 += cs.0;
+                    acc.1 += cs.1;
+                    acc.2 += cs.2;
+                }
+                acc
             };
             if s > best {
                 best = s;
@@ -2847,13 +2873,13 @@ fn compound_specificity(c: &Compound) -> (u32, u32, u32) {
         match p {
             Pseudo::Where(_) => {}
             Pseudo::Is(list) | Pseudo::Not(list) => {
-                let (a, b, t) = inner_max(list, 0);
+                let (a, b, t) = inner_sel_max(list, depth);
                 ids += a;
                 cls += b;
                 types += t;
             }
             Pseudo::Has(list, _) => {
-                let (a, b, t) = inner_max(list, 0);
+                let (a, b, t) = inner_max(list, depth);
                 ids += a;
                 cls += b;
                 types += t;
@@ -3065,6 +3091,31 @@ fn parse_compound(text: &str) -> Option<Compound> {
         }
         out
     }
+    fn parse_inner_selectors(arg: &str) -> Vec<Selector> {
+        let mut out = Vec::new();
+        let mut depth = 0i32;
+        let mut start = 0usize;
+        for (idx, &b) in arg.as_bytes().iter().enumerate() {
+            match b {
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth = (depth - 1).max(0),
+                b',' if depth == 0 => {
+                    if let Some(sel) = parse_selector(arg[start..idx].trim()) {
+                        out.push(sel);
+                    }
+                    start = idx + 1;
+                }
+                _ => {}
+            }
+        }
+        let tail = arg[start..].trim();
+        if !tail.is_empty() {
+            if let Some(sel) = parse_selector(tail) {
+                out.push(sel);
+            }
+        }
+        out
+    }
     while i < bytes.len() {
         match bytes[i] {
             b'#' => {
@@ -3166,15 +3217,15 @@ fn parse_compound(text: &str) -> Option<Compound> {
                     }
                     "where" => {
                         let arg = read_paren_arg(bytes, text, &mut i)?;
-                        pseudos.push(Pseudo::Where(parse_inner_compounds(arg)));
+                        pseudos.push(Pseudo::Where(parse_inner_selectors(arg)));
                     }
                     "is" => {
                         let arg = read_paren_arg(bytes, text, &mut i)?;
-                        pseudos.push(Pseudo::Is(parse_inner_compounds(arg)));
+                        pseudos.push(Pseudo::Is(parse_inner_selectors(arg)));
                     }
                     "not" => {
                         let arg = read_paren_arg(bytes, text, &mut i)?;
-                        pseudos.push(Pseudo::Not(parse_inner_compounds(arg)));
+                        pseudos.push(Pseudo::Not(parse_inner_selectors(arg)));
                     }
                     "has" => {
                         let arg = read_paren_arg(bytes, text, &mut i)?;
@@ -4178,12 +4229,12 @@ fn compound_matches(doc: &Document, id: NodeId, compound: &Compound) -> bool {
                 }
             }
             Pseudo::Where(list) | Pseudo::Is(list) => {
-                if !list.iter().any(|inner| compound_matches(doc, id, inner)) {
+                if !list.iter().any(|sel| matches_selector(doc, id, sel)) {
                     return false;
                 }
             }
             Pseudo::Not(list) => {
-                if list.iter().any(|inner| compound_matches(doc, id, inner)) {
+                if list.iter().any(|sel| matches_selector(doc, id, sel)) {
                     return false;
                 }
             }
@@ -5032,6 +5083,22 @@ fn apply_declaration(
             let tracks = parse_grid_tracks(value);
             style.grid_columns = tracks.len().min(24);
             style.grid_template_columns = tracks;
+        }
+        "aspect-ratio" => {
+            let v = value.trim();
+            if kw_eq(v, "auto") {
+                style.aspect_ratio = None;
+            } else if let Some((a, b)) = v.split_once('/') {
+                if let (Ok(w), Ok(h)) = (a.trim().parse::<f32>(), b.trim().parse::<f32>()) {
+                    if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+                        style.aspect_ratio = Some(w / h);
+                    }
+                }
+            } else if let Ok(r) = v.parse::<f32>() {
+                if r.is_finite() && r > 0.0 {
+                    style.aspect_ratio = Some(r);
+                }
+            }
         }
         "box-shadow" => {
             let v = value.trim();
@@ -8197,5 +8264,32 @@ mod tests {
                 a: 128
             }
         );
+    }
+
+    #[test]
+    fn where_preserves_ancestor_combinators_and_parses_aspect_ratio() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let scoped = doc
+            .append_element(body, "div", vec![("class".into(), "theme".into())])
+            .expect("scoped");
+        let child_in = doc
+            .append_element(scoped, "span", vec![("class".into(), "lbl".into())])
+            .expect("in");
+        let child_out = doc
+            .append_element(body, "span", vec![("class".into(), "lbl".into())])
+            .expect("out");
+        let css = parse_stylesheet(
+            ".lbl { display: block; aspect-ratio: 357/62; } \
+             .lbl:where(.theme:where(*) *) { display: none; }",
+            393,
+        );
+        let cs = compute_styles(&doc, &css, 393);
+        assert_eq!(cs[&child_in].display, Display::None);
+        assert_eq!(cs[&child_out].display, Display::Block);
+        let ar = cs[&child_out].aspect_ratio.expect("aspect_ratio");
+        assert!((ar - 357.0 / 62.0).abs() < 0.01);
     }
 }
