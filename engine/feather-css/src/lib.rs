@@ -1190,6 +1190,11 @@ pub struct ComputedStyle {
     pub border_radius: f32,
     /// Whether `overflow` clips descendants (`hidden`/`clip`/`scroll`/`auto`).
     pub overflow_hidden: bool,
+    /// True when `clip`/`clip-path` fully clips the element's own
+    /// box (the sr-only idiom: `clip: rect(0,0,0,0)` /
+    /// `clip-path: inset(50%)`): no descendant text paints.
+    /// Non-inherited; only fully-clipping values set it.
+    pub clip_hidden: bool,
     /// `text-indent` (inherited; strongly negative values hide text).
     pub text_indent: Length,
     /// Visual `text-decoration: underline`.
@@ -1361,6 +1366,7 @@ impl Default for ComputedStyle {
             column_gap: Length::Px(0.0),
             border_radius: 0.0,
             overflow_hidden: false,
+            clip_hidden: false,
             text_indent: Length::Px(0.0),
             underline: false,
             line_through: false,
@@ -5056,6 +5062,24 @@ fn apply_declaration(
             let v = value.trim();
             style.overflow_hidden =
                 kw_eq(v, "hidden") || kw_eq(v, "clip") || kw_eq(v, "scroll") || kw_eq(v, "auto");
+        }
+        "clip" => {
+            // Legacy clip: only a zero-area rect fully clips.
+            let v = value.trim().to_ascii_lowercase();
+            style.clip_hidden = v.starts_with("rect(")
+                && v.contains("0")
+                && !v.contains(|c: char| c.is_ascii_digit() && c != '0');
+        }
+        "clip-path" => {
+            // Modern clip-path: only inset(50%) (or larger) fully
+            // clips this subset; other shapes stay unclipped.
+            let v = value.trim().to_ascii_lowercase();
+            style.clip_hidden = v.starts_with("inset(")
+                && v[6..]
+                    .trim_end_matches(')')
+                    .split_whitespace()
+                    .all(|t| t == "50%" || t == "50.0%" || t == "500%")
+                && v[6..].contains("50%");
         }
         "text-decoration" | "text-decoration-line" => {
             let v = value.trim().to_ascii_lowercase();
