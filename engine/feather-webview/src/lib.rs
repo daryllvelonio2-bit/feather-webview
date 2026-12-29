@@ -3115,7 +3115,12 @@ impl WebView {
         // keyframe on every load (the local was only read again on
         // the JS-adopt path, which can borrow the field instead).
         self.stylesheet_snapshot = stylesheet_snapshot;
-        self.styles = feather_css::compute_styles(&doc, &self.stylesheet_snapshot, self.size.0);
+        self.styles = feather_css::compute_styles_with_viewport(
+            &doc,
+            &self.stylesheet_snapshot,
+            self.css_viewport_width(),
+            self.css_viewport_height().round().max(1.0) as u32,
+        );
         // G3: scale/floor every computed font-size before images are
         // collected (collect_images injects intrinsic hints into these
         // same styles) and before layout/paint. Scale 1.0 + floor 0
@@ -3758,10 +3763,11 @@ impl WebView {
                     .with_document_clone();
                 self.document = mutated;
                 self.linked_layout.get_mut().take();
-                self.styles = feather_css::compute_styles(
+                self.styles = feather_css::compute_styles_with_viewport(
                     &self.document,
                     &self.stylesheet_snapshot,
-                    self.size.0,
+                    self.css_viewport_width(),
+                    self.css_viewport_height().round().max(1.0) as u32,
                 );
                 // G3: re-apply after the JS-mutated recompute (same
                 // rationale as the pre-script application above).
@@ -3878,6 +3884,8 @@ impl WebView {
                 .js_engine
                 .get_or_insert_with(feather_js::BoaEngine::new);
             self.seed_bridge_layout();
+            let viewport_w = self.css_viewport_width();
+            let viewport_h = self.css_viewport_height().round().max(1.0) as u32;
             let engine = self
                 .js_engine
                 .get_or_insert_with(feather_js::BoaEngine::new);
@@ -3919,10 +3927,11 @@ impl WebView {
                     .with_document_clone();
                 self.document = mutated;
                 self.linked_layout.get_mut().take();
-                self.styles = feather_css::compute_styles(
+                self.styles = feather_css::compute_styles_with_viewport(
                     &self.document,
                     &self.stylesheet_snapshot,
-                    self.size.0,
+                    viewport_w,
+                    viewport_h,
                 );
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
                 apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
@@ -4031,10 +4040,11 @@ impl WebView {
                     .with_document_clone();
                 self.document = mutated;
                 self.linked_layout.get_mut().take();
-                self.styles = feather_css::compute_styles(
+                self.styles = feather_css::compute_styles_with_viewport(
                     &self.document,
                     &self.stylesheet_snapshot,
-                    self.size.0,
+                    self.css_viewport_width(),
+                    self.css_viewport_height().round().max(1.0) as u32,
                 );
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
                 apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
@@ -4065,10 +4075,11 @@ impl WebView {
                     .with_document_clone();
                 self.document = mutated;
                 self.linked_layout.get_mut().take();
-                self.styles = feather_css::compute_styles(
+                self.styles = feather_css::compute_styles_with_viewport(
                     &self.document,
                     &self.stylesheet_snapshot,
-                    self.size.0,
+                    self.css_viewport_width(),
+                    self.css_viewport_height().round().max(1.0) as u32,
                 );
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
                 apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
@@ -4340,10 +4351,11 @@ impl WebView {
                     self.stylesheet_snapshot.merge(parsed);
                 }
                 self.linked_layout.get_mut().take();
-                self.styles = feather_css::compute_styles(
+                self.styles = feather_css::compute_styles_with_viewport(
                     &self.document,
                     &self.stylesheet_snapshot,
-                    self.size.0,
+                    self.css_viewport_width(),
+                    self.css_viewport_height().round().max(1.0) as u32,
                 );
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
                 apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
@@ -4499,8 +4511,12 @@ impl WebView {
         if let Some(mutated) = mutated {
             self.document = mutated;
             self.linked_layout.get_mut().take();
-            self.styles =
-                feather_css::compute_styles(&self.document, &self.stylesheet_snapshot, self.size.0);
+            self.styles = feather_css::compute_styles_with_viewport(
+                &self.document,
+                &self.stylesheet_snapshot,
+                self.css_viewport_width(),
+                self.css_viewport_height().round().max(1.0) as u32,
+            );
             apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
             apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
             self.refresh_dynamic_images();
@@ -5900,7 +5916,12 @@ impl WebView {
             self.contrast_preference,
         );
         self.stylesheet_snapshot.clone_from(&stylesheet);
-        self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
+        self.styles = feather_css::compute_styles_with_viewport(
+            &self.document,
+            &stylesheet,
+            self.css_viewport_width(),
+            self.css_viewport_height().round().max(1.0) as u32,
+        );
         self.linked_layout.get_mut().take();
         // G3: the recompute above resets scaled sizes to author sizes;
         // re-apply the host text scale/floor (same values, same rule
@@ -5937,7 +5958,12 @@ impl WebView {
             contrast,
         );
         self.stylesheet_snapshot.clone_from(&stylesheet);
-        self.styles = feather_css::compute_styles(&self.document, &stylesheet, self.size.0);
+        self.styles = feather_css::compute_styles_with_viewport(
+            &self.document,
+            &stylesheet,
+            self.css_viewport_width(),
+            self.css_viewport_height().round().max(1.0) as u32,
+        );
         self.linked_layout.get_mut().take();
         apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
         apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
@@ -6014,8 +6040,12 @@ impl WebView {
         // `styles` is a disjoint field, so both borrows are just
         // field splits. Computed styles, intrinsic-size hints,
         // and decoded-image bytes are identical.
-        self.styles =
-            feather_css::compute_styles(&self.document, &self.stylesheet_snapshot, self.size.0);
+        self.styles = feather_css::compute_styles_with_viewport(
+            &self.document,
+            &self.stylesheet_snapshot,
+            self.css_viewport_width(),
+            self.css_viewport_height().round().max(1.0) as u32,
+        );
         apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
         let url = self.current_url.clone().unwrap_or_default();
         self.attempted_media.clear();

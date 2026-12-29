@@ -1844,6 +1844,19 @@ fn named_color(v: &str) -> Option<Color> {
     Some(Color::rgb(r, g, b))
 }
 
+thread_local! {
+    /// `(viewport_height, viewport_width)` used when resolving `calc()`
+    /// expressions whose terms contain `vw`/`vh` units. Set by
+    /// `compute_styles_with_viewport`; direct callers/tests keep the
+    /// historical 1280x800 reference viewport.
+    static CALC_VIEWPORT: std::cell::Cell<(f32, f32)> =
+        const { std::cell::Cell::new((800.0, 1280.0)) };
+}
+
+fn calc_viewport() -> (f32, f32) {
+    CALC_VIEWPORT.with(|c| c.get())
+}
+
 /// Parse a length (`px/em/rem/%/vw/vh`, bare `0`, `auto`, `none`).
 pub fn parse_length(value: &str) -> Option<Length> {
     let v = value.trim();
@@ -1863,7 +1876,8 @@ pub fn parse_length(value: &str) -> Option<Length> {
         return Some(Length::MaxContent);
     }
     if v.len() > 6 && v[..5].eq_ignore_ascii_case("calc(") && v.ends_with(')') {
-        let px = eval_calc_px(&v[5..v.len() - 1], 16.0, 800.0, 1280.0)?;
+        let (vh, vw) = calc_viewport();
+        let px = eval_calc_px(&v[5..v.len() - 1], 16.0, vh, vw)?;
         return Some(Length::Px(px));
     }
     let (num, unit) = split_number_unit(v)?;
@@ -5051,7 +5065,8 @@ fn apply_declaration(
         }
         "border-radius" => {
             if let Some(first) = value.split_whitespace().next().and_then(parse_length) {
-                if let Some(px) = first.value_px(parent_font_size, 800.0, 1280.0) {
+                let (vh, vw) = calc_viewport();
+                if let Some(px) = first.value_px(parent_font_size, vh, vw) {
                     if px.is_finite() {
                         style.border_radius = px.max(0.0);
                     }
@@ -5944,6 +5959,37 @@ fn resolve_css_vars(
 }
 
 pub fn compute_styles(
+    doc: &Document,
+    author: &Stylesheet,
+    viewport_width: u32,
+) -> std::collections::HashMap<NodeId, ComputedStyle> {
+    compute_styles_with_viewport(doc, author, viewport_width, 800)
+}
+
+/// Like [`compute_styles`], but resolves `calc()` `vw`/`vh` terms
+/// against the real CSS layout viewport instead of the historical
+/// 1280x800 reference. Mobile pages (ChatGPT) use
+/// `calc(100vw + ...)` for panel widths; evaluating those against
+/// 1280px produced 1590px-wide content inside a 393px viewport.
+pub fn compute_styles_with_viewport(
+    doc: &Document,
+    author: &Stylesheet,
+    viewport_width: u32,
+    viewport_height: u32,
+) -> std::collections::HashMap<NodeId, ComputedStyle> {
+    struct Restore((f32, f32));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CALC_VIEWPORT.with(|c| c.set(self.0));
+        }
+    }
+    let previous = CALC_VIEWPORT
+        .with(|c| c.replace((viewport_height.max(1) as f32, viewport_width.max(1) as f32)));
+    let _restore = Restore(previous);
+    compute_styles_inner(doc, author, viewport_width)
+}
+
+fn compute_styles_inner(
     doc: &Document,
     author: &Stylesheet,
     viewport_width: u32,
@@ -8082,6 +8128,24 @@ mod tests {
         assert_eq!(d.width, Length::Px(40.0));
         assert_eq!(d.z_index, Some(9));
         assert_eq!(d.background_color, Color::rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn calc_viewport_uses_layout_dimensions() {
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let el = doc
+            .append_element(html, "div", vec![("class".into(), "panel".into())])
+            .expect("panel");
+        let css = parse_stylesheet(
+            ".panel { width: calc(310px + 100vw); height: calc(100vh - 56px); }",
+            393,
+        );
+        let cs = compute_styles_with_viewport(&doc, &css, 393, 556);
+        let st = cs.get(&el).expect("panel");
+        assert_eq!(st.width, Length::Px(703.0));
+        assert_eq!(st.height, Length::Px(500.0));
     }
 
     #[test]
