@@ -708,8 +708,23 @@ fn layout_out_of_flow(
         feather_css::Length::Auto | feather_css::Length::NoneKw
     ) {
         let intrinsic = intrinsic_content_width(doc, styles, id, style).max(0.0);
+        // CSS 2.1 §10.3.7 shrink-to-fit must be bounded by the
+        // containing block when no offsets constrain it (fixed/absolute
+        // boxes). The intrinsic probe otherwise sizes an auto-width
+        // fixed ancestor to its full text width and every in-flow
+        // percentage descendant (for example width:100% with auto
+        // margins) inherits that off-viewport width.
+        let bounded = intrinsic.min(
+            (cb_w - {
+                let cm = margins(style, cb_w, viewport_h, viewport_w);
+                let cp = paddings(style, cb_w, viewport_h, viewport_w);
+                let cb = border_widths(style, cb_w, viewport_h, viewport_w);
+                cm.3 + cm.1 + cp.3 + cp.1 + cb.3 + cb.1
+            })
+            .max(0.0),
+        );
         eff_style = style.clone();
-        eff_style.width = feather_css::Length::Px(intrinsic);
+        eff_style.width = feather_css::Length::Px(bounded);
         &eff_style
     } else {
         style
@@ -3918,6 +3933,25 @@ mod tests {
             p.rect,
             col.rect
         );
+    }
+
+    #[test]
+    fn fixed_auto_width_clamps_intrinsic_to_containing_block() {
+        // position:fixed with auto width/right must shrink-to-fit
+        // within the viewport, not size to intrinsic text width; a
+        // width:100% paragraph inside should wrap/center in the test viewport.
+        let (doc, lay) = build(
+            "<div class=fixed><p>ChatGPT is AI. By using it, you agree to our Terms and Privacy Policy</p></div>",
+            ".fixed { position: fixed; bottom: 0; } p { width: 100%; margin: 0 auto; text-align: center; }",
+        );
+        let fixed = find(&lay.root, "div", &doc).expect("fixed");
+        assert!(
+            fixed.rect.width <= 800.0 + 0.5,
+            "fixed width {}",
+            fixed.rect.width
+        );
+        let p = find(&lay.root, "p", &doc).expect("p");
+        assert!(p.rect.width <= 800.0 + 0.5, "p width {}", p.rect.width);
     }
 
     #[test]
