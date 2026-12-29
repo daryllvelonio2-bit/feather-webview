@@ -814,6 +814,13 @@ impl DomBridge {
         self.with_document(|d| d.version())
     }
 
+    /// Arena slot count of the bridged document (host change-check:
+    /// pairs with `document_version` so a wholesale document swap
+    /// with a coincidentally equal version still re-bridges).
+    pub fn document_node_count(&self) -> usize {
+        self.with_document(|d| d.node_count())
+    }
+
     /// Queue a timer (B4). Returns the timer id (1-based).
     pub fn set_timeout(&self, source: String, delay_ms: u64) -> u64 {
         let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
