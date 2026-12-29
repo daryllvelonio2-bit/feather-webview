@@ -2529,6 +2529,12 @@ const WEB_API_SHIM: &str = r##"
   if (!g.__featherDynamicResourceCount) {
     g.__featherDynamicResourceCount = 0;
   }
+  function __featherIsModLoaded(u) {
+    return !!(
+      (g.__featherLoadedModules && g.__featherLoadedModules[u]) ||
+      (g.__featherModules && Object.prototype.hasOwnProperty.call(g.__featherModules, u))
+    );
+  }
   g.__featherSeedInitialResources = function() {
     if (!g.document || typeof g.document.getElementsByTagName !== "function") return;
     var scripts = g.document.getElementsByTagName("script");
@@ -2616,7 +2622,7 @@ const WEB_API_SHIM: &str = r##"
     if (!mode) return;
     var url = g.__featherResolveResourceUrl(src);
     if (!url || !/^https?:\/\//i.test(url)) return;
-    if (g.__featherStartedUrls[url] || (mode === "module" && g.__featherLoadedModules[url])) {
+    if (g.__featherStartedUrls[url] || (mode === "module" && __featherIsModLoaded(url))) {
       g.__featherStartedResources[key] = true;
       g.__featherFireResourceEvent(el, key, "load");
       return;
@@ -2641,7 +2647,7 @@ const WEB_API_SHIM: &str = r##"
         var depPromises = [];
         for (var i = 0; i < deps.length; i++) {
           var d = deps[i];
-          if (d && d !== url && !g.__featherLoadedModules[d] && !anc[d]) {
+          if (d && d !== url && !__featherIsModLoaded(d) && !anc[d]) {
             depPromises.push(g.__featherDynamicImport(d, url, anc));
           }
         }
@@ -2751,7 +2757,7 @@ const WEB_API_SHIM: &str = r##"
     if (!url || !/^https?:\/\//i.test(url)) {
       return Promise.reject(new TypeError("Cannot resolve module: " + spec));
     }
-    if (g.__featherLoadedModules[url]) {
+    if (__featherIsModLoaded(url)) {
       return Promise.resolve(g.__featherModules[url] || {});
     }
     if (ancestors && ancestors[url]) {
@@ -2783,7 +2789,7 @@ const WEB_API_SHIM: &str = r##"
       var depPromises = [];
       for (var i = 0; i < deps.length; i++) {
         var d = deps[i];
-        if (d && d !== url && !g.__featherLoadedModules[d] && !nextAnc[d]) {
+        if (d && d !== url && !__featherIsModLoaded(d) && !nextAnc[d]) {
           depPromises.push(g.__featherDynamicImport(d, url, nextAnc));
         }
       }
@@ -11459,6 +11465,46 @@ mod tests {
         assert_eq!(
             res,
             "\"8|#comment|updated|updated|updated|3|beta|4|11|#document-fragment|beta|1:1,1:2,3:beta|1|3|8|11|1\""
+        );
+    }
+
+    #[test]
+    fn static_module_marks_loaded_for_dynamic_import_dedup() {
+        let mut engine = BoaEngine::new();
+        let src = "globalThis.__modRuns = (globalThis.__modRuns || 0) + 1; export const count = globalThis.__modRuns;";
+        let transpiled =
+            crate::transpile_module_to_script(src, "https://ex.test/react.js", |spec| {
+                spec.to_owned()
+            });
+        engine.eval(&transpiled).expect("eval static module");
+        let loaded = engine
+            .eval(
+                "globalThis.__featherLoadedModules['https://ex.test/react.js'] === true && globalThis.__modRuns === 1",
+            )
+            .expect("loaded flag");
+        assert_eq!(loaded, "true");
+
+        engine
+            .eval(
+                "globalThis.__dynCount = -1; \
+                 globalThis.__featherDynamicImport('https://ex.test/react.js').then(function(m) { \
+                   globalThis.__dynCount = m.count; \
+                 });",
+            )
+            .expect("dynamic import");
+        let _ = engine.run_event_loop_turn();
+        let res = engine
+            .eval("[globalThis.__dynCount, globalThis.__modRuns].join('|')")
+            .expect("verify counts");
+        assert_eq!(res, "\"1|1\"");
+        let fetches = engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain_fetches_up_to(8);
+        assert!(
+            fetches.is_empty(),
+            "dynamic import re-fetched already-loaded static module: {fetches:?}"
         );
     }
 }
