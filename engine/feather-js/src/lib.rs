@@ -2706,87 +2706,58 @@ const WEB_API_SHIM: &str = r##"
       if (ev.__featherStopImmediate) break;
     }
   }
-  // Resolve a node id to its element wrapper: prefer the identity
-  // cache page scripts already hold; otherwise walk from
-  // documentElement through childNodes (which builds/caches wrapper
-  // objects via the native getters) until the id matches.
-  g.__featherFindWrapper = function(targetId) {
-    var want = String(targetId);
+  // Bubbling click dispatch for host taps (React root delegation).
+  // Rust (tap_at) supplies the full ancestor chain of node ids
+  // (target -> ... -> html) computed from the bridged document, so
+  // this shim never walks JS wrappers itself: it only resolves each
+  // id to its cached wrapper (building one via the query APIs when
+  // the page never touched that node) and invokes the matching
+  // listener buckets target-up with one shared event object.
+  function __featherInvokeBucket(key, ev) {
+    var b = listenerMap[key];
+    if (!b || !b[ev.type]) return;
+    var list = b[ev.type].slice();
+    for (var i = 0; i < list.length; i++) {
+      try { list[i].call(ev.currentTarget, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e) + (e && e.stack ? " | " + e.stack : "")); }
+      if (ev.__featherStopImmediate) break;
+    }
+  }
+  function __featherWrapperForId(id) {
+    var key = String(id);
     try {
-      if (g.__featherNodeWrappers && g.__featherNodeWrappers[want]) {
-        return g.__featherNodeWrappers[want];
+      if (g.__featherNodeWrappers && g.__featherNodeWrappers[key]) {
+        return g.__featherNodeWrappers[key];
       }
     } catch (_) {}
-    var root = null;
-    try { root = g.document && (g.document.documentElement || g.document.body || null); } catch (_) {}
-    if (!root) return null;
-    var stack = [root];
-    var seen = Object.create(null);
-    var guard = 0;
-    while (stack.length && guard < 65536) {
-      guard++;
-      var cur = stack.pop();
-      if (!cur) continue;
-      var cid = null;
-      try { cid = cur.__nodeId; } catch (_) {}
-      if (cid !== undefined && cid !== null) {
-        var key = String(cid);
-        if (key === want) return cur;
-        if (seen[key]) continue;
-        seen[key] = true;
-      }
-      var kids = null;
-      try { kids = cur.childNodes; } catch (_) {}
-      if (kids) {
-        for (var i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
-      }
-    }
+    // Page never wrapped this node: force one wrapper build through
+    // the native query path, then re-read the identity cache.
     try {
-      if (g.__featherNodeWrappers && g.__featherNodeWrappers[want]) {
-        return g.__featherNodeWrappers[want];
+      if (g.document && typeof g.document.querySelectorAll === "function") {
+        g.document.querySelectorAll("*");
+      }
+    } catch (_) {}
+    try {
+      if (g.__featherNodeWrappers && g.__featherNodeWrappers[key]) {
+        return g.__featherNodeWrappers[key];
       }
     } catch (_) {}
     return null;
-  };
-  g.__featherDispatchClick = function(targetId, x, y) {
-    var targetEl = null;
-    try {
-      if (g.document && typeof g.document.getElementById === "function") {
-        // Resolve the wrapper through the cache the page built:
-        // getElementById only helps for id-bearing nodes, so fall
-        // back to walking from a known root via the wrapper cache.
-        if (g.__featherNodeWrappers && g.__featherNodeWrappers[String(targetId)]) {
-          targetEl = g.__featherNodeWrappers[String(targetId)];
-        }
-      }
-    } catch (_) {}
-    if (!targetEl && g.document && g.document.body) {
-      // No cached wrapper yet (script never touched this node):
-      // resolve by structural search using the same cache the
-      // query APIs populate.
-      try {
-        if (typeof g.__featherFindWrapper === "function") {
-          targetEl = g.__featherFindWrapper(targetId);
-        }
-      } catch (_) {}
-    }
-    var path = [];
-    var cur = targetEl;
-    var guard = 0;
-    while (cur && guard < 512) {
-      path.push(cur);
-      var parent = null;
-      try { parent = cur.parentNode || cur.parentElement || null; } catch (_) { parent = null; }
-      if (!parent || parent === cur) break;
-      cur = parent;
-      guard++;
-    }
+  }
+  // chainIds: [targetId, parentId, ..., htmlId] (document excluded).
+  // Returns false only when a handler called preventDefault().
+  g.__featherDispatchClick = function(chainIds, x, y) {
     var stopped = false;
+    var path = [];
+    var i;
+    for (i = 0; i < chainIds.length; i++) {
+      var w = __featherWrapperForId(chainIds[i]);
+      if (w) path.push(w);
+    }
     var ev = {
       type: "click",
       bubbles: true,
       cancelable: true,
-      target: targetEl,
+      target: path.length ? path[0] : null,
       currentTarget: null,
       defaultPrevented: false,
       clientX: x || 0,
@@ -2798,8 +2769,7 @@ const WEB_API_SHIM: &str = r##"
       stopImmediatePropagation: function() { stopped = true; this.__featherStopImmediate = true; },
       composedPath: function() { return path.concat([g.document, g]); }
     };
-    // Target + bubble phases over element buckets.
-    for (var i = 0; i < path.length; i++) {
+    for (i = 0; i < path.length; i++) {
       if (stopped) break;
       var node = path[i];
       var nid = null;

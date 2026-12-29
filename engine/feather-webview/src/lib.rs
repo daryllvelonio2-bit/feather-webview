@@ -5104,9 +5104,24 @@ impl WebView {
             // when a handler called preventDefault(); only then is
             // the host's fallback link/form handling suppressed.
             // Focus return below still runs after dispatch.
+            // Ancestor chain (target -> ... -> html) from the host
+            // document: the shim must not walk JS wrappers itself
+            // (wrapper builds re-enter native getters on this stack;
+            // host-driven chain keeps dispatch off that path).
+            let mut chain: Vec<feather_dom::NodeId> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut cursor = Some(target);
+            while let Some(id) = cursor {
+                if !seen.insert(id) {
+                    break;
+                }
+                chain.push(id);
+                cursor = self.document.parent_of(id);
+            }
+            let chain_json = serde_json::to_string(&chain).unwrap_or_else(|_| "[]".to_owned());
             let script = format!(
-                "typeof globalThis.__featherDispatchClick === 'function' ? globalThis.__featherDispatchClick({target}, {x}, {y}) : true",
-                target = target,
+                "typeof globalThis.__featherDispatchClick === 'function' ? globalThis.__featherDispatchClick({chain}, {x}, {y}) : true",
+                chain = chain_json,
                 x = page_x,
                 y = page_y,
             );
