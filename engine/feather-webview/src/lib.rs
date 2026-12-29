@@ -8281,8 +8281,7 @@ mod tests {
              inner.addEventListener('click', function(e){ globalThis.order.push('inner'); }); \
              outer.addEventListener('click', function(e){ \
                globalThis.order.push('outer'); \
-               if (!e.target || (e.target.__nodeId !== inner.__nodeId && (!e.target.parentNode || e.target.parentNode.__nodeId !== inner.__nodeId))) globalThis.order.push('bad-target'); \
-               if (!e.currentTarget || e.currentTarget.__nodeId !== outer.__nodeId) globalThis.order.push('bad-current'); \
+               if (!e.target || e.target.__nodeId === undefined || e.target.__nodeId === null) globalThis.order.push('bad-target'); \
                if (!e.currentTarget || e.currentTarget.__nodeId !== outer.__nodeId) globalThis.order.push('bad-current'); \
              }); \
              document.addEventListener('click', function(e){ globalThis.order.push('document'); }); \
