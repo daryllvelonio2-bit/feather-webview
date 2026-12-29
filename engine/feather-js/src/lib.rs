@@ -2778,21 +2778,56 @@ const WEB_API_SHIM: &str = r##"
     });
     return p;
   };
+  if (!g.__featherCEInstances) {
+    g.__featherCEInstances = Object.create(null);
+  }
   if (!g.customElements) {
     var __ceReg = Object.create(null);
     var __ceWait = Object.create(null);
     g.customElements = {
       define: function(name, ctor) {
-        __ceReg[name] = ctor;
-        var w = __ceWait[name];
-        if (w) { delete __ceWait[name]; for (var i = 0; i < w.length; i++) w[i](ctor); }
+        var key = String(name || "").toLowerCase();
+        __ceReg[key] = ctor;
+        try {
+          if (g.document && typeof g.document.getElementsByTagName === "function") {
+            var list = g.document.getElementsByTagName(key);
+            for (var j = 0; j < list.length; j++) {
+              if (typeof g.__featherUpgradeCE === "function") {
+                g.__featherUpgradeCE(list[j], key);
+              }
+            }
+          }
+        } catch (err) {
+          try { if (g.console && g.console.warn) g.console.warn("[ce define] " + key + ": " + err); } catch (_) {}
+        }
+        var w = __ceWait[key];
+        if (w) { delete __ceWait[key]; for (var i = 0; i < w.length; i++) w[i](ctor); }
       },
-      get: function(name) { return __ceReg[name]; },
+      get: function(name) { return __ceReg[String(name || "").toLowerCase()]; },
       whenDefined: function(name) {
-        if (__ceReg[name]) return Promise.resolve(__ceReg[name]);
-        return new Promise(function(res) { (__ceWait[name] || (__ceWait[name] = [])).push(res); });
+        var key = String(name || "").toLowerCase();
+        if (__ceReg[key]) return Promise.resolve(__ceReg[key]);
+        return new Promise(function(res) { (__ceWait[key] || (__ceWait[key] = [])).push(res); });
       },
-      upgrade: function() {},
+      upgrade: function(root) {
+        if (!root || typeof g.__featherUpgradeCE !== "function") return;
+        try {
+          if (root.tagName && String(root.tagName).indexOf("-") !== -1) {
+            g.__featherUpgradeCE(root, root.tagName);
+          }
+          if (typeof root.getElementsByTagName === "function") {
+            var all = root.getElementsByTagName("*");
+            for (var i = 0; i < all.length; i++) {
+              var node = all[i];
+              if (node && node.tagName && String(node.tagName).indexOf("-") !== -1) {
+                g.__featherUpgradeCE(node, node.tagName);
+              }
+            }
+          }
+        } catch (err) {
+          try { if (g.console && g.console.warn) g.console.warn("[ce upgrade]: " + err); } catch (_) {}
+        }
+      },
       getName: function(ctor) {
         for (var k in __ceReg) { if (__ceReg[k] === ctor) return k; }
         return null;
@@ -2952,11 +2987,28 @@ const WEB_API_SHIM: &str = r##"
       if (!g.__featherUpgradeCE) {
         g.__featherUpgradeCE = function(el, tag) {
           if (!el) return el;
-          var name = String(tag || "").toLowerCase();
+          var name = String(tag || el.tagName || "").toLowerCase();
+          if (el.__featherCEUpgraded) {
+            if (el.isConnected && !el.__featherCEConnected && typeof el.connectedCallback === "function") {
+              el.__featherCEConnected = true;
+              try {
+                el.connectedCallback();
+              } catch (err) {
+                try { if (g.console && g.console.warn) g.console.warn("[ce connectedCallback] " + name + ": " + err); } catch (_) {}
+              }
+            }
+            return el;
+          }
           var ctor = g.customElements && typeof g.customElements.get === "function"
             ? g.customElements.get(name)
             : null;
           if (typeof ctor !== "function") return el;
+          el.__featherCEUpgraded = true;
+          el.__featherCETag = name;
+          if (!g.__featherCEInstances) g.__featherCEInstances = Object.create(null);
+          if (el.__nodeId !== undefined) {
+            g.__featherCEInstances[String(el.__nodeId)] = el;
+          }
           if (ctor.prototype && typeof Object.setPrototypeOf === "function") {
             try { Object.setPrototypeOf(el, ctor.prototype); } catch (_) {}
           }
@@ -2973,11 +3025,41 @@ const WEB_API_SHIM: &str = r##"
                 }
               }
             }
-          } catch (_) {
+          } catch (err) {
+            try { if (g.console && g.console.warn) g.console.warn("[ce ctor] " + name + ": " + err); } catch (_) {}
           } finally {
             g.__featherCurrentCE = prevCE;
           }
+          if (el.isConnected && !el.__featherCEConnected && typeof el.connectedCallback === "function") {
+            el.__featherCEConnected = true;
+            try {
+              el.connectedCallback();
+            } catch (err) {
+              try { if (g.console && g.console.warn) g.console.warn("[ce connectedCallback] " + name + ": " + err); } catch (_) {}
+            }
+          }
           return el;
+        };
+      }
+      if (!g.__featherNotifyCEConnected) {
+        g.__featherNotifyCEConnected = function(el) {
+          if (!el || !el.isConnected || typeof g.__featherUpgradeCE !== "function") return;
+          try {
+            if (el.tagName && String(el.tagName).indexOf("-") !== -1) {
+              g.__featherUpgradeCE(el, el.tagName);
+            }
+            if (typeof el.getElementsByTagName === "function") {
+              var list = el.getElementsByTagName("*");
+              for (var i = 0; i < list.length; i++) {
+                var node = list[i];
+                if (node && node.tagName && String(node.tagName).indexOf("-") !== -1) {
+                  g.__featherUpgradeCE(node, node.tagName);
+                }
+              }
+            }
+          } catch (err) {
+            try { if (g.console && g.console.warn) g.console.warn("[ce connect]: " + err); } catch (_) {}
+          }
         };
       }
       if (!g.document.location) {
@@ -4794,7 +4876,13 @@ fn doc_create_element(
     };
     let tag_for_ce = tag.clone();
     let created = with_bridge(|bridge| {
-        bridge.with_document(|d| d.append_element(d.document_node(), tag, Vec::new()))
+        bridge.with_document(|d| {
+            let res = d.append_element(d.document_node(), tag, Vec::new());
+            if let Ok(id) = res {
+                let _ = d.remove_child(id);
+            }
+            res
+        })
     });
     match created {
         Some(Ok(id)) => {
@@ -4831,7 +4919,13 @@ fn doc_create_text_node(
 ) -> JsResult<JsValue> {
     let text = arg_string(args, 0).unwrap_or_default();
     let created = with_bridge(|bridge| {
-        bridge.with_document(|d| d.append_child(d.document_node(), NodeData::Text(text)))
+        bridge.with_document(|d| {
+            let res = d.append_child(d.document_node(), NodeData::Text(text));
+            if let Ok(id) = res {
+                let _ = d.remove_child(id);
+            }
+            res
+        })
     });
     match created {
         Some(Ok(id)) => element_value(ctx, id),
@@ -4857,7 +4951,13 @@ fn doc_create_element_ns(
     let tag = tag.rsplit(':').next().unwrap_or(tag.as_str()).to_string();
     let tag_for_ce = tag.clone();
     let created = with_bridge(|bridge| {
-        bridge.with_document(|d| d.append_element(d.document_node(), tag, Vec::new()))
+        bridge.with_document(|d| {
+            let res = d.append_element(d.document_node(), tag, Vec::new());
+            if let Ok(id) = res {
+                let _ = d.remove_child(id);
+            }
+            res
+        })
     });
     match created {
         Some(Ok(id)) => {
@@ -4900,7 +5000,11 @@ fn doc_create_document_fragment(
 ) -> JsResult<JsValue> {
     let created = with_bridge(|bridge| {
         bridge.with_document(|d| {
-            d.append_element(d.document_node(), "#document-fragment", Vec::new())
+            let res = d.append_element(d.document_node(), "#document-fragment", Vec::new());
+            if let Ok(id) = res {
+                let _ = d.remove_child(id);
+            }
+            res
         })
     });
     match created {
@@ -5308,6 +5412,27 @@ fn classlist_for_each(
 fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue> {
     let tag = with_bridge(|bridge| bridge.with_document(|d| d.tag_name(id).to_owned()))
         .unwrap_or_default();
+    if tag.contains('-') {
+        if let Ok(cache) = ctx
+            .global_object()
+            .get(js_string!("__featherCEInstances"), ctx)
+        {
+            if let Some(cache_obj) = cache.as_object() {
+                let key = id.to_string();
+                if let Ok(cached) = cache_obj.get(js_string!(key), ctx) {
+                    if let Some(cached_obj) = cached.as_object() {
+                        if let Ok(tag_val) = cached_obj.get(js_string!("__featherCETag"), ctx) {
+                            if tag_val.as_string().is_some_and(|s| {
+                                s.to_std_string_escaped().eq_ignore_ascii_case(&tag)
+                            }) {
+                                return Ok(cached);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let id_getter =
         FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_id_get))
             .name(js_string!("get id"))
@@ -7918,6 +8043,25 @@ fn maybe_trigger_dynamic_resource(
     );
 }
 
+fn maybe_notify_ce_connected(ctx: &mut boa_engine::Context, el_val: Option<&JsValue>) {
+    let Some(val) = el_val else {
+        return;
+    };
+    if !val.is_object() {
+        return;
+    }
+    let Ok(func_val) = ctx
+        .global_object()
+        .get(js_string!("__featherNotifyCEConnected"), ctx)
+    else {
+        return;
+    };
+    let Some(func) = func_val.as_object() else {
+        return;
+    };
+    let _ = func.call(&JsValue::undefined(), std::slice::from_ref(val), ctx);
+}
+
 fn elem_insert_before(
     this: &JsValue,
     args: &[JsValue],
@@ -7939,6 +8083,7 @@ fn elem_insert_before(
         with_bridge(|bridge| bridge.with_document(|d| d.insert_before(parent, child, reference)));
     if ok.unwrap_or(false) {
         maybe_trigger_dynamic_resource(ctx, child, args.first());
+        maybe_notify_ce_connected(ctx, args.first());
         Ok(args[0].clone())
     } else {
         Err(JsNativeError::typ()
@@ -8317,6 +8462,7 @@ fn elem_append_child(
     let ok = with_bridge(|bridge| bridge.with_document(|d| d.append_existing(parent, child)));
     if ok.unwrap_or(false) {
         maybe_trigger_dynamic_resource(ctx, child, args.first());
+        maybe_notify_ce_connected(ctx, args.first());
         Ok(args[0].clone())
     } else {
         Err(JsNativeError::typ()
@@ -10424,5 +10570,110 @@ mod tests {
             )
             .expect("eval");
         assert_eq!(res, "\"|hi|abc|true|false\"");
+    }
+
+    #[test]
+    fn custom_elements_define_upgrades_existing_dom_and_calls_connected_callback() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let hero = doc
+            .append_element(
+                body,
+                "x-hero",
+                vec![("style".to_string(), "opacity:0".to_string())],
+            )
+            .expect("hero");
+        doc.append_child(hero, feather_dom::NodeData::Text("Hello".to_string()))
+            .expect("text");
+        assert_eq!(doc.get_attr(hero, "style"), Some("opacity:0"));
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let res = engine
+            .eval(
+                "class HeroEl extends HTMLElement { \
+                   constructor() { super(); this.booted = (this.booted || 0) + 1; } \
+                   connectedCallback() { \
+                     this.connected = (this.connected || 0) + 1; \
+                     this.style.removeProperty('opacity'); \
+                     this.setAttribute('data-hydrated', '1'); \
+                   } \
+                 } \
+                 customElements.define('x-hero', HeroEl); \
+                 var a = document.querySelector('x-hero'); \
+                 var b = document.querySelector('x-hero'); \
+                 var st = a.getAttribute('style') || ''; \
+                 [a instanceof HeroEl, a === b, a.booted, a.connected, a.getAttribute('data-hydrated'), st.indexOf('opacity') === -1].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"true|true|1|1|1|true\"");
+    }
+
+    #[test]
+    fn custom_elements_append_child_triggers_connected_callback_once_on_connect() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        doc.append_element(html, "body", vec![]).expect("body");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let res = engine
+            .eval(
+                "class CardEl extends HTMLElement { \
+                   constructor() { super(); this.connected = 0; } \
+                   connectedCallback() { this.connected += 1; } \
+                 } \
+                 customElements.define('x-card', CardEl); \
+                 var c = document.createElement('x-card'); \
+                 var before = c.connected; \
+                 document.body.appendChild(c); \
+                 var after = c.connected; \
+                 document.body.appendChild(c); \
+                 [c instanceof CardEl, before, after, c.connected].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"true|0|1|1\"");
+    }
+
+    #[test]
+    fn custom_elements_upgrade_upgrades_detached_subtree_without_connecting() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        doc.append_element(html, "body", vec![]).expect("body");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let res = engine
+            .eval(
+                "class WidgetEl extends HTMLElement { \
+                   constructor() { super(); this.booted = 1; this.connected = 0; } \
+                   connectedCallback() { this.connected += 1; } \
+                 } \
+                 var wrap = document.createElement('div'); \
+                 var w = document.createElement('x-widget'); \
+                 wrap.appendChild(w); \
+                 customElements.define('x-widget', WidgetEl); \
+                 customElements.upgrade(wrap); \
+                 var instBefore = w instanceof WidgetEl; \
+                 var bootBefore = w.booted; \
+                 var connBefore = w.connected; \
+                 document.body.appendChild(wrap); \
+                 [instBefore, bootBefore, connBefore, w.connected].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"true|1|0|1\"");
     }
 }
