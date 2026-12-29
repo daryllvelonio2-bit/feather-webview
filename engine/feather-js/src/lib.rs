@@ -619,6 +619,9 @@ pub const DEFAULT_EVAL_BUDGET: std::time::Duration = std::time::Duration::from_s
 #[derive(Default)]
 pub struct DomBridge {
     document: Arc<Mutex<Document>>,
+    /// Generation counter incremented on every `set_document` call so
+    /// JS DOM wrapper caches invalidate automatically on document swaps.
+    doc_gen: Mutex<u64>,
     /// Pending timers: (deadline, seq, source). FIFO per deadline.
     timers: Mutex<Vec<(Instant, u64, String)>>,
     seq: Mutex<u64>,
@@ -765,6 +768,13 @@ impl DomBridge {
         if let Ok(mut guard) = self.document.lock() {
             *guard = doc;
         }
+        let mut gen = self.doc_gen.lock().unwrap_or_else(|e| e.into_inner());
+        *gen = gen.wrapping_add(1);
+    }
+
+    /// Monotonic document replacement generation for JS wrapper cache keys.
+    pub fn document_generation(&self) -> u64 {
+        *self.doc_gen.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Run `f` against the document.
@@ -1713,6 +1723,11 @@ fn install_dom(context: &mut boa_engine::Context) {
             1,
         )
         .function(
+            NativeFunction::from_fn_ptr(doc_create_comment),
+            js_string!("createComment"),
+            1,
+        )
+        .function(
             NativeFunction::from_fn_ptr(doc_create_element_ns),
             js_string!("createElementNS"),
             2,
@@ -2368,6 +2383,19 @@ const WEB_API_SHIM: &str = r##"
       }
     }
   }
+  if (g.Node) {
+    var _nodeConsts = {
+      ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, CDATA_SECTION_NODE: 4,
+      PROCESSING_INSTRUCTION_NODE: 7, COMMENT_NODE: 8, DOCUMENT_NODE: 9,
+      DOCUMENT_TYPE_NODE: 10, DOCUMENT_FRAGMENT_NODE: 11,
+      DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2,
+      DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 8,
+      DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 32
+    };
+    for (var _nc in _nodeConsts) {
+      if (g.Node[_nc] === undefined) g.Node[_nc] = _nodeConsts[_nc];
+    }
+  }
   var nextTimer = 1;
   var timers = {};
   function schedule(fn, delay, repeat, extra) {
@@ -2780,6 +2808,9 @@ const WEB_API_SHIM: &str = r##"
   };
   if (!g.__featherCEInstances) {
     g.__featherCEInstances = Object.create(null);
+  }
+  if (!g.__featherNodeWrappers) {
+    g.__featherNodeWrappers = Object.create(null);
   }
   if (!g.customElements) {
     var __ceReg = Object.create(null);
@@ -4951,15 +4982,20 @@ fn doc_create_element(
     }
 }
 
-fn doc_create_text_node(
-    _this: &JsValue,
-    args: &[JsValue],
+fn create_detached_char_node(
     ctx: &mut boa_engine::Context,
+    args: &[JsValue],
+    is_comment: bool,
 ) -> JsResult<JsValue> {
     let text = arg_string(args, 0).unwrap_or_default();
     let created = with_bridge(|bridge| {
         bridge.with_document(|d| {
-            let res = d.append_child(d.document_node(), NodeData::Text(text));
+            let data = if is_comment {
+                NodeData::Comment(text)
+            } else {
+                NodeData::Text(text)
+            };
+            let res = d.append_child(d.document_node(), data);
             if let Ok(id) = res {
                 let _ = d.remove_child(id);
             }
@@ -4970,6 +5006,22 @@ fn doc_create_text_node(
         Some(Ok(id)) => element_value(ctx, id),
         _ => Ok(JsValue::null()),
     }
+}
+
+fn doc_create_text_node(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    create_detached_char_node(ctx, args, false)
+}
+
+fn doc_create_comment(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    create_detached_char_node(ctx, args, true)
 }
 
 /// `document.createElementNS(ns, tag)` — namespace-agnostic: local
@@ -5446,20 +5498,75 @@ fn classlist_for_each(
     Ok(JsValue::undefined())
 }
 
-/// Build the JS wrapper object for a DOM node: `id`, `className`,
-/// `tagName`, `textContent`, `classList`, `style`, `appendChild`,
-/// `addEventListener` (B2/B3 subset).
+/// Build or return the cached JS wrapper object for a DOM node:
+/// preserves `===` identity and JS expando properties (e.g. React
+/// fiber pointers) across queries while backing accessors live against
+/// the arena `NodeId`.
 fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue> {
-    let tag = with_bridge(|bridge| bridge.with_document(|d| d.tag_name(id).to_owned()))
-        .unwrap_or_default();
-    if tag.contains('-') {
-        if let Ok(cache) = ctx
-            .global_object()
-            .get(js_string!("__featherCEInstances"), ctx)
-        {
+    let (doc_gen, node_meta) = with_bridge(|bridge| {
+        let gen = bridge.document_generation();
+        let meta = bridge.with_document(|d| match d.node(id).map(|n| &n.data) {
+            Ok(NodeData::Element(el)) if el.tag == "#document-fragment" => (
+                11_i32,
+                "#document-fragment".to_owned(),
+                String::new(),
+                false,
+            ),
+            Ok(NodeData::Element(el)) => (1_i32, el.tag.to_uppercase(), el.tag.clone(), false),
+            Ok(NodeData::Comment(_)) => (8_i32, "#comment".to_owned(), String::new(), true),
+            Ok(NodeData::Text(_)) => (3_i32, "#text".to_owned(), String::new(), true),
+            Ok(NodeData::Document) => (9_i32, "#document".to_owned(), String::new(), false),
+            Ok(NodeData::Doctype(name)) => (10_i32, name.clone(), String::new(), false),
+            Err(_) => (1_i32, String::new(), String::new(), false),
+        });
+        (gen, meta)
+    })
+    .unwrap_or((0, (1_i32, String::new(), String::new(), false)));
+    let (node_type, node_name, tag, is_char_data) = node_meta;
+    let is_element = node_type == 1;
+
+    let global = ctx.global_object();
+    let gen_matches = global
+        .get(js_string!("__featherNodeWrappersGen"), ctx)
+        .ok()
+        .and_then(|v| v.as_number())
+        .is_some_and(|n| (n as u64) == doc_gen);
+    if !gen_matches {
+        let _ = global.set(
+            js_string!("__featherNodeWrappers"),
+            JsValue::from(ObjectInitializer::new(ctx).build()),
+            false,
+            ctx,
+        );
+        let _ = global.set(
+            js_string!("__featherCEInstances"),
+            JsValue::from(ObjectInitializer::new(ctx).build()),
+            false,
+            ctx,
+        );
+        let _ = global.set(
+            js_string!("__featherNodeWrappersGen"),
+            JsValue::from(doc_gen as f64),
+            false,
+            ctx,
+        );
+    }
+
+    let id_key = id.to_string();
+    if let Ok(cache) = global.get(js_string!("__featherNodeWrappers"), ctx) {
+        if let Some(cache_obj) = cache.as_object() {
+            if let Ok(cached) = cache_obj.get(js_string!(id_key.as_str()), ctx) {
+                if cached.is_object() {
+                    return Ok(cached);
+                }
+            }
+        }
+    }
+
+    if is_element && tag.contains('-') {
+        if let Ok(cache) = global.get(js_string!("__featherCEInstances"), ctx) {
             if let Some(cache_obj) = cache.as_object() {
-                let key = id.to_string();
-                if let Ok(cached) = cache_obj.get(js_string!(key), ctx) {
+                if let Ok(cached) = cache_obj.get(js_string!(id_key.as_str()), ctx) {
                     if let Some(cached_obj) = cached.as_object() {
                         if let Ok(tag_val) = cached_obj.get(js_string!("__featherCETag"), ctx) {
                             if tag_val.as_string().is_some_and(|s| {
@@ -5704,12 +5811,6 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     )
     .name(js_string!("get attributes"))
     .build();
-    let node_type = if tag.is_empty() { 3_i32 } else { 1_i32 };
-    let node_name = if tag.is_empty() {
-        "#text".to_owned()
-    } else {
-        tag.to_uppercase()
-    };
     let inner_text_getter =
         FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_text_get))
             .name(js_string!("get innerText"))
@@ -5718,6 +5819,18 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_text_set))
             .name(js_string!("set innerText"))
             .build();
+    let node_val_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_node_value_get),
+    )
+    .name(js_string!("get nodeValue"))
+    .build();
+    let node_val_setter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_node_value_set),
+    )
+    .name(js_string!("set nodeValue"))
+    .build();
 
     let obj = ObjectInitializer::new(ctx)
         .property(
@@ -5840,6 +5953,12 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             js_string!("innerText"),
             Some(inner_text_getter),
             Some(inner_text_setter),
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("nodeValue"),
+            Some(node_val_getter),
+            Some(node_val_setter),
             Attribute::CONFIGURABLE,
         )
         .accessor(
@@ -5975,7 +6094,7 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     // Custom elements inherit prototype getters/methods (e.g., `get name()`,
     // `open()`) from their registered class; skip element-specific reflected
     // attribute accessors on hyphenated tags so they don't shadow class members.
-    if !tag.contains('-') {
+    if is_element && !tag.contains('-') {
         install_reflected_str_attr!(obj, ctx, "src", "src", elem_src_get, elem_src_set);
         install_reflected_str_attr!(obj, ctx, "href", "href", elem_href_get, elem_href_set);
         install_reflected_str_attr!(obj, ctx, "type", "type", elem_type_get, elem_type_set);
@@ -6361,14 +6480,47 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         false,
         ctx,
     )?;
-    if tag.eq_ignore_ascii_case("template") {
+    if is_char_data {
+        let data_get = FunctionObjectBuilder::new(
+            ctx.realm(),
+            NativeFunction::from_fn_ptr(elem_node_value_get),
+        )
+        .name(js_string!("get data"))
+        .build();
+        let data_set = FunctionObjectBuilder::new(
+            ctx.realm(),
+            NativeFunction::from_fn_ptr(elem_node_value_set),
+        )
+        .name(js_string!("set data"))
+        .build();
+        let data_desc = boa_engine::property::PropertyDescriptor::builder()
+            .get(data_get)
+            .set(data_set)
+            .enumerable(true)
+            .configurable(true)
+            .build();
+        let _ = obj.define_property_or_throw(js_string!("data"), data_desc, ctx);
+        let len_get = FunctionObjectBuilder::new(
+            ctx.realm(),
+            NativeFunction::from_fn_ptr(elem_char_data_length_get),
+        )
+        .name(js_string!("get length"))
+        .build();
+        let len_desc = boa_engine::property::PropertyDescriptor::builder()
+            .get(len_get)
+            .enumerable(true)
+            .configurable(true)
+            .build();
+        let _ = obj.define_property_or_throw(js_string!("length"), len_desc, ctx);
+    }
+    if is_element && tag.eq_ignore_ascii_case("template") {
         obj.set(
             js_string!("content"),
             JsValue::from(obj.clone()),
             false,
             ctx,
         )?;
-    } else if tag.eq_ignore_ascii_case("meta") {
+    } else if is_element && tag.eq_ignore_ascii_case("meta") {
         install_reflected_str_attr!(
             obj,
             ctx,
@@ -6379,7 +6531,15 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         );
     }
     let val = JsValue::from(obj.clone());
-    if tag.contains('-') {
+    if let Ok(cache) = ctx
+        .global_object()
+        .get(js_string!("__featherNodeWrappers"), ctx)
+    {
+        if let Some(cache_obj) = cache.as_object() {
+            let _ = cache_obj.set(js_string!(id_key.as_str()), val.clone(), false, ctx);
+        }
+    }
+    if is_element && tag.contains('-') {
         let _ = obj.set(
             js_string!("__featherCETag"),
             JsValue::from(js_string!(tag.to_ascii_lowercase())),
@@ -6391,7 +6551,7 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             .get(js_string!("__featherCEInstances"), ctx)
         {
             if let Some(cache_obj) = cache.as_object() {
-                let _ = cache_obj.set(js_string!(id.to_string()), val.clone(), false, ctx);
+                let _ = cache_obj.set(js_string!(id_key.as_str()), val.clone(), false, ctx);
             }
         }
     }
@@ -6568,6 +6728,41 @@ fn elem_get_attribute(
     })
 }
 
+fn sync_dataset_attr(
+    this: &JsValue,
+    name: &str,
+    value: Option<&str>,
+    ctx: &mut boa_engine::Context,
+) {
+    let Some(prefix) = name.get(..5) else {
+        return;
+    };
+    if !prefix.eq_ignore_ascii_case("data-") {
+        return;
+    }
+    let Some(rest) = name.get(5..) else {
+        return;
+    };
+    let Some(this_obj) = this.as_object() else {
+        return;
+    };
+    let Ok(ds_val) = this_obj.get(js_string!("dataset"), ctx) else {
+        return;
+    };
+    let Some(ds_obj) = ds_val.as_object() else {
+        return;
+    };
+    let camel = kebab_to_camel(&rest.to_ascii_lowercase());
+    match value {
+        Some(v) => {
+            let _ = ds_obj.set(js_string!(camel), JsValue::from(js_string!(v)), false, ctx);
+        }
+        None => {
+            let _ = ds_obj.delete_property_or_throw(js_string!(camel), ctx);
+        }
+    }
+}
+
 fn elem_set_attribute(
     this: &JsValue,
     args: &[JsValue],
@@ -6581,6 +6776,7 @@ fn elem_set_attribute(
     };
     let value = arg_dom_string(args, 1, ctx);
     let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, &name, &value)));
+    sync_dataset_attr(this, &name, Some(&value), ctx);
     if name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("href") {
         maybe_trigger_dynamic_resource(ctx, id, Some(this));
     }
@@ -6599,6 +6795,7 @@ fn elem_remove_attribute(
         return Ok(JsValue::undefined());
     };
     let _ = with_bridge(|bridge| bridge.with_document(|d| d.remove_attr(id, &name)));
+    sync_dataset_attr(this, &name, None, ctx);
     Ok(JsValue::undefined())
 }
 
@@ -7589,6 +7786,66 @@ fn elem_class_name_set(
     Ok(JsValue::undefined())
 }
 
+fn elem_node_value_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let val =
+        with_bridge(|bridge| bridge.with_document(|d| d.node_data_text(id).map(str::to_owned)))
+            .flatten();
+    Ok(match val {
+        Some(t) => JsValue::from(js_string!(t)),
+        None => JsValue::null(),
+    })
+}
+
+fn elem_node_value_set(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::undefined());
+    };
+    let text = args
+        .first()
+        .filter(|v| !v.is_null() && !v.is_undefined())
+        .and_then(|v| v.to_string(ctx).ok())
+        .map(|s| s.to_std_string_escaped())
+        .unwrap_or_default();
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            if d.node_data_text(id).is_some() {
+                d.set_text_content(id, &text);
+            }
+        })
+    });
+    Ok(JsValue::undefined())
+}
+
+fn elem_char_data_length_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(0_i32));
+    };
+    let len = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.node_data_text(id)
+                .map(|t| t.encode_utf16().count() as i32)
+                .unwrap_or(0)
+        })
+    })
+    .unwrap_or(0);
+    Ok(JsValue::from(len))
+}
+
 /// `textContent` getter (B2/D5): live read from the bridged
 /// document via the wrapper's `__nodeId` marker.
 fn elem_text_get(
@@ -7599,8 +7856,16 @@ fn elem_text_get(
     let Some(id) = node_id_of(this, ctx) else {
         return Ok(JsValue::from(js_string!("")));
     };
-    let text =
-        with_bridge(|bridge| bridge.with_document(|d| d.text_content(id))).unwrap_or_default();
+    let text = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            if let Some(t) = d.node_data_text(id) {
+                t.to_owned()
+            } else {
+                d.text_content(id)
+            }
+        })
+    })
+    .unwrap_or_default();
     Ok(JsValue::from(js_string!(text)))
 }
 
@@ -8133,6 +8398,58 @@ fn maybe_notify_ce_connected(ctx: &mut boa_engine::Context, el_val: Option<&JsVa
     let _ = func.call(&JsValue::undefined(), std::slice::from_ref(val), ctx);
 }
 
+fn insert_dom_child(
+    ctx: &mut boa_engine::Context,
+    parent: NodeId,
+    child: NodeId,
+    child_js: &JsValue,
+    reference: Option<NodeId>,
+) -> bool {
+    let is_frag =
+        with_bridge(|bridge| bridge.with_document(|d| d.tag_name(child) == "#document-fragment"))
+            .unwrap_or(false);
+    if is_frag {
+        let moved = with_bridge(|bridge| {
+            bridge.with_document(|d| {
+                if d.node(parent).is_err() || d.node(child).is_err() {
+                    return None;
+                }
+                if let Some(r) = reference {
+                    if d.parent_of(r) != Some(parent) {
+                        return None;
+                    }
+                }
+                let kids = d.children_of(child).to_vec();
+                for &k in &kids {
+                    if !d.insert_before(parent, k, reference) {
+                        return None;
+                    }
+                }
+                Some(kids)
+            })
+        });
+        let Some(Some(kids)) = moved else {
+            return false;
+        };
+        for k in kids {
+            if let Ok(k_val) = element_value(ctx, k) {
+                maybe_trigger_dynamic_resource(ctx, k, Some(&k_val));
+                maybe_notify_ce_connected(ctx, Some(&k_val));
+            }
+        }
+        return true;
+    }
+    let ok =
+        with_bridge(|bridge| bridge.with_document(|d| d.insert_before(parent, child, reference)));
+    if ok.unwrap_or(false) {
+        maybe_trigger_dynamic_resource(ctx, child, Some(child_js));
+        maybe_notify_ce_connected(ctx, Some(child_js));
+        true
+    } else {
+        false
+    }
+}
+
 fn elem_insert_before(
     this: &JsValue,
     args: &[JsValue],
@@ -8150,11 +8467,7 @@ fn elem_insert_before(
             .with_message("insertBefore needs a node")
             .into());
     };
-    let ok =
-        with_bridge(|bridge| bridge.with_document(|d| d.insert_before(parent, child, reference)));
-    if ok.unwrap_or(false) {
-        maybe_trigger_dynamic_resource(ctx, child, args.first());
-        maybe_notify_ce_connected(ctx, args.first());
+    if insert_dom_child(ctx, parent, child, &args[0], reference) {
         Ok(args[0].clone())
     } else {
         Err(JsNativeError::typ()
@@ -8300,7 +8613,21 @@ fn resolve_dom_arg_nodes(
     let mut out = Vec::with_capacity(args.len());
     for v in args {
         if let Some(nid) = node_id_of(v, ctx) {
-            out.push(nid);
+            let expanded = with_bridge(|bridge| {
+                bridge.with_document(|d| {
+                    if d.tag_name(nid) == "#document-fragment" {
+                        Some(d.children_of(nid).to_vec())
+                    } else {
+                        None
+                    }
+                })
+            })
+            .flatten();
+            if let Some(kids) = expanded {
+                out.extend(kids);
+            } else {
+                out.push(nid);
+            }
         } else if !v.is_undefined() && !v.is_null() {
             let text = v
                 .to_string(ctx)
@@ -8530,10 +8857,7 @@ fn elem_append_child(
             .with_message("appendChild needs a node")
             .into());
     };
-    let ok = with_bridge(|bridge| bridge.with_document(|d| d.append_existing(parent, child)));
-    if ok.unwrap_or(false) {
-        maybe_trigger_dynamic_resource(ctx, child, args.first());
-        maybe_notify_ce_connected(ctx, args.first());
+    if insert_dom_child(ctx, parent, child, &args[0], None) {
         Ok(args[0].clone())
     } else {
         Err(JsNativeError::typ()
@@ -11042,5 +11366,99 @@ mod tests {
             )
             .expect("eval");
         assert_eq!(res, "\"abc|xyz|xyz||true\"");
+    }
+
+    #[test]
+    fn dom_wrapper_identity_and_react_expandos_preserved() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let el = doc
+            .append_element(body, "div", vec![("id".into(), "x".into())])
+            .expect("div");
+        doc.append_text(el, "hello").expect("txt");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let res = engine
+            .eval(
+                "var a = document.getElementById('x'); \
+                 var b = document.querySelector('#x'); \
+                 a.__reactFiber = 42; \
+                 var wm = new WeakMap(); wm.set(a, 'ok'); \
+                 var s = new Set([a]); \
+                 a.setAttribute('data-foo-bar', 'baz'); \
+                 var dsAfterSet = document.querySelector('#x').dataset.fooBar; \
+                 a.removeAttribute('data-foo-bar'); \
+                 var dsAfterRem = document.querySelector('#x').dataset.fooBar === undefined; \
+                 [a === b, b.__reactFiber, wm.get(b), s.has(b), a.firstChild === a.lastChild, a.parentNode.firstElementChild === a, dsAfterSet, dsAfterRem].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"true|42|ok|true|true|true|baz|true\"");
+
+        // Replacing the document via set_document must invalidate cached wrappers cleanly.
+        let mut doc2 = Document::new();
+        let r2 = doc2.document_node();
+        let h2 = doc2.append_element(r2, "html", vec![]).expect("html2");
+        let b2 = doc2.append_element(h2, "body", vec![]).expect("body2");
+        doc2.append_element(b2, "span", vec![("id".into(), "x".into())])
+            .expect("span2");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc2);
+        let res2 = engine
+            .eval(
+                "var cur = document.getElementById('x'); \
+                 [cur.tagName, cur !== a, cur.__reactFiber === undefined].join('|')",
+            )
+            .expect("eval2");
+        assert_eq!(res2, "\"SPAN|true|true\"");
+    }
+
+    #[test]
+    fn comment_text_and_document_fragment_dom_semantics() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        doc.append_element(html, "body", vec![]).expect("body");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let res = engine
+            .eval(
+                "var host = document.createElement('div'); \
+                 document.body.appendChild(host); \
+                 var c = document.createComment('hi'); \
+                 var t = document.createTextNode('alpha'); \
+                 host.appendChild(c); \
+                 host.insertBefore(t, c); \
+                 c.data = 'updated'; \
+                 t.nodeValue = 'beta'; \
+                 var hostText = host.textContent; \
+                 host.removeChild(c); \
+                 var frag = document.createDocumentFragment(); \
+                 var s1 = document.createElement('span'); s1.textContent = '1'; \
+                 var s2 = document.createElement('b'); s2.textContent = '2'; \
+                 frag.appendChild(s1); frag.appendChild(s2); \
+                 host.insertBefore(frag, t); \
+                 var order = Array.from(host.childNodes).map(function(n){ return n.nodeType + ':' + n.textContent; }).join(','); \
+                 var emptyFrag = document.createDocumentFragment(); \
+                 host.appendChild(emptyFrag); \
+                 [c.nodeType, c.nodeName, c.data, c.nodeValue, c.textContent, t.nodeType, t.data, t.length, frag.nodeType, frag.nodeName, hostText, order, Node.ELEMENT_NODE, Node.TEXT_NODE, Node.COMMENT_NODE, Node.DOCUMENT_FRAGMENT_NODE, Node.DOCUMENT_POSITION_DISCONNECTED].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(
+            res,
+            "\"8|#comment|updated|updated|updated|3|beta|4|11|#document-fragment|beta|1:1,1:2,3:beta|1|3|8|11|1\""
+        );
     }
 }

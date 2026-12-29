@@ -397,14 +397,33 @@ impl Document {
 
     /// Replace a node's text content (B2 `textContent` setter):
     /// clears children and installs one text node (or none for "").
+    /// Raw character data payload for [`NodeData::Text`] and
+    /// [`NodeData::Comment`] nodes (`None` for elements/document).
+    pub fn node_data_text(&self, id: NodeId) -> Option<&str> {
+        let Ok(node) = self.node(id) else {
+            return None;
+        };
+        match &node.data {
+            NodeData::Text(text) | NodeData::Comment(text) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
     /// Bumps `version`. Returns `false` for stale ids.
     pub fn set_text_content(&mut self, id: NodeId, text: &str) -> bool {
-        if self.node(id).is_err() {
+        let Ok(node) = self.node_mut(id) else {
             return false;
+        };
+        match &mut node.data {
+            NodeData::Text(existing) | NodeData::Comment(existing) => {
+                existing.clear();
+                existing.push_str(text);
+                self.version = self.version.wrapping_add(1);
+                return true;
+            }
+            _ => {}
         }
-        if let Ok(node) = self.node_mut(id) {
-            node.children.clear();
-        }
+        node.children.clear();
         if !text.is_empty() {
             let _ = self.append_text(id, text);
         }
@@ -952,5 +971,30 @@ mod tests {
         let title = doc2.append_element(head, "title", vec![]).expect("title");
         doc2.append_text(title, "Exact").expect("title text");
         assert_eq!(doc2.title().as_deref(), Some("Exact"));
+    }
+
+    #[test]
+    fn set_text_content_updates_text_and_comment_in_place() {
+        let mut doc = Document::new();
+        let div = doc.append_element(0, "div", vec![]).expect("div");
+        let t = doc.append_text(div, "before").expect("text");
+        let c = doc
+            .append_child(div, NodeData::Comment("c0".into()))
+            .expect("comment");
+
+        assert_eq!(doc.node_data_text(div), None);
+        assert_eq!(doc.node_data_text(t), Some("before"));
+        assert_eq!(doc.node_data_text(c), Some("c0"));
+
+        let v0 = doc.version();
+        assert!(doc.set_text_content(t, "after"));
+        assert!(doc.set_text_content(c, "c1"));
+        assert_eq!(doc.version(), v0 + 2);
+        assert_eq!(doc.node_data_text(t), Some("after"));
+        assert_eq!(doc.node_data_text(c), Some("c1"));
+        assert!(doc.children_of(t).is_empty());
+        assert!(doc.children_of(c).is_empty());
+        assert_eq!(doc.text_content(div), "after");
+        assert!(!doc.set_text_content(999, "nope"));
     }
 }
