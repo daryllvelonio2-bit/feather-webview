@@ -2317,6 +2317,11 @@ fn compose_item_style(
 }
 
 fn justify_spacing(justify: JustifyContent, free: f32, count: usize) -> (f32, f32) {
+    // Centered overflowing rows center symmetrically (negative
+    // offset spills both edges); distribution modes clamp to zero.
+    if justify == JustifyContent::Center {
+        return (free / 2.0, 0.0);
+    }
     let free = free.max(0.0);
     match justify {
         JustifyContent::FlexStart => (0.0, 0.0),
@@ -3912,6 +3917,22 @@ mod tests {
             "p rect {:?} col {:?}",
             p.rect,
             col.rect
+        );
+    }
+
+    #[test]
+    fn flex_row_center_overflow_spills_symmetrically() {
+        let (doc, lay) = build(
+            "<div class=row><p>ChatGPT is AI. By using it, you agree to our Terms and Privacy</p></div>",
+            ".row { display: flex; justify-content: center; width: 200px; } p { margin: 0; white-space: nowrap; }",
+        );
+        let row = find(&lay.root, "div", &doc).expect("row");
+        let p = find(&lay.root, "p", &doc).expect("p");
+        let row_center = row.rect.x + row.rect.width / 2.0;
+        let p_center = p.rect.x + p.rect.width / 2.0;
+        assert!(
+            (p_center - row_center).abs() < 2.0,
+            "p {p_center} row {row_center}"
         );
     }
 
