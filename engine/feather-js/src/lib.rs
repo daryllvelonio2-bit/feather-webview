@@ -2691,6 +2691,134 @@ const WEB_API_SHIM: &str = r##"
     }
     return !ev.defaultPrevented;
   };
+  // Bubbling click dispatch for host taps (React root delegation):
+  // walk target -> ancestors (via parentNode, which resolves the
+  // cached wrapper for each node id) -> document -> window with one
+  // shared event object. The wrapper cache is keyed on the bridge
+  // document generation, so parentNode lookups stay identity-stable
+  // with the elements page scripts registered listeners on.
+  function __featherInvokeBucket(key, ev) {
+    var b = listenerMap[key];
+    if (!b || !b[ev.type]) return;
+    var list = b[ev.type].slice();
+    for (var i = 0; i < list.length; i++) {
+      try { list[i].call(ev.currentTarget, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e) + (e && e.stack ? " | " + e.stack : "")); }
+      if (ev.__featherStopImmediate) break;
+    }
+  }
+  // Resolve a node id to its element wrapper: prefer the identity
+  // cache page scripts already hold; otherwise walk from
+  // documentElement through childNodes (which builds/caches wrapper
+  // objects via the native getters) until the id matches.
+  g.__featherFindWrapper = function(targetId) {
+    var want = String(targetId);
+    try {
+      if (g.__featherNodeWrappers && g.__featherNodeWrappers[want]) {
+        return g.__featherNodeWrappers[want];
+      }
+    } catch (_) {}
+    var root = null;
+    try { root = g.document && (g.document.documentElement || g.document.body || null); } catch (_) {}
+    if (!root) return null;
+    var stack = [root];
+    var seen = Object.create(null);
+    var guard = 0;
+    while (stack.length && guard < 65536) {
+      guard++;
+      var cur = stack.pop();
+      if (!cur) continue;
+      var cid = null;
+      try { cid = cur.__nodeId; } catch (_) {}
+      if (cid !== undefined && cid !== null) {
+        var key = String(cid);
+        if (key === want) return cur;
+        if (seen[key]) continue;
+        seen[key] = true;
+      }
+      var kids = null;
+      try { kids = cur.childNodes; } catch (_) {}
+      if (kids) {
+        for (var i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      }
+    }
+    try {
+      if (g.__featherNodeWrappers && g.__featherNodeWrappers[want]) {
+        return g.__featherNodeWrappers[want];
+      }
+    } catch (_) {}
+    return null;
+  };
+  g.__featherDispatchClick = function(targetId, x, y) {
+    var targetEl = null;
+    try {
+      if (g.document && typeof g.document.getElementById === "function") {
+        // Resolve the wrapper through the cache the page built:
+        // getElementById only helps for id-bearing nodes, so fall
+        // back to walking from a known root via the wrapper cache.
+        if (g.__featherNodeWrappers && g.__featherNodeWrappers[String(targetId)]) {
+          targetEl = g.__featherNodeWrappers[String(targetId)];
+        }
+      }
+    } catch (_) {}
+    if (!targetEl && g.document && g.document.body) {
+      // No cached wrapper yet (script never touched this node):
+      // resolve by structural search using the same cache the
+      // query APIs populate.
+      try {
+        if (typeof g.__featherFindWrapper === "function") {
+          targetEl = g.__featherFindWrapper(targetId);
+        }
+      } catch (_) {}
+    }
+    var path = [];
+    var cur = targetEl;
+    var guard = 0;
+    while (cur && guard < 512) {
+      path.push(cur);
+      var parent = null;
+      try { parent = cur.parentNode || cur.parentElement || null; } catch (_) { parent = null; }
+      if (!parent || parent === cur) break;
+      cur = parent;
+      guard++;
+    }
+    var stopped = false;
+    var ev = {
+      type: "click",
+      bubbles: true,
+      cancelable: true,
+      target: targetEl,
+      currentTarget: null,
+      defaultPrevented: false,
+      clientX: x || 0,
+      clientY: y || 0,
+      pageX: x || 0,
+      pageY: y || 0,
+      preventDefault: function() { this.defaultPrevented = true; },
+      stopPropagation: function() { stopped = true; },
+      stopImmediatePropagation: function() { stopped = true; this.__featherStopImmediate = true; },
+      composedPath: function() { return path.concat([g.document, g]); }
+    };
+    // Target + bubble phases over element buckets.
+    for (var i = 0; i < path.length; i++) {
+      if (stopped) break;
+      var node = path[i];
+      var nid = null;
+      try { nid = node.__nodeId; } catch (_) {}
+      if (nid === undefined || nid === null) continue;
+      ev.currentTarget = node;
+      __featherInvokeBucket("el:" + nid, ev);
+    }
+    if (!stopped && g.document) {
+      ev.currentTarget = g.document;
+      __featherInvokeBucket("document", ev);
+    }
+    if (!stopped) {
+      ev.currentTarget = g;
+      __featherInvokeBucket("window", ev);
+    }
+    ev.currentTarget = null;
+    return !ev.defaultPrevented;
+  };
   g.addEventListener = function(t, fn) { g.__featherAddListener("window", t, fn); };
   g.removeEventListener = function(t, fn) { g.__featherRemoveListener("window", t, fn); };
   g.dispatchEvent = function(evt) { return g.__featherDispatchEvent("window", evt); };

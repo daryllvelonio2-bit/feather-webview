@@ -5095,12 +5095,27 @@ impl WebView {
             best?.0
         };
         #[cfg(feature = "js")]
+        let mut js_prevented_default = false;
+        #[cfg(feature = "js")]
         if self.javascript_enabled && self.js_engine.is_some() {
+            // Bubbling click dispatch (React root delegation): the
+            // shim walks target -> ancestors -> document -> window
+            // with one shared event. It resolves to `false` only
+            // when a handler called preventDefault(); only then is
+            // the host's fallback link/form handling suppressed.
+            // Focus return below still runs after dispatch.
             let script = format!(
-                "typeof globalThis.__featherDispatchEvent === 'function' ? globalThis.__featherDispatchEvent('el:{target}', 'click') : true"
+                "typeof globalThis.__featherDispatchClick === 'function' ? globalThis.__featherDispatchClick({target}, {x}, {y}) : true",
+                target = target,
+                x = page_x,
+                y = page_y,
             );
-            let _ = self.eval(&script);
+            if let Ok(JsValue::Bool(false)) = self.eval(&script) {
+                js_prevented_default = true;
+            }
         }
+        #[cfg(not(feature = "js"))]
+        let js_prevented_default = false;
         let mut cur = target;
         let mut is_submit = false;
         let mut link_url: Option<String> = None;
@@ -5133,7 +5148,7 @@ impl WebView {
             } else if tag.eq_ignore_ascii_case("textarea") {
                 self.focused_node_id = Some(cur);
                 return None;
-            } else if is_submit && tag.eq_ignore_ascii_case("form") {
+            } else if is_submit && tag.eq_ignore_ascii_case("form") && !js_prevented_default {
                 return self.submit_form_node(cur);
             }
             match self.document.parent_of(cur) {
@@ -5141,7 +5156,11 @@ impl WebView {
                 None => break,
             }
         }
-        link_url
+        if js_prevented_default {
+            None
+        } else {
+            link_url
+        }
     }
 
     /// Return `(label, value, is_password)` when the currently focused node
@@ -8228,6 +8247,75 @@ mod tests {
         let mut wv = WebView::new().expect("build");
         let _ = wv.load_html("<p>ok</p>", Some("about:blank"));
         assert!(wv.last_error().is_none());
+    }
+
+    #[test]
+    fn tap_at_click_bubbles_to_ancestors_and_document() {
+        let mut wv = WebView::new().expect("build");
+        wv.load_html(
+            "<div id=\'outer\'><button id=\'inner\' type=\'button\'>Tap</button></div>",
+            Some("https://example.com/"),
+        )
+        .expect("load");
+        // Tap the button: click must bubble inner -> outer (div) ->
+        // document -> window via the shim's bubbling dispatch.
+        wv.eval(
+            "globalThis.order = []; \
+             var inner = document.getElementById('inner'); \
+             var outer = document.getElementById('outer'); \
+             inner.addEventListener('click', function(e){ globalThis.order.push('inner'); }); \
+             outer.addEventListener('click', function(e){ \
+               globalThis.order.push('outer'); \
+               if (!e.target || (e.target.__nodeId !== inner.__nodeId && (!e.target.parentNode || e.target.parentNode.__nodeId !== inner.__nodeId))) globalThis.order.push('bad-target'); \
+               if (!e.currentTarget || e.currentTarget.__nodeId !== outer.__nodeId) globalThis.order.push('bad-current'); \
+               if (!e.currentTarget || e.currentTarget.__nodeId !== outer.__nodeId) globalThis.order.push('bad-current'); \
+             }); \
+             document.addEventListener('click', function(e){ globalThis.order.push('document'); }); \
+             window.addEventListener('click', function(e){ globalThis.order.push('window'); });",
+        )
+        .expect("wire listeners");
+        let _ = wv.tap_at(20.0, 20.0);
+        let out = wv.eval("globalThis.order.join(',')").expect("read order");
+        assert_eq!(
+            out,
+            JsValue::String("inner,outer,document,window".to_owned())
+        );
+    }
+
+    #[test]
+    fn tap_at_stop_propagation_halts_bubble() {
+        let mut wv = WebView::new().expect("build");
+        wv.load_html(
+            "<div id=\'outer\'><button id=\'inner\' type=\'button\'>Tap</button></div>",
+            Some("https://example.com/"),
+        )
+        .expect("load");
+        wv.eval(
+            "globalThis.order = []; \
+             document.getElementById('inner').addEventListener('click', function(e){ globalThis.order.push('inner'); e.stopPropagation(); }); \
+             document.getElementById('outer').addEventListener('click', function(){ globalThis.order.push('outer'); }); \
+             document.addEventListener('click', function(){ globalThis.order.push('document'); });",
+        )
+        .expect("wire listeners");
+        let _ = wv.tap_at(20.0, 20.0);
+        let out = wv.eval("globalThis.order.join(',')").expect("read order");
+        assert_eq!(out, JsValue::String("inner".to_owned()));
+    }
+
+    #[test]
+    fn tap_at_prevent_default_suppresses_link_fallback() {
+        let mut wv = WebView::new().expect("build");
+        wv.load_html(
+            "<div id=\'outer\'><a id=\'lnk\' href=\'/next\'>Go</a></div>",
+            Some("https://example.com/"),
+        )
+        .expect("load");
+        wv.eval(
+            "document.getElementById('outer').addEventListener('click', function(e){ e.preventDefault(); });",
+        )
+        .expect("wire preventDefault");
+        let tapped = wv.tap_at(20.0, 20.0);
+        assert_eq!(tapped, None);
     }
 
     #[test]
