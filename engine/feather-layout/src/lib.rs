@@ -794,7 +794,10 @@ fn ancestor_text_hidden(
     let mut depth = 0usize;
     while let Some(nid) = cur {
         if let Some(s) = styles.get(&nid) {
-            if s.opacity <= 0.0 || matches!(s.text_indent, Length::Px(v) if v <= -500.0) {
+            if s.opacity <= 0.0
+                || s.clip_hidden
+                || matches!(s.text_indent, Length::Px(v) if v <= -500.0)
+            {
                 return true;
             }
             if !visibility_decided {
@@ -2084,6 +2087,7 @@ fn layout_block_children(
                         let group = in_hidden_group
                             || styles.get(&id).is_some_and(|s| {
                                 s.opacity <= 0.0
+                                    || s.clip_hidden
                                     || matches!(s.text_indent, Length::Px(v) if v <= -500.0)
                             });
                         if let NodeData::Element(el) = &node.data {
@@ -3738,6 +3742,53 @@ mod tests {
         // vis= here is provenance, not the property under test
         // (strict absence of BlockSecret above is).
         assert!(all.iter().any(|l| l.contains("ReshowWord")));
+    }
+
+    #[test]
+    fn sr_only_clipped_label_does_not_lift() {
+        // Device residual (ad840365): Primer sr-only labels
+        // ("Navigation Menu", "Sign in") inside inline-block
+        // header controls paint in-flow. The idiom combines
+        // position:absolute + 1px size + overflow:hidden +
+        // clip/clip-path; only the clip term distinguishes it
+        // from a legit 1px icon box, so clip/clip-path fully-
+        // clipping values are a group kill (no re-show).
+        let html = "<header><button class=t><span class=sr>Navigation Menu</span></button><a class=t><span class=cpl>SrClipSecret</span>Sign in</a><span class=icon>IconText</span><span>HomeLabel</span></header>";
+        let css = ".t { display: inline-block; } .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); margin: -1px; } .cpl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .icon { display: inline-block; width: 1px; height: 1px; }";
+        let (_doc, lay) = build(html, css);
+        fn texts(b: &LayoutBox, out: &mut Vec<String>) {
+            if b.kind == BoxKind::Text {
+                out.push(format!("{}|vis={}|op={}", b.text, b.visible, b.opacity));
+            }
+            for c in &b.children {
+                texts(c, out);
+            }
+        }
+        let mut all = Vec::new();
+        texts(&lay.root, &mut all);
+        // Strict: sr-only text produces NO Text box at all on
+        // either clip spelling (both collector and block/flex
+        // paths consult the group kill before append).
+        assert!(
+            !all.iter().any(|l| l.contains("Navigation Menu")),
+            "sr-only rect-clipped text box exists: {all:?}"
+        );
+        assert!(
+            !all.iter().any(|l| l.contains("SrClipSecret")),
+            "sr-only inset-clipped text box exists: {all:?}"
+        );
+        // Negative control: a 1px inline-block WITHOUT clip is a
+        // legit icon box — its text still paints; sibling visible
+        // header text is kept.
+        assert!(all
+            .iter()
+            .any(|l| l.contains("IconText") && l.contains("vis=true")));
+        assert!(all
+            .iter()
+            .any(|l| l.contains("HomeLabel") && l.contains("vis=true")));
+        assert!(all
+            .iter()
+            .any(|l| l.contains("Sign in") && l.contains("vis=true")));
     }
 
     #[test]
