@@ -3886,23 +3886,16 @@ impl WebView {
             self.seed_bridge_layout();
             let viewport_w = self.css_viewport_width();
             let viewport_h = self.css_viewport_height().round().max(1.0) as u32;
-            let engine = self
-                .js_engine
-                .get_or_insert_with(feather_js::BoaEngine::new);
             // Bridge the loaded document before evaluating so host
             // evals (and CDP Runtime.evaluate) see the page even
             // when it had no inline <script> (the load path only
-            // bridges when page scripts exist). Page mutations from
-            // earlier JS were already adopted into `self.document`,
-            // so re-bridging cannot drop page state.
-            {
-                let bridge_doc = self.document.clone_without_listeners();
-                engine
-                    .bridge()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .set_document(bridge_doc);
-            }
+            // bridges when page scripts exist). Change-aware: a
+            // no-op when the bridged document already matches, so
+            // page wrapper identity survives host evals.
+            self.bridge_host_document();
+            let engine = self
+                .js_engine
+                .get_or_insert_with(feather_js::BoaEngine::new);
             // B7: seed the bridge partition before host eval so
             // `localStorage` in eval scripts sees the loaded page's
             // origin (not whatever a previous page left behind).
@@ -3977,6 +3970,36 @@ impl WebView {
     /// [`WebViewEvent::Console`] (E3/H3) after the turn.
     /// Refresh the JS bridge's layout-rect snapshot from the current
     /// document/styles so page measurement APIs answer real geometry.
+    // Bridge `self.document` into the JS engine only when it has
+    // actually changed since the last adoption. Unconditional
+    // re-bridging bumps the bridge generation and invalidates every
+    // cached element wrapper on every host turn/eval — harmless for
+    // static pages, but it breaks wrapper identity React holds
+    // across a click dispatch -> pump-turn boundary (device SIGSEGV
+    // in nativePumpTurn after a bubbling click). The host document
+    // version is the change signal: page mutations adopted back
+    // bump it, host loads replace the document wholesale.
+    #[cfg(feature = "js")]
+    fn bridge_host_document(&mut self) {
+        let engine = self
+            .js_engine
+            .get_or_insert_with(feather_js::BoaEngine::new);
+        let bridge = engine.bridge();
+        let guard = bridge.lock().unwrap_or_else(|e| e.into_inner());
+        let host_version = self.document.version();
+        if guard.document_version() == host_version
+            && guard.document_node_count() == self.document.node_count()
+        {
+            return;
+        }
+        drop(guard);
+        let bridge_doc = self.document.clone_without_listeners();
+        bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(bridge_doc);
+    }
+
     #[cfg(feature = "js")]
     fn seed_bridge_layout(&mut self) {
         if self.linked_layout.borrow().is_none() {
@@ -4009,17 +4032,7 @@ impl WebView {
             if !self.javascript_enabled {
                 return 0;
             }
-            let bridge_doc = self.document.clone_without_listeners();
-            {
-                let engine = self
-                    .js_engine
-                    .get_or_insert_with(feather_js::BoaEngine::new);
-                engine
-                    .bridge()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .set_document(bridge_doc);
-            }
+            self.bridge_host_document();
             self.seed_bridge_layout();
             let mut ran = {
                 let engine = self
@@ -8330,6 +8343,35 @@ mod tests {
         .expect("wire preventDefault");
         let tapped = wv.tap_at(20.0, 20.0);
         assert_eq!(tapped, None);
+    }
+
+    #[test]
+    fn wrapper_identity_survives_host_turns_without_document_change() {
+        // Click dispatch (eval) followed by a pump turn (render)
+        // must not invalidate element wrappers the page holds:
+        // re-bridging an unchanged document used to bump the
+        // generation and orphan React's wrappers (device SIGSEGV).
+        let mut wv = WebView::new().expect("build");
+        wv.load_html(
+            "<div id=\'outer\'><button id=\'inner\' type=\'button\'>Tap</button></div>",
+            Some("https://example.com/"),
+        )
+        .expect("load");
+        wv.eval(
+            "globalThis.keep = document.getElementById('inner'); \
+             globalThis.hits = 0; \
+             document.getElementById('outer').addEventListener('click', function(){ globalThis.hits += 1; });",
+        )
+        .expect("wire listener");
+        let _ = wv.tap_at(20.0, 20.0);
+        let _ = wv.run_event_loop_turn();
+        let _ = wv.run_event_loop_turn();
+        let same = wv
+            .eval("document.getElementById('inner') === globalThis.keep")
+            .expect("identity check");
+        assert_eq!(same, JsValue::Bool(true));
+        let hits = wv.eval("globalThis.hits").expect("hits");
+        assert_eq!(hits, serde_json::json!(1));
     }
 
     #[test]
