@@ -1400,6 +1400,35 @@ fn apply_image_intrinsic_sizes(
     }
 }
 
+/// Flatten the layout tree into per-node border-box rects
+/// `[x, y, width, height]` for the JS DOM measurement APIs.
+/// Multiple boxes for one node are unioned.
+#[cfg(feature = "js")]
+fn collect_layout_rects(layout: &feather_layout::Layout) -> HashMap<u64, [f32; 4]> {
+    fn walk(b: &feather_layout::LayoutBox, out: &mut HashMap<u64, [f32; 4]>) {
+        let key = u64::from(b.node);
+        let r = b.rect;
+        out.entry(key)
+            .and_modify(|e| {
+                let x0 = e[0].min(r.x);
+                let y0 = e[1].min(r.y);
+                let x1 = (e[0] + e[2]).max(r.x + r.width);
+                let y1 = (e[1] + e[3]).max(r.y + r.height);
+                e[0] = x0;
+                e[1] = y0;
+                e[2] = x1 - x0;
+                e[3] = y1 - y0;
+            })
+            .or_insert([r.x, r.y, r.width, r.height]);
+        for c in &b.children {
+            walk(c, out);
+        }
+    }
+    let mut out = HashMap::new();
+    walk(&layout.root, &mut out);
+    out
+}
+
 fn apply_text_scaling(
     styles: &mut std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
     text_scale: f32,
@@ -3479,6 +3508,13 @@ impl WebView {
                         )
                     })
                     .collect();
+                let seed_layout =
+                    collect_layout_rects(&feather_layout::layout_with_viewport_height(
+                        &self.document,
+                        &self.styles,
+                        self.css_viewport_width() as f32,
+                        self.css_viewport_height(),
+                    ));
                 let engine = self
                     .js_engine
                     .get_or_insert_with(feather_js::BoaEngine::new);
@@ -3496,6 +3532,7 @@ impl WebView {
                     let guard = bridge_arc.lock().unwrap_or_else(|e| e.into_inner());
                     guard.set_media_state(seed_media_w, seed_dark);
                     guard.set_computed_styles(seed_computed);
+                    guard.set_layout_rects(seed_layout);
                 }
                 engine
                     .bridge()
@@ -3837,6 +3874,10 @@ impl WebView {
         #[cfg(feature = "js")]
         {
             use feather_js::JsEngine as _;
+            let _ = self
+                .js_engine
+                .get_or_insert_with(feather_js::BoaEngine::new);
+            self.seed_bridge_layout();
             let engine = self
                 .js_engine
                 .get_or_insert_with(feather_js::BoaEngine::new);
@@ -3925,6 +3966,34 @@ impl WebView {
     /// and flushes queued host→JS pushes + IPC-result deliveries.
     /// Timer-task console output is forwarded as
     /// [`WebViewEvent::Console`] (E3/H3) after the turn.
+    /// Refresh the JS bridge's layout-rect snapshot from the current
+    /// document/styles so page measurement APIs answer real geometry.
+    #[cfg(feature = "js")]
+    fn seed_bridge_layout(&mut self) {
+        if self.linked_layout.borrow().is_none() {
+            let layout_w = self.css_viewport_width() as f32;
+            *self.linked_layout.borrow_mut() = Some(feather_layout::layout_with_viewport_height(
+                &self.document,
+                &self.styles,
+                layout_w,
+                self.css_viewport_height(),
+            ));
+        }
+        let rects = self
+            .linked_layout
+            .borrow()
+            .as_ref()
+            .map(collect_layout_rects)
+            .unwrap_or_default();
+        if let Some(engine) = self.js_engine.as_ref() {
+            engine
+                .bridge()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_layout_rects(rects);
+        }
+    }
+
     pub fn run_event_loop_turn(&mut self) -> usize {
         #[cfg(feature = "js")]
         {
@@ -3942,6 +4011,7 @@ impl WebView {
                     .unwrap_or_else(|e| e.into_inner())
                     .set_document(bridge_doc);
             }
+            self.seed_bridge_layout();
             let mut ran = {
                 let engine = self
                     .js_engine
@@ -3969,6 +4039,7 @@ impl WebView {
                 apply_text_scaling(&mut self.styles, self.text_scale, self.min_font_size);
                 apply_image_intrinsic_sizes(&self.document, &self.images, &mut self.styles);
                 self.refresh_dynamic_images();
+                self.seed_bridge_layout();
             }
             // E2: invokes queued by timer scripts (incl. IPC result
             // deliveries) forward/reject here; answer deliveries ride

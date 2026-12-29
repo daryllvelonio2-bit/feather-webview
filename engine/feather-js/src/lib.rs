@@ -661,6 +661,12 @@ pub struct DomBridge {
     /// `matchMedia` native evaluation. 0 = unset (shim defaults 390).
     media_width: Mutex<u32>,
     media_dark: Mutex<bool>,
+    /// Host-seeded border-box layout rects per node id: [x, y, width,
+    /// height] in page CSS pixels. Filled from the host's layout pass
+    /// before each script eval/turn so DOM measurement APIs
+    /// (`getBoundingClientRect`, `clientWidth`, `offsetHeight`, ...)
+    /// answer real geometry instead of zeros.
+    layout_rects: Mutex<std::collections::HashMap<u64, [f32; 4]>>,
     /// Host-seeded computed-style snapshot: node id -> (property,
     /// value) pairs from the last cascade. `getComputedStyle`
     /// answers from this (display/visibility/opacity/color at
@@ -690,6 +696,20 @@ impl DomBridge {
             .computed_styles
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = m;
+    }
+
+    /// Replace the layout-rect snapshot (host before each eval/turn).
+    pub fn set_layout_rects(&self, rects: std::collections::HashMap<u64, [f32; 4]>) {
+        *self.layout_rects.lock().unwrap_or_else(|e| e.into_inner()) = rects;
+    }
+
+    /// Border-box layout rect for one node: `[x, y, width, height]`.
+    pub fn layout_rect(&self, node: u64) -> Option<[f32; 4]> {
+        self.layout_rects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&node)
+            .copied()
     }
 
     /// One computed property for a node from the snapshot.
@@ -6676,22 +6696,31 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         false,
         ctx,
     )?;
-    for prop in [
-        "clientWidth",
-        "clientHeight",
-        "clientTop",
-        "clientLeft",
-        "offsetWidth",
-        "offsetHeight",
-        "offsetTop",
-        "offsetLeft",
-        "scrollWidth",
-        "scrollHeight",
-        "scrollTop",
-        "scrollLeft",
-    ] {
+    for prop in ["clientTop", "clientLeft", "scrollTop", "scrollLeft"] {
         obj.set(js_string!(prop), JsValue::from(0_i32), false, ctx)?;
     }
+    macro_rules! layout_metric {
+        ($prop:literal, $getter:ident, $idx:expr) => {
+            let getter =
+                FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr($getter))
+                    .name(js_string!(concat!("get ", $prop)))
+                    .build();
+            let desc = boa_engine::property::PropertyDescriptor::builder()
+                .get(getter)
+                .enumerable(true)
+                .configurable(true)
+                .build();
+            let _ = obj.define_property_or_throw(js_string!($prop), desc, ctx);
+        };
+    }
+    layout_metric!("clientWidth", elem_client_width_get, 2);
+    layout_metric!("clientHeight", elem_client_height_get, 3);
+    layout_metric!("offsetWidth", elem_offset_width_get, 2);
+    layout_metric!("offsetHeight", elem_offset_height_get, 3);
+    layout_metric!("offsetLeft", elem_offset_left_get, 0);
+    layout_metric!("offsetTop", elem_offset_top_get, 1);
+    layout_metric!("scrollWidth", elem_scroll_width_get, 2);
+    layout_metric!("scrollHeight", elem_scroll_height_get, 3);
     obj.set(js_string!("offsetParent"), JsValue::null(), false, ctx)?;
     obj.set(
         js_string!("focus"),
@@ -7797,14 +7826,76 @@ fn elem_noop(
     Ok(JsValue::undefined())
 }
 
+/// Resolved border-box rect for a JS element wrapper, or `[0; 4]`.
+fn layout_rect_of(this: &JsValue, ctx: &mut boa_engine::Context) -> [f32; 4] {
+    let Some(id) = node_id_of(this, ctx) else {
+        return [0.0; 4];
+    };
+    with_bridge(|b| b.layout_rect(id as u64)).flatten().unwrap_or([0.0; 4])
+}
+
+fn layout_metric(this: &JsValue, idx: usize, ctx: &mut boa_engine::Context) -> JsValue {
+    let r = layout_rect_of(this, ctx);
+    let v = r.get(idx).copied().unwrap_or(0.0);
+    JsValue::from(f64::from(v))
+}
+
+macro_rules! elem_metric_getter {
+    ($name:ident, $idx:expr) => {
+        fn $name(
+            this: &JsValue,
+            _args: &[JsValue],
+            ctx: &mut boa_engine::Context,
+        ) -> JsResult<JsValue> {
+            Ok(layout_metric(this, $idx, ctx))
+        }
+    };
+}
+elem_metric_getter!(elem_client_width_get, 2);
+elem_metric_getter!(elem_client_height_get, 3);
+elem_metric_getter!(elem_offset_width_get, 2);
+elem_metric_getter!(elem_offset_height_get, 3);
+elem_metric_getter!(elem_offset_left_get, 0);
+elem_metric_getter!(elem_offset_top_get, 1);
+elem_metric_getter!(elem_scroll_width_get, 2);
+elem_metric_getter!(elem_scroll_height_get, 3);
+
+fn make_dom_rect(
+    ctx: &mut boa_engine::Context,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) -> JsValue {
+    let x = f64::from(x);
+    let y = f64::from(y);
+    let width = f64::from(width);
+    let height = f64::from(height);
+    let rect = ObjectInitializer::new(ctx)
+        .property(js_string!("top"), y, Attribute::all())
+        .property(js_string!("left"), x, Attribute::all())
+        .property(js_string!("right"), x + width, Attribute::all())
+        .property(js_string!("bottom"), y + height, Attribute::all())
+        .property(js_string!("width"), width, Attribute::all())
+        .property(js_string!("height"), height, Attribute::all())
+        .property(js_string!("x"), x, Attribute::all())
+        .property(js_string!("y"), y, Attribute::all())
+        .build();
+    JsValue::from(rect)
+}
+
 fn elem_get_client_rects(
-    _this: &JsValue,
+    this: &JsValue,
     _args: &[JsValue],
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
-    Ok(JsValue::from(boa_engine::object::builtins::JsArray::new(
-        ctx,
-    )?))
+    let r = layout_rect_of(this, ctx);
+    let arr = boa_engine::object::builtins::JsArray::new(ctx)?;
+    if r[2] > 0.0 || r[3] > 0.0 {
+        let rect = make_dom_rect(ctx, r[0], r[1], r[2], r[3]);
+        arr.push(rect, ctx)?;
+    }
+    Ok(JsValue::from(arr))
 }
 
 fn elem_attach_shadow(
@@ -7816,21 +7907,12 @@ fn elem_attach_shadow(
 }
 
 fn elem_get_bounding_client_rect(
-    _this: &JsValue,
+    this: &JsValue,
     _args: &[JsValue],
     ctx: &mut boa_engine::Context,
 ) -> JsResult<JsValue> {
-    let rect = ObjectInitializer::new(ctx)
-        .property(js_string!("top"), 0.0, Attribute::all())
-        .property(js_string!("left"), 0.0, Attribute::all())
-        .property(js_string!("right"), 0.0, Attribute::all())
-        .property(js_string!("bottom"), 0.0, Attribute::all())
-        .property(js_string!("width"), 0.0, Attribute::all())
-        .property(js_string!("height"), 0.0, Attribute::all())
-        .property(js_string!("x"), 0.0, Attribute::all())
-        .property(js_string!("y"), 0.0, Attribute::all())
-        .build();
-    Ok(JsValue::from(rect))
+    let r = layout_rect_of(this, ctx);
+    Ok(make_dom_rect(ctx, r[0], r[1], r[2], r[3]))
 }
 
 fn elem_children_get(
@@ -11869,5 +11951,24 @@ mod tests {
             res,
             "\"true|false|true|false|true|false|false|false|false|false|true|https://github.com/pricing|mailto:|javascript:|true|true|https://github.com/a/b?q=1|https://github.com/a/b?old=1#sec|https://github.com/undefined|file:///tmp/a?x=1&y=2\""
         );
+    }
+    #[test]
+    fn dom_measurement_apis_read_host_layout_snapshot() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let box_el = doc
+            .append_element(root, "div", vec![("id".into(), "box".into())])
+            .expect("div");
+        engine.bridge().lock().unwrap().set_document(doc);
+        let mut rects = std::collections::HashMap::new();
+        rects.insert(u64::from(box_el), [10.0_f32, 20.0, 300.0, 40.0]);
+        engine.bridge().lock().unwrap().set_layout_rects(rects);
+        let out = engine
+            .eval(
+                "(function(){var el=document.getElementById('box');var r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height,r.right,r.bottom,el.clientWidth,el.offsetHeight,el.scrollWidth,el.getClientRects().length].join(',');})()",
+            )
+            .expect("measure");
+        assert_eq!(out, "\"10,20,300,40,310,60,300,40,300,1\"");
     }
 }
