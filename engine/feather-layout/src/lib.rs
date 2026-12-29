@@ -1341,9 +1341,15 @@ fn advance_past_overlapping_floats(
 }
 
 fn align_offset(align: &str, available: f32, line_w: f32) -> f32 {
+    let avail = available.max(0.0);
     match align {
-        "center" => ((available - line_w) / 2.0).max(0.0),
-        "right" | "end" => (available - line_w).max(0.0),
+        // Overflowing centered lines are centered in the spec sense:
+        // both edges spill symmetrically (a browser positions a lone
+        // "more" link at the right edge of a centered over-wide line,
+        // while the clamped alternative pins the line to the left and
+        // crops its right edge asymmetrically).
+        "center" => (avail - line_w) / 2.0,
+        "right" | "end" => (avail - line_w).max(0.0),
         _ => 0.0,
     }
 }
@@ -1425,7 +1431,7 @@ fn layout_block_children(
             .fold(content_x, f32::max);
         let row_w = (row_right - content_x).max(0.0);
         let align_dx = match parent_style.text_align.as_str() {
-            "center" => ((content_w - row_w) * 0.5).max(0.0),
+            "center" => (content_w - row_w) * 0.5,
             "right" => (content_w - row_w).max(0.0),
             "end" if !matches!(parent_style.direction, feather_css::Direction::Rtl) => {
                 (content_w - row_w).max(0.0)
@@ -4045,6 +4051,21 @@ mod tests {
         let p2 = find(&lay2.root, "p", &doc2).expect("p2");
         assert_eq!(p2.children.len(), 1);
         assert_eq!(p2.children[0].text, long);
+
+        // Centered overflow spills both edges symmetrically.
+        let (doco, layo) = build(
+            "<p>hi there friend</p>",
+            "p { width: 50px; margin: 0; text-align: center; white-space: nowrap; }",
+        );
+        let po = find(&layo.root, "p", &doco).expect("overflow p");
+        let line = po.children.first().expect("line");
+        let line_center = line.rect.x + line.rect.width / 2.0;
+        let box_center = po.rect.x + po.rect.width / 2.0;
+        assert!(
+            (line_center - box_center).abs() < 1.0,
+            "center {line_center} box {box_center}"
+        );
+        assert!(line.rect.x < po.rect.x, "left edge spills");
 
         // Centered text still offsets within the line box.
         let (doc3, lay3) = build(
