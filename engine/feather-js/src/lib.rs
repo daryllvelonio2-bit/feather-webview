@@ -807,13 +807,26 @@ impl DomBridge {
         id
     }
 
+    /// Highest timer id allocated so far. Timers queued during an
+    /// event-loop turn get ids above the turn's watermark, so the turn
+    /// runs only tasks that were already pending when it started (a
+    /// self-rescheduling `setInterval` cannot re-enter the same turn).
+    pub fn timer_watermark(&self) -> u64 {
+        *self.seq.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Pop the next due timer source, if any (B4 task queue).
     pub fn next_due_timer(&self) -> Option<String> {
+        self.next_due_timer_upto(u64::MAX)
+    }
+
+    /// Pop the next due timer whose id is at most `max_id` (B4 task queue).
+    pub fn next_due_timer_upto(&self, max_id: u64) -> Option<String> {
         let now = Instant::now();
         let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
         let pos = timers
             .iter()
-            .position(|(deadline, _, _)| *deadline <= now)?;
+            .position(|(deadline, id, _)| *deadline <= now && *id <= max_id)?;
         Some(timers.remove(pos).2)
     }
 
@@ -1218,10 +1231,19 @@ impl BoaEngine {
     /// Returns the number of tasks executed.
     pub fn run_event_loop_turn(&mut self) -> usize {
         let mut ran = 0usize;
+        // Only run timers that were already pending when the turn
+        // started: an interval that reschedules itself while its
+        // callback is slower than its delay would otherwise stay due
+        // forever and execute all 1024 budget slots back-to-back.
+        let watermark = self
+            .bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .timer_watermark();
         loop {
             let source = {
                 let bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
-                bridge.next_due_timer()
+                bridge.next_due_timer_upto(watermark)
             };
             let Some(source) = source else { break };
             ran += 1;
@@ -10435,6 +10457,22 @@ mod tests {
             .expect("timer");
         assert!(engine.run_event_loop_turn() >= 1);
         assert_eq!(engine.eval("globalThis.t").expect("t"), "7");
+        // A timer queued during a turn belongs to the next turn: a
+        // zero-delay interval or self-rescheduling timeout must run
+        // once per turn, not burn the whole 1024-task budget.
+        engine
+            .eval(
+                "globalThis.ticks = 0; globalThis.chain = 0; \
+                 setInterval(function(){ globalThis.ticks += 1; }, 0); \
+                 setTimeout(function again(){ globalThis.chain += 1; if (globalThis.chain < 3) setTimeout(again, 0); }, 0);",
+            )
+            .expect("self-rescheduling timers");
+        assert_eq!(engine.run_event_loop_turn(), 2);
+        assert_eq!(engine.eval("globalThis.ticks").expect("ticks"), "1");
+        assert_eq!(engine.eval("globalThis.chain").expect("chain"), "1");
+        assert_eq!(engine.run_event_loop_turn(), 2);
+        assert_eq!(engine.eval("globalThis.ticks").expect("ticks"), "2");
+        assert_eq!(engine.eval("globalThis.chain").expect("chain"), "2");
         engine
             .eval("globalThis.fval = null; fetch('https://example.com/a.json').then(function(r){ return r.json(); }).then(function(j){ globalThis.fval = j.x; });")
             .expect("fetch queue");
