@@ -5930,33 +5930,38 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         false,
         ctx,
     )?;
-    install_reflected_str_attr!(obj, ctx, "src", "src", elem_src_get, elem_src_set);
-    install_reflected_str_attr!(obj, ctx, "href", "href", elem_href_get, elem_href_set);
-    install_reflected_str_attr!(obj, ctx, "type", "type", elem_type_get, elem_type_set);
-    install_reflected_str_attr!(obj, ctx, "rel", "rel", elem_rel_get, elem_rel_set);
-    install_reflected_str_attr!(obj, ctx, "name", "name", elem_name_get, elem_name_set);
     install_reflected_str_attr!(obj, ctx, "nonce", "nonce", elem_nonce_get, elem_nonce_set);
-    install_reflected_str_attr!(
-        obj,
-        ctx,
-        "crossOrigin",
-        "crossorigin",
-        elem_crossorigin_get,
-        elem_crossorigin_set
-    );
-    install_reflected_str_attr!(obj, ctx, "alt", "alt", elem_alt_get, elem_alt_set);
-    install_reflected_str_attr!(
-        obj,
-        ctx,
-        "placeholder",
-        "placeholder",
-        elem_placeholder_get,
-        elem_placeholder_set
-    );
     install_reflected_bool_attr!(obj, ctx, "hidden", elem_hidden_get, elem_hidden_set);
-    install_reflected_bool_attr!(obj, ctx, "disabled", elem_disabled_get, elem_disabled_set);
-    install_reflected_bool_attr!(obj, ctx, "checked", elem_checked_get, elem_checked_set);
-    install_reflected_bool_attr!(obj, ctx, "open", elem_open_get, elem_open_set);
+    // Custom elements inherit prototype getters/methods (e.g., `get name()`,
+    // `open()`) from their registered class; skip element-specific reflected
+    // attribute accessors on hyphenated tags so they don't shadow class members.
+    if !tag.contains('-') {
+        install_reflected_str_attr!(obj, ctx, "src", "src", elem_src_get, elem_src_set);
+        install_reflected_str_attr!(obj, ctx, "href", "href", elem_href_get, elem_href_set);
+        install_reflected_str_attr!(obj, ctx, "type", "type", elem_type_get, elem_type_set);
+        install_reflected_str_attr!(obj, ctx, "rel", "rel", elem_rel_get, elem_rel_set);
+        install_reflected_str_attr!(obj, ctx, "name", "name", elem_name_get, elem_name_set);
+        install_reflected_str_attr!(
+            obj,
+            ctx,
+            "crossOrigin",
+            "crossorigin",
+            elem_crossorigin_get,
+            elem_crossorigin_set
+        );
+        install_reflected_str_attr!(obj, ctx, "alt", "alt", elem_alt_get, elem_alt_set);
+        install_reflected_str_attr!(
+            obj,
+            ctx,
+            "placeholder",
+            "placeholder",
+            elem_placeholder_get,
+            elem_placeholder_set
+        );
+        install_reflected_bool_attr!(obj, ctx, "disabled", elem_disabled_get, elem_disabled_set);
+        install_reflected_bool_attr!(obj, ctx, "checked", elem_checked_get, elem_checked_set);
+        install_reflected_bool_attr!(obj, ctx, "open", elem_open_get, elem_open_set);
+    }
     obj.set(
         js_string!("getRootNode"),
         native_fn(ctx, elem_get_root_node, "getRootNode"),
@@ -8592,17 +8597,45 @@ pub fn dispatch_dom_event(bridge: &Arc<Mutex<DomBridge>>, target: NodeId, kind: 
 /// Selector engine for DOM queries (B2): supports comma lists
 /// (`a, b`), descendant combinators (`div p`), child combinators
 /// (`ul > li`), compound tag/id/classes (`div.foo.bar#baz`), and
-/// attribute selectors (`[href]`, `input[type="text"]`).
+/// attribute selectors (`[href]`, `input[type="text"]`, `[data-target~="a"]`).
+enum AttrOp {
+    Exists,
+    Exact,
+    Word,       // ~=
+    DashPrefix, // |=
+    Prefix,     // ^=
+    Suffix,     // $=
+    Substring,  // *=
+}
+
 struct CompoundSelector<'a> {
     tag: &'a str,
     classes: Vec<&'a str>,
     id: Option<&'a str>,
-    attrs: Vec<(&'a str, Option<&'a str>)>,
+    attrs: Vec<(&'a str, AttrOp, &'a str, bool)>,
 }
 
 enum Combinator {
     Descendant,
     Child,
+}
+
+fn parse_attr_rhs(raw: &str) -> (&str, bool) {
+    let rhs = raw.trim();
+    if rhs.starts_with('"') || rhs.starts_with('\'') {
+        let quote = rhs.as_bytes()[0] as char;
+        let rest = &rhs[1..];
+        if let Some(end_q) = rest.find(quote) {
+            let val = &rest[..end_q];
+            let flag = rest[end_q + 1..].trim();
+            return (val, flag.eq_ignore_ascii_case("i"));
+        }
+        return (rhs.trim_matches('"').trim_matches('\''), false);
+    }
+    let mut parts = rhs.split_whitespace();
+    let val = parts.next().unwrap_or("");
+    let ci = parts.next().is_some_and(|f| f.eq_ignore_ascii_case("i"));
+    (val, ci)
 }
 
 fn parse_compound(raw: &str) -> Option<CompoundSelector<'_>> {
@@ -8658,14 +8691,21 @@ fn parse_compound(raw: &str) -> Option<CompoundSelector<'_>> {
                 if i < bytes.len() {
                     i += 1;
                 }
-                if let Some((k, v)) = inner.split_once('=') {
-                    let key = k.trim();
-                    let val = v.trim().trim_matches('"').trim_matches('\'');
+                if let Some((lhs, rhs)) = inner.split_once('=') {
+                    let (key, op) = match lhs.as_bytes().last().copied() {
+                        Some(b'~') => (lhs[..lhs.len() - 1].trim(), AttrOp::Word),
+                        Some(b'|') => (lhs[..lhs.len() - 1].trim(), AttrOp::DashPrefix),
+                        Some(b'^') => (lhs[..lhs.len() - 1].trim(), AttrOp::Prefix),
+                        Some(b'$') => (lhs[..lhs.len() - 1].trim(), AttrOp::Suffix),
+                        Some(b'*') => (lhs[..lhs.len() - 1].trim(), AttrOp::Substring),
+                        _ => (lhs.trim(), AttrOp::Exact),
+                    };
+                    let (val, ci) = parse_attr_rhs(rhs);
                     if !key.is_empty() {
-                        attrs.push((key, Some(val)));
+                        attrs.push((key, op, val, ci));
                     }
                 } else if !inner.is_empty() {
-                    attrs.push((inner, None));
+                    attrs.push((inner, AttrOp::Exists, "", false));
                 }
             }
             _ => i += 1,
@@ -8677,6 +8717,75 @@ fn parse_compound(raw: &str) -> Option<CompoundSelector<'_>> {
         id,
         attrs,
     })
+}
+
+fn attr_matches(actual: &str, op: &AttrOp, want: &str, ci: bool) -> bool {
+    match op {
+        AttrOp::Exists => true,
+        AttrOp::Exact => {
+            if ci {
+                actual.eq_ignore_ascii_case(want)
+            } else {
+                actual == want
+            }
+        }
+        AttrOp::Word => {
+            !want.is_empty()
+                && actual.split_whitespace().any(|tok| {
+                    if ci {
+                        tok.eq_ignore_ascii_case(want)
+                    } else {
+                        tok == want
+                    }
+                })
+        }
+        AttrOp::DashPrefix => {
+            let eq = if ci {
+                actual.eq_ignore_ascii_case(want)
+            } else {
+                actual == want
+            };
+            eq || (actual.len() > want.len()
+                && actual.as_bytes().get(want.len()) == Some(&b'-')
+                && actual.get(..want.len()).is_some_and(|pfx| {
+                    if ci {
+                        pfx.eq_ignore_ascii_case(want)
+                    } else {
+                        pfx == want
+                    }
+                }))
+        }
+        AttrOp::Prefix => {
+            !want.is_empty()
+                && if ci {
+                    actual
+                        .to_ascii_lowercase()
+                        .starts_with(&want.to_ascii_lowercase())
+                } else {
+                    actual.starts_with(want)
+                }
+        }
+        AttrOp::Suffix => {
+            !want.is_empty()
+                && if ci {
+                    actual
+                        .to_ascii_lowercase()
+                        .ends_with(&want.to_ascii_lowercase())
+                } else {
+                    actual.ends_with(want)
+                }
+        }
+        AttrOp::Substring => {
+            !want.is_empty()
+                && if ci {
+                    actual
+                        .to_ascii_lowercase()
+                        .contains(&want.to_ascii_lowercase())
+                } else {
+                    actual.contains(want)
+                }
+        }
+    }
 }
 
 fn matches_compound(doc: &Document, id: NodeId, sel: &CompoundSelector<'_>) -> bool {
@@ -8697,16 +8806,12 @@ fn matches_compound(doc: &Document, id: NodeId, sel: &CompoundSelector<'_>) -> b
             return false;
         }
     }
-    for (k, want) in &sel.attrs {
-        match doc.get_attr(id, k) {
-            Some(actual) => {
-                if let Some(w) = want {
-                    if actual != *w {
-                        return false;
-                    }
-                }
-            }
-            None => return false,
+    for (k, op, want, ci) in &sel.attrs {
+        let Some(actual) = doc.get_attr(id, k) else {
+            return false;
+        };
+        if !attr_matches(actual, op, want, *ci) {
+            return false;
         }
     }
     true
@@ -10692,5 +10797,123 @@ mod tests {
             )
             .expect("eval");
         assert_eq!(res, "\"true|1|0|1\"");
+    }
+
+    #[test]
+    fn query_selector_supports_attribute_operators() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        doc.append_element(
+            body,
+            "div",
+            vec![
+                ("id".into(), "t1".into()),
+                ("data-target".into(), "react-app.embeddedData".into()),
+                ("lang".into(), "en".into()),
+                ("href".into(), "https://github.com/home".into()),
+                ("src".into(), "/assets/app.js".into()),
+                ("class".into(), "mktg-hero-wrap".into()),
+                ("data-kind".into(), "primary".into()),
+            ],
+        )
+        .expect("t1");
+        doc.append_element(
+            body,
+            "div",
+            vec![
+                ("id".into(), "t2".into()),
+                (
+                    "data-target".into(),
+                    "foo react-app.embeddedData bar".into(),
+                ),
+                ("lang".into(), "en-US".into()),
+            ],
+        )
+        .expect("t2");
+        doc.append_element(
+            body,
+            "div",
+            vec![
+                ("id".into(), "t3".into()),
+                ("data-target".into(), "react-app.embedded".into()),
+                ("lang".into(), "english".into()),
+            ],
+        )
+        .expect("t3");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let res = engine
+            .eval(
+                "var words = Array.from(document.querySelectorAll('[data-target~=\"react-app.embeddedData\"]')).map(function(e){return e.id;}).join(','); \
+                 var langs = Array.from(document.querySelectorAll('[lang|=\"en\"]')).map(function(e){return e.id;}).join(','); \
+                 var pfx = document.querySelector('[href^=\"https://\"]').id; \
+                 var sfx = document.querySelector('[src$=\".js\"]').id; \
+                 var sub = document.querySelector('[class*=\"hero\"]').id; \
+                 var ci = document.querySelector('[data-kind=\"PRIMARY\" i]').id; \
+                 [words, langs, pfx, sfx, sub, ci].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"t1,t2|t1,t2|t1|t1|t1|t1\"");
+    }
+
+    #[test]
+    fn custom_element_prototype_getters_and_catalyst_target_query() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let app = doc
+            .append_element(
+                body,
+                "react-app",
+                vec![("app-name".into(), "landing-pages".into())],
+            )
+            .expect("react-app");
+        let script = doc
+            .append_element(
+                app,
+                "script",
+                vec![
+                    ("type".into(), "application/json".into()),
+                    ("data-target".into(), "react-app.embeddedData".into()),
+                ],
+            )
+            .expect("script");
+        doc.append_child(script, feather_dom::NodeData::Text("{\"ok\":true}".into()))
+            .expect("json");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let res = engine
+            .eval(
+                "class Base extends HTMLElement { \
+                   get name() { return this.getAttribute(this.nameAttribute); } \
+                   connectedCallback() { \
+                     var t = this.querySelector('[data-target~=\"react-app.embeddedData\"]'); \
+                     this.setAttribute('data-found', this.name + ':' + (t ? t.textContent : 'none')); \
+                   } \
+                 } \
+                 class App extends Base { \
+                   nameAttribute = 'app-name'; \
+                   open() { return 'opened'; } \
+                 } \
+                 customElements.define('react-app', App); \
+                 var el = document.querySelector('react-app'); \
+                 [el.name, el.getAttribute('data-found'), el.open()].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(
+            res,
+            "\"landing-pages|landing-pages:{\\\"ok\\\":true}|opened\""
+        );
     }
 }
