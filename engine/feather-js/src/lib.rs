@@ -2114,6 +2114,175 @@ fn wrap_node_list(values: Vec<JsValue>, ctx: &mut boa_engine::Context) -> JsResu
 
 const WEB_API_SHIM: &str = r##"
 (function(g) {
+  // Guard Object.defineProperty / Reflect.defineProperty accessor -> data
+  // transitions against Boa 0.21's GetPropertyByName inline-cache bug, where
+  // redefining a getter (`{ value: v }` inside `get prop()`) leaves
+  // `SlotAttributes::GET` cached on the new shape and crashes subsequent reads
+  // with `TypeError: not a callable function` (triggered by Zod v4 on GitHub).
+  if (!g.__featherDefinePropGuardInstalled && g.Object && typeof g.Object.defineProperty === "function") {
+    g.__featherDefinePropGuardInstalled = true;
+    var _origDefineProperty = g.Object.defineProperty;
+    var _origDefineProperties = g.Object.defineProperties;
+    var _origGetOwnPropDesc = g.Object.getOwnPropertyDescriptor;
+    var _origReflectDefineProperty = g.Reflect && g.Reflect.defineProperty;
+    var _origReflectGetOwnPropDesc = g.Reflect && g.Reflect.getOwnPropertyDescriptor;
+    var _redefMap = new WeakMap();
+    var _isObj = function(x) { return (typeof x === "object" && x !== null) || typeof x === "function"; };
+    var _normKey = function(k) { return typeof k === "symbol" ? k : String(k); };
+    var _keyLabel = function(k) { return typeof k === "symbol" ? k.toString() : String(k); };
+    var _installCellAccessor = function(obj, key, cell) {
+      cell.getFn = function() { return cell.value; };
+      var setFn = cell.writable ? function(v) { if (cell.writable) cell.value = v; } : undefined;
+      _origDefineProperty(obj, key, {
+        get: cell.getFn,
+        set: setFn,
+        enumerable: cell.enumerable,
+        configurable: cell.configurable
+      });
+    };
+
+    g.Object.defineProperty = function(obj, key, desc) {
+      if (!_isObj(obj) || !_isObj(desc)) {
+        return _origDefineProperty(obj, key, desc);
+      }
+      var k = _normKey(key);
+      var prev = _origGetOwnPropDesc(obj, key);
+      var map = _redefMap.get(obj);
+      var cell = map ? map.get(k) : undefined;
+      if (cell && (!prev || prev.get !== cell.getFn)) {
+        map.delete(k);
+        cell = undefined;
+      }
+      var hasAcc = ("get" in desc) || ("set" in desc);
+      var hasData = ("value" in desc) || ("writable" in desc);
+      if (hasAcc && hasData) {
+        return _origDefineProperty(obj, key, desc);
+      }
+      if (hasAcc) {
+        if (cell) {
+          if (!cell.configurable) {
+            throw new TypeError("Cannot redefine property: " + _keyLabel(key));
+          }
+          var accDesc = {
+            get: ("get" in desc) ? desc.get : undefined,
+            set: ("set" in desc) ? desc.set : undefined
+          };
+          if ("enumerable" in desc) accDesc.enumerable = !!desc.enumerable;
+          if ("configurable" in desc) accDesc.configurable = !!desc.configurable;
+          var accRes = _origDefineProperty(obj, key, accDesc);
+          map.delete(k);
+          return accRes;
+        }
+        return _origDefineProperty(obj, key, desc);
+      }
+      var prevIsAcc = prev && (("get" in prev) || ("set" in prev));
+      var isAccToData = hasData && (cell || prevIsAcc);
+      if (isAccToData) {
+        if (!cell && prev && !prev.configurable) {
+          return _origDefineProperty(obj, key, desc);
+        }
+        if (cell && !cell.configurable) {
+          var badCfg = ("configurable" in desc) && !!desc.configurable;
+          var badEnum = ("enumerable" in desc) && (!!desc.enumerable !== cell.enumerable);
+          var badWrt = !cell.writable && ("writable" in desc) && !!desc.writable;
+          var badVal = !cell.writable && ("value" in desc) && !g.Object.is(desc.value, cell.value);
+          if (badCfg || badEnum || badWrt || badVal) {
+            throw new TypeError("Cannot redefine property: " + _keyLabel(key));
+          }
+          if ("value" in desc) cell.value = desc.value;
+          if ("writable" in desc) cell.writable = !!desc.writable;
+          return obj;
+        }
+        var nextVal = ("value" in desc) ? desc.value : (cell ? cell.value : undefined);
+        var nextWritable = ("writable" in desc) ? !!desc.writable : (cell ? cell.writable : false);
+        var nextEnum = ("enumerable" in desc) ? !!desc.enumerable : !!(prev && prev.enumerable);
+        var nextConf = ("configurable" in desc) ? !!desc.configurable : !!(prev && prev.configurable);
+        var nextCell = { value: nextVal, writable: nextWritable, enumerable: nextEnum, configurable: nextConf, getFn: null };
+        if (!map) {
+          map = new Map();
+          _redefMap.set(obj, map);
+        }
+        map.set(k, nextCell);
+        _installCellAccessor(obj, key, nextCell);
+        return obj;
+      }
+      if (!hasData && !hasAcc && cell) {
+        var genBadCfg = !cell.configurable && (("configurable" in desc) && !!desc.configurable);
+        var genBadEnum = !cell.configurable && (("enumerable" in desc) && (!!desc.enumerable !== cell.enumerable));
+        if (genBadCfg || genBadEnum) {
+          throw new TypeError("Cannot redefine property: " + _keyLabel(key));
+        }
+        if (!cell.configurable) {
+          return obj;
+        }
+        if ("enumerable" in desc) cell.enumerable = !!desc.enumerable;
+        if ("configurable" in desc) cell.configurable = !!desc.configurable;
+        _installCellAccessor(obj, key, cell);
+        return obj;
+      }
+      return _origDefineProperty(obj, key, desc);
+    };
+
+    var _wrapGetOwnPropDesc = function(baseFn, obj, key) {
+      var d = baseFn(obj, key);
+      if (_isObj(obj)) {
+        var map = _redefMap.get(obj);
+        if (map) {
+          var k = _normKey(key);
+          var c = map.get(k);
+          if (c) {
+            if (!d || d.get !== c.getFn) {
+              map.delete(k);
+            } else {
+              return { value: c.value, writable: c.writable, enumerable: c.enumerable, configurable: c.configurable };
+            }
+          }
+        }
+      }
+      return d;
+    };
+
+    g.Object.getOwnPropertyDescriptor = function(obj, key) {
+      return _wrapGetOwnPropDesc(_origGetOwnPropDesc, obj, key);
+    };
+
+    g.Object.defineProperties = function(obj, props) {
+      if (!_isObj(obj) || props === null || props === undefined) {
+        return _origDefineProperties(obj, props);
+      }
+      var pObj = g.Object(props);
+      var keys = g.Reflect ? g.Reflect.ownKeys(pObj) : g.Object.keys(pObj);
+      var list = [];
+      for (var i = 0; i < keys.length; i++) {
+        var key = keys[i];
+        var d = _origGetOwnPropDesc(pObj, key);
+        if (d && d.enumerable) list.push([key, pObj[key]]);
+      }
+      for (var j = 0; j < list.length; j++) {
+        g.Object.defineProperty(obj, list[j][0], list[j][1]);
+      }
+      return obj;
+    };
+
+    if (g.Reflect && typeof _origReflectDefineProperty === "function") {
+      g.Reflect.defineProperty = function(obj, key, desc) {
+        if (!_isObj(obj) || !_isObj(desc)) {
+          return _origReflectDefineProperty(obj, key, desc);
+        }
+        try {
+          g.Object.defineProperty(obj, key, desc);
+          return true;
+        } catch (_) {
+          return false;
+        }
+      };
+    }
+    if (g.Reflect && typeof _origReflectGetOwnPropDesc === "function") {
+      g.Reflect.getOwnPropertyDescriptor = function(obj, key) {
+        return _wrapGetOwnPropDesc(_origReflectGetOwnPropDesc, obj, key);
+      };
+    }
+  }
   // ECMA-262 Annex B polyfills (boa_engine 0.21 ships without `annex-b`,
   // causing `TypeError: not a callable function` on `String.prototype.substr`,
   // `escape`/`unescape`, and `trimLeft`/`trimRight` across Meta, Google, and
@@ -11505,6 +11674,60 @@ mod tests {
         assert!(
             fetches.is_empty(),
             "dynamic import re-fetched already-loaded static module: {fetches:?}"
+        );
+    }
+
+    #[test]
+    fn self_redefining_lazy_getter_does_not_poison_inline_cache() {
+        let mut engine = BoaEngine::new();
+        let res = engine
+            .eval(
+                "function makeSchema(raw) { \
+                   var t = {}; \
+                   function build() { \
+                     var n = { a: raw.a, b: raw.b }; \
+                     Object.defineProperty(t, 'shape', { value: n }); \
+                     return n; \
+                   } \
+                   Object.defineProperty(t, 'shape', { get: build, configurable: true }); \
+                   return t; \
+                 } \
+                 var s1 = makeSchema({ a: 1, b: 2 }); \
+                 var s2 = makeSchema({ a: 3, b: 4 }); \
+                 function readKeys(e) { return Object.keys(e.shape).join(',') + ':' + Object.getOwnPropertySymbols(e.shape).length; } \
+                 var r1a = readKeys(s1); \
+                 var r1b = readKeys(s1); \
+                 var r2a = readKeys(s2); \
+                 var r2b = readKeys(s2); \
+                 var d1 = Object.getOwnPropertyDescriptor(s1, 'shape'); \
+                 var rd = Reflect.getOwnPropertyDescriptor(s1, 'shape'); \
+                 var sym = Symbol('z'); \
+                 var obj = {}; \
+                 Object.defineProperty(obj, sym, { get: function() { return 10; }, configurable: true }); \
+                 Reflect.defineProperty(obj, sym, { value: 20, writable: true, enumerable: true, configurable: true }); \
+                 obj[sym] = 30; \
+                 var afterSymWrite = obj[sym]; \
+                 Object.defineProperty(obj, sym, { get: function() { return 40; } }); \
+                 var afterBackToAcc = Object.getOwnPropertyDescriptor(obj, sym); \
+                 var backToAccOk = afterBackToAcc.get() === 40 && afterBackToAcc.set === undefined; \
+                 delete obj[sym]; \
+                 var afterDeleteDesc = Object.getOwnPropertyDescriptor(obj, sym) === undefined; \
+                 Object.defineProperty(obj, 'g', { get: function() { return 1; }, configurable: true }); \
+                 Object.defineProperty(obj, 'g', { value: 2, configurable: false }); \
+                 Object.defineProperty(obj, 'g', {}); \
+                 Object.defineProperty(obj, 'g', { configurable: false }); \
+                 var sealedVal = obj.g; \
+                 Object.defineProperty(obj, 'r', { get: function() { return 5; }, configurable: true }); \
+                 Object.defineProperty(obj, 'r', { value: 6, configurable: true }); \
+                 delete obj.r; \
+                 obj.r = 99; \
+                 var recreated = Object.getOwnPropertyDescriptor(obj, 'r'); \
+                 [r1a, r1b, r2a, r2b, d1.value.a, d1.writable, d1.enumerable, d1.configurable, d1.get === undefined, rd.value.b, rd.get === undefined, afterSymWrite, backToAccOk, afterDeleteDesc, sealedVal, recreated.value, recreated.writable].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(
+            res,
+            "\"a,b:0|a,b:0|a,b:0|a,b:0|1|false|false|true|true|2|true|30|true|true|2|99|true\""
         );
     }
 }
