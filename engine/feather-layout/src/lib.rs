@@ -3262,7 +3262,7 @@ fn layout_flex_row(
             let outer_h = probe_heights.get(pos).copied().unwrap_or(0.0);
             let cross_offset = match align {
                 AlignItems::FlexStart | AlignItems::Stretch => 0.0,
-                AlignItems::Center => (line_cross - outer_h).max(0.0) / 2.0,
+                AlignItems::Center => (line_cross - outer_h) / 2.0,
                 AlignItems::FlexEnd => (line_cross - outer_h).max(0.0),
             };
             let can_reuse = !stretch || (line_cross - outer_h).abs() <= 0.5;
@@ -3417,7 +3417,7 @@ fn layout_flex_column(
             let outer_w = outer_widths.get(pos).copied().unwrap_or(0.0);
             let cross_offset = match align {
                 AlignItems::FlexStart | AlignItems::Stretch => 0.0,
-                AlignItems::Center => (line_cross - outer_w).max(0.0) / 2.0,
+                AlignItems::Center => (line_cross - outer_w) / 2.0,
                 AlignItems::FlexEnd => (line_cross - outer_w).max(0.0),
             };
             let item_id = item.id;
@@ -3884,6 +3884,35 @@ mod tests {
         let p = find(&lay.root, "p", &doc).expect("p");
         assert!(p.children.iter().any(|c| c.kind == BoxKind::Text));
         assert!(p.rect.width <= 200.0);
+    }
+
+    #[test]
+    fn flex_column_center_overflows_symmetrically() {
+        let (doc, lay) = build(
+            "<div class=col><p>ChatGPT is AI. By using it, you agree to our Terms and Privacy</p></div>",
+            ".col { display: flex; flex-direction: column; align-items: center; width: 200px; } p { margin: 0; white-space: nowrap; }",
+        );
+        let col = find(&lay.root, "div", &doc).expect("col");
+        assert!(!col.children.is_empty());
+        let child_center = col
+            .children
+            .iter()
+            .map(|c| c.rect.x + c.rect.width / 2.0)
+            .fold(0.0f32, f32::max);
+        let box_center = col.rect.x + col.rect.width / 2.0;
+        // The oversized child/line spills both edges (centered), not
+        // pinned left at x == container.x.
+        assert!(
+            (child_center - box_center).abs() < 2.0 || child_center >= box_center,
+            "child {child_center} box {box_center}"
+        );
+        let p = find(&lay.root, "p", &doc).expect("p");
+        assert!(
+            p.rect.x < col.rect.x || (p.rect.x + p.rect.width / 2.0 - box_center).abs() < 2.0,
+            "p rect {:?} col {:?}",
+            p.rect,
+            col.rect
+        );
     }
 
     #[test]
