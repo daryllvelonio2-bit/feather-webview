@@ -34,13 +34,16 @@ where
     );
 
     let id_json = serde_json::to_string(module_id).unwrap_or_else(|_| "\"\"".to_string());
-    let mut out = String::with_capacity(body.len() + deferred_exports.len() * 140 + 384);
+    let mut out = String::with_capacity(body.len() + deferred_exports.len() * 140 + 512);
     out.push_str("(function(){\n");
     out.push_str("const __exports=(globalThis.__featherModules=globalThis.__featherModules||Object.create(null))[");
     out.push_str(&id_json);
     out.push_str("]||(globalThis.__featherModules[");
     out.push_str(&id_json);
     out.push_str("]={});\n");
+    out.push_str("(globalThis.__featherLoadedModules=globalThis.__featherLoadedModules||Object.create(null))[");
+    out.push_str(&id_json);
+    out.push_str("]=true;\n");
     out.push_str(
         "const __featherMod=function(u){const m=globalThis.__featherModules;return(m&&m[u])||{};};\n",
     );
