@@ -7831,7 +7831,9 @@ fn layout_rect_of(this: &JsValue, ctx: &mut boa_engine::Context) -> [f32; 4] {
     let Some(id) = node_id_of(this, ctx) else {
         return [0.0; 4];
     };
-    with_bridge(|b| b.layout_rect(id as u64)).flatten().unwrap_or([0.0; 4])
+    with_bridge(|b| b.layout_rect(id as u64))
+        .flatten()
+        .unwrap_or([0.0; 4])
 }
 
 fn layout_metric(this: &JsValue, idx: usize, ctx: &mut boa_engine::Context) -> JsValue {
