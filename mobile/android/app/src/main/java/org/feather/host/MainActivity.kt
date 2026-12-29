@@ -2043,7 +2043,9 @@ class MainActivity : Activity() {
                         "\n=== $label IMG ===\n" + (nativeDebugDump(tab.handle, "tag:img") ?: "") +
                         "\n=== $label INTRO ===\n" + (nativeDebugDump(tab.handle, "Intro__content") ?: "") +
                         "\n=== $label BUTTON ===\n" + (nativeDebugDump(tab.handle, "tag:button") ?: "") +
-                        "\n=== $label DISCLAIMER ===\n" + (nativeDebugDump(tab.handle, "text:ChatGPT is AI") ?: "")
+                        "\n=== $label DISCLAIMER ===\n" + (nativeDebugDump(tab.handle, "text:ChatGPT is AI") ?: "") +
+                        "\n=== $label PCLASS ===\n" + (nativeDebugDump(tab.handle, "x13yhu5o") ?: "") +
+                        "\n=== $label PCTAG ===\n" + (nativeDebugDump(tab.handle, "tag:p") ?: "")
                 }
                 val fname = if (tab.renderFrames == 1) "feather_dump_early.txt" else "feather_dump_late.txt"
                 java.io.File(filesDir, fname).writeText(dump)
