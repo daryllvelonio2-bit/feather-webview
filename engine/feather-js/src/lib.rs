@@ -3764,10 +3764,6 @@ const WEB_API_SHIM: &str = r##"
     g.Request.prototype.text = function() { return Promise.resolve(this.body == null ? "" : String(this.body)); };
     g.Request.prototype.json = function() { return this.text().then(function(t) { return JSON.parse(t || "null"); }); };
   }
-  if (typeof g.URL === "function") {
-    if (!g.URL.createObjectURL) g.URL.createObjectURL = function() { return "blob:feather/0"; };
-    if (!g.URL.revokeObjectURL) g.URL.revokeObjectURL = function() {};
-  }
   if (!g.BroadcastChannel) {
     g.BroadcastChannel = function BroadcastChannel(name) {
       this.name = String(name || "");
@@ -4398,65 +4394,133 @@ const WEB_API_SHIM: &str = r##"
   }
   if (typeof g.URL !== "function") {
     g.URL = function(input, base) {
-      var s = String(input || "");
-      if (s.indexOf("//") === 0) {
-        var bp = base ? String(base).split("://")[0] : ((g.location && g.location.protocol) ? String(g.location.protocol).replace(/:$/, "") : "https");
-        s = (bp || "https") + ":" + s;
-      } else if (s.indexOf("://") < 0 && base) {
-        var b = String(base);
-        var bhi = b.indexOf("#");
-        if (bhi >= 0) b = b.slice(0, bhi);
-        var bqi = b.indexOf("?");
-        if (bqi >= 0) b = b.slice(0, bqi);
-        var parts = b.split("://");
-        var pr = parts[0] + "://";
-        var rest = parts.slice(1).join("://");
-        var si = rest.indexOf("/");
-        var origin = pr + (si >= 0 ? rest.slice(0, si) : rest);
-        if (s.charAt(0) === "/") s = origin + s;
-        else if (si < 0) s = origin + "/" + s;
-        else s = b.slice(0, b.lastIndexOf("/") + 1) + s;
+      if (arguments.length === 0) {
+        throw new TypeError("URL constructor requires at least 1 argument");
       }
-      var sp = s.split("://");
-      this.protocol = sp.length > 1 ? sp[0] + ":" : "https:";
-      var r = sp.length > 1 ? sp.slice(1).join("://") : s;
-      var slash = r.indexOf("/");
-      this.host = slash >= 0 ? r.slice(0, slash) : r;
-      this.hostname = this.host.split(":")[0];
-      this.port = this.host.indexOf(":") >= 0 ? this.host.split(":")[1] : "";
-      this.origin = this.protocol + "//" + this.host;
-      var tail = slash >= 0 ? r.slice(slash) : "/";
-      var hi = tail.indexOf("#");
-      this.hash = hi >= 0 ? tail.slice(hi) : "";
-      var noHash = hi >= 0 ? tail.slice(0, hi) : tail;
-      var qi = noHash.indexOf("?");
-      this.search = qi >= 0 ? noHash.slice(qi) : "";
-      var rawPath = qi >= 0 ? noHash.slice(0, qi) : noHash;
-      var segs = rawPath.split("/");
-      var normSegs = [];
-      for (var npi = 0; npi < segs.length; npi++) {
-        var seg = segs[npi];
-        if (seg === "." || (seg === "" && npi === 0)) continue;
-        if (seg === "..") {
-          if (normSegs.length > 0 && normSegs[normSegs.length - 1] !== "") normSegs.pop();
-        } else {
-          normSegs.push(seg);
+      if (typeof input === "symbol") {
+        throw new TypeError("Cannot convert a Symbol value to a string");
+      }
+      var s = String(input).trim();
+      var hasBase = base !== undefined;
+      var baseStr = "";
+      var baseParsed = null;
+      var schemeRe = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+      if (hasBase) {
+        if (typeof base === "symbol") {
+          throw new TypeError("Cannot convert a Symbol value to a string");
         }
+        baseStr = String(base).trim();
+        baseParsed = new g.URL(baseStr);
       }
-      if (rawPath.length > 1 && (rawPath.slice(-2) === "/." || rawPath.slice(-3) === "/..")) {
-        normSegs.push("");
+      if (s.indexOf("//") === 0) {
+        if (!hasBase || baseStr.indexOf("://") < 0) {
+          throw new TypeError("Invalid URL: " + s);
+        }
+        s = baseParsed.protocol + s;
+      } else if (!schemeRe.test(s)) {
+        if (!hasBase || baseStr.indexOf("://") < 0) {
+          throw new TypeError("Invalid URL: " + s);
+        }
+        var bBaseOrigin = baseParsed.host ? (baseParsed.protocol + "//" + baseParsed.host) : (baseParsed.protocol + "//");
+        var bNoHash = bBaseOrigin + baseParsed.pathname + baseParsed.search;
+        var bNoQuery = bBaseOrigin + baseParsed.pathname;
+        if (s === "") s = bNoHash;
+        else if (s.charAt(0) === "#") s = bNoHash + s;
+        else if (s.charAt(0) === "?") s = bNoQuery + s;
+        else if (s.charAt(0) === "/") s = bBaseOrigin + s;
+        else s = bNoQuery.slice(0, bNoQuery.lastIndexOf("/") + 1) + s;
       }
-      this.pathname = "/" + normSegs.join("/");
-      this.href = this.origin + this.pathname + this.search + this.hash;
+      var sm = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(s);
+      if (!sm) {
+        throw new TypeError("Invalid URL: " + s);
+      }
+      this.protocol = sm[1].toLowerCase() + ":";
+      var afterColon = s.slice(sm[0].length);
+      var hasAuthority = afterColon.indexOf("//") === 0;
+      if (hasAuthority) {
+        var r = afterColon.slice(2);
+        var authEnd = r.length;
+        for (var ai = 0; ai < r.length; ai++) {
+          var ac = r.charAt(ai);
+          if (ac === "/" || ac === "?" || ac === "#") {
+            authEnd = ai;
+            break;
+          }
+        }
+        this.host = r.slice(0, authEnd);
+        if (/[\s<>]/.test(this.host)) {
+          throw new TypeError("Invalid URL host: " + this.host);
+        }
+        this.hostname = this.host.split(":")[0];
+        this.port = this.host.indexOf(":") >= 0 ? this.host.split(":")[1] : "";
+        if ((this.protocol === "http:" || this.protocol === "https:") && !this.hostname) {
+          throw new TypeError("Invalid URL: " + s);
+        }
+        this.origin = this.host ? (this.protocol + "//" + this.host) : "null";
+        var tail = r.slice(authEnd);
+        if (!tail || tail.charAt(0) !== "/") tail = "/" + tail;
+        var hi = tail.indexOf("#");
+        this.hash = hi >= 0 ? tail.slice(hi) : "";
+        var noHash = hi >= 0 ? tail.slice(0, hi) : tail;
+        var qi = noHash.indexOf("?");
+        this.search = qi >= 0 ? noHash.slice(qi) : "";
+        var rawPath = qi >= 0 ? noHash.slice(0, qi) : noHash;
+        var segs = rawPath.split("/");
+        var normSegs = [];
+        for (var npi = 0; npi < segs.length; npi++) {
+          var seg = segs[npi];
+          if (seg === "." || (seg === "" && npi === 0)) continue;
+          if (seg === "..") {
+            if (normSegs.length > 0 && normSegs[normSegs.length - 1] !== "") normSegs.pop();
+          } else {
+            normSegs.push(seg);
+          }
+        }
+        if (rawPath.length > 1 && (rawPath.slice(-2) === "/." || rawPath.slice(-3) === "/..")) {
+          normSegs.push("");
+        }
+        this.pathname = "/" + normSegs.join("/");
+        this.href = this.protocol + "//" + this.host + this.pathname + this.search + this.hash;
+      } else {
+        this.host = "";
+        this.hostname = "";
+        this.port = "";
+        this.origin = "null";
+        var ohi = afterColon.indexOf("#");
+        this.hash = ohi >= 0 ? afterColon.slice(ohi) : "";
+        var onoHash = ohi >= 0 ? afterColon.slice(0, ohi) : afterColon;
+        var oqi = onoHash.indexOf("?");
+        this.search = oqi >= 0 ? onoHash.slice(oqi) : "";
+        this.pathname = oqi >= 0 ? onoHash.slice(0, oqi) : onoHash;
+        this.href = this.protocol + this.pathname + this.search + this.hash;
+      }
       var urlSelf = this;
       this.searchParams = new g.URLSearchParams(this.search);
       this.searchParams._sync = function() {
         var q = urlSelf.searchParams.toString();
         urlSelf.search = q ? "?" + q : "";
-        urlSelf.href = urlSelf.origin + urlSelf.pathname + urlSelf.search + urlSelf.hash;
+        urlSelf.href = (hasAuthority ? (urlSelf.protocol + "//" + urlSelf.host) : urlSelf.protocol) + urlSelf.pathname + urlSelf.search + urlSelf.hash;
       };
       this.toString = function() { return this.href; };
     };
+  }
+  if (typeof g.URL === "function") {
+    if (!g.URL.createObjectURL) g.URL.createObjectURL = function() { return "blob:feather/0"; };
+    if (!g.URL.revokeObjectURL) g.URL.revokeObjectURL = function() {};
+    if (typeof g.URL.parse !== "function") {
+      g.URL.parse = function(input, base) {
+        try {
+          return base === undefined ? new g.URL(input) : new g.URL(input, base);
+        } catch (_) {
+          return null;
+        }
+      };
+    }
+    if (typeof g.URL.canParse !== "function") {
+      g.URL.canParse = function(input, base) {
+        return g.URL.parse(input, base) !== null;
+      };
+    }
   }
   if (typeof g.TextEncoder !== "function") {
     g.TextEncoder = function() {};
@@ -11728,6 +11792,44 @@ mod tests {
         assert_eq!(
             res,
             "\"a,b:0|a,b:0|a,b:0|a,b:0|1|false|false|true|true|2|true|30|true|true|2|99|true\""
+        );
+    }
+
+    #[test]
+    fn url_can_parse_parse_and_scheme_validation() {
+        let mut engine = BoaEngine::new();
+        let res = engine
+            .eval(
+                "var fUrl = new URL('file:///tmp/a?x=1'); \
+                 fUrl.searchParams.set('y', '2'); \
+                 var checks = [ \
+                   URL.canParse('https://github.com/pricing'), \
+                   URL.canParse('/pricing'), \
+                   URL.canParse('/pricing', 'https://github.com'), \
+                   URL.canParse('//cdn.test/a.png'), \
+                   URL.canParse('//cdn.test/a.png', 'https://github.com'), \
+                   URL.canParse('//cdn.test/a.png', 'about:blank'), \
+                   URL.canParse('//cdn.test/a.png', 'https://'), \
+                   URL.canParse(Symbol('x'), 'https://github.com'), \
+                   URL.canParse('not a url'), \
+                   URL.canParse('https://'), \
+                   URL.parse('/pricing') === null, \
+                   URL.parse('/pricing', 'https://github.com').href, \
+                   URL.parse('mailto:hi@example.com').protocol, \
+                   URL.parse('javascript:void(0)').protocol, \
+                   typeof URL.createObjectURL === 'function', \
+                   typeof URL.revokeObjectURL === 'function', \
+                   new URL('?q=1', 'https://github.com/a/b?old=1#x').href, \
+                   new URL('#sec', 'https://github.com/a/b?old=1#x').href, \
+                   new URL(undefined, 'https://github.com/').href, \
+                   fUrl.href \
+                 ]; \
+                 checks.join('|')",
+            )
+            .expect("eval");
+        assert_eq!(
+            res,
+            "\"true|false|true|false|true|false|false|false|false|false|true|https://github.com/pricing|mailto:|javascript:|true|true|https://github.com/a/b?q=1|https://github.com/a/b?old=1#sec|https://github.com/undefined|file:///tmp/a?x=1&y=2\""
         );
     }
 }
