@@ -49,6 +49,16 @@ strip = true
 # (size budget, PERFORMANCE §1). Debug/test profiles keep unwind.
 panic = "abort"
 
+# Diagnostic leg only (diag/* branches): unstripped release symbols so
+# on-device tombstone PCs resolve via addr2line. Never merge to main.
+[profile.diag]
+inherits = "release"
+debug = true
+debug-assertions = false
+strip = false
+lto = "thin"
+codegen-units = 16
+
 [profile.bench]
 opt-level = 3
 lto = "fat"
