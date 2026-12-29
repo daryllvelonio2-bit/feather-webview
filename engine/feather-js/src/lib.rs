@@ -6324,7 +6324,24 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             ctx,
         )?;
     }
-    Ok(JsValue::from(obj))
+    let val = JsValue::from(obj.clone());
+    if tag.contains('-') {
+        let _ = obj.set(
+            js_string!("__featherCETag"),
+            JsValue::from(js_string!(tag.to_ascii_lowercase())),
+            false,
+            ctx,
+        );
+        if let Ok(cache) = ctx
+            .global_object()
+            .get(js_string!("__featherCEInstances"), ctx)
+        {
+            if let Some(cache_obj) = cache.as_object() {
+                let _ = cache_obj.set(js_string!(id.to_string()), val.clone(), false, ctx);
+            }
+        }
+    }
+    Ok(val)
 }
 
 fn elem_return_false(
