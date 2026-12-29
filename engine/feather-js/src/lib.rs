@@ -3165,6 +3165,35 @@ const WEB_API_SHIM: &str = r##"
           });
         } catch (_) {}
       }
+      if (g.document.referrer === undefined) {
+        try {
+          Object.defineProperty(g.document, "referrer", {
+            get: function() { return ""; },
+            configurable: true
+          });
+        } catch (_) {}
+      }
+      ["URL", "documentURI"].forEach(function(prop) {
+        if (g.document[prop] === undefined) {
+          try {
+            Object.defineProperty(g.document, prop, {
+              get: function() { return String((g.location && g.location.href) || "about:blank"); },
+              configurable: true
+            });
+          } catch (_) {}
+        }
+      });
+      ["characterSet", "charset", "inputEncoding"].forEach(function(prop) {
+        if (g.document[prop] === undefined) {
+          try { g.document[prop] = "UTF-8"; } catch (_) {}
+        }
+      });
+      if (g.document.compatMode === undefined) {
+        try { g.document.compatMode = "CSS1Compat"; } catch (_) {}
+      }
+      if (g.document.contentType === undefined) {
+        try { g.document.contentType = "text/html"; } catch (_) {}
+      }
       if (g.document.defaultView === undefined) {
         try {
           Object.defineProperty(g.document, "defaultView", {
@@ -3315,6 +3344,16 @@ const WEB_API_SHIM: &str = r##"
         if (!ok && g.console.error) g.console.error.apply(g.console, ["Assertion failed"].concat(Array.prototype.slice.call(arguments, 1)));
       };
     }
+  }
+  if (typeof g.reportError !== "function") {
+    g.reportError = function(err) {
+      try {
+        if (g.console && g.console.error) {
+          var msg = (err && err.stack) ? (String(err) + " | " + String(err.stack)) : String(err);
+          g.console.error("reportError: " + msg);
+        }
+      } catch (_) {}
+    };
   }
   if (g.document) {
     try {
@@ -5197,6 +5236,7 @@ define_reflected_str_attr!("nonce", elem_nonce_get, elem_nonce_set);
 define_reflected_str_attr!("crossorigin", elem_crossorigin_get, elem_crossorigin_set);
 define_reflected_str_attr!("alt", elem_alt_get, elem_alt_set);
 define_reflected_str_attr!("placeholder", elem_placeholder_get, elem_placeholder_set);
+define_reflected_str_attr!("content", elem_content_get, elem_content_set);
 define_reflected_bool_attr!("hidden", elem_hidden_get, elem_hidden_set);
 define_reflected_bool_attr!("disabled", elem_disabled_get, elem_disabled_set);
 define_reflected_bool_attr!("checked", elem_checked_get, elem_checked_set);
@@ -6328,6 +6368,15 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             false,
             ctx,
         )?;
+    } else if tag.eq_ignore_ascii_case("meta") {
+        install_reflected_str_attr!(
+            obj,
+            ctx,
+            "content",
+            "content",
+            elem_content_get,
+            elem_content_set
+        );
     }
     let val = JsValue::from(obj.clone());
     if tag.contains('-') {
@@ -10915,5 +10964,83 @@ mod tests {
             res,
             "\"landing-pages|landing-pages:{\\\"ok\\\":true}|opened\""
         );
+    }
+
+    #[test]
+    fn document_standard_metadata_properties_and_report_error() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        doc.append_element(html, "body", vec![]).expect("body");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let res = engine
+            .eval(
+                "var refOk = typeof document.referrer === 'string' && document.referrer === '' && document.referrer.indexOf('#') === -1; \
+                 var urlOk = typeof document.URL === 'string' && document.URL.length > 0 && document.documentURI === document.URL; \
+                 var csOk = document.characterSet === 'UTF-8' && document.charset === 'UTF-8' && document.inputEncoding === 'UTF-8'; \
+                 var metaOk = document.compatMode === 'CSS1Compat' && document.contentType === 'text/html'; \
+                 reportError(new Error('boom')); \
+                 [refOk, urlOk, csOk, metaOk].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"true|true|true|true\"");
+        let logs = engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain_console();
+        assert!(
+            logs.iter().any(|(lvl, msg)| lvl == "error"
+                && msg.contains("reportError:")
+                && msg.contains("boom")),
+            "expected reportError in console logs, got {logs:?}"
+        );
+    }
+
+    #[test]
+    fn meta_element_reflects_content_attribute_without_breaking_template() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc.append_element(root, "html", vec![]).expect("html");
+        let head = doc.append_element(html, "head", vec![]).expect("head");
+        doc.append_element(
+            head,
+            "meta",
+            vec![
+                ("name".into(), "visitor-payload".into()),
+                ("content".into(), "abc".into()),
+            ],
+        )
+        .expect("meta1");
+        doc.append_element(head, "meta", vec![("name".into(), "empty".into())])
+            .expect("meta2");
+        let tpl = doc.append_element(html, "template", vec![]).expect("tpl");
+        doc.append_element(tpl, "link", vec![("rel".into(), "stylesheet".into())])
+            .expect("link");
+        engine
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
+        let res = engine
+            .eval(
+                "var m1 = document.querySelector('meta[name=\"visitor-payload\"]'); \
+                 var before = m1.content; \
+                 m1.content = 'xyz'; \
+                 var afterAttr = m1.getAttribute('content'); \
+                 var m2 = document.querySelector('meta[name=\"empty\"]'); \
+                 var emptyVal = m2.content; \
+                 var t = document.querySelector('template'); \
+                 var tplOk = !!(t && t.content && t.content.querySelector('link[rel=\"stylesheet\"]')); \
+                 [before, m1.content, afterAttr, emptyVal, tplOk].join('|')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"abc|xyz|xyz||true\"");
     }
 }
