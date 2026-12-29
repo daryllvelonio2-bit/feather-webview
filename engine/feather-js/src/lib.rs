@@ -2692,27 +2692,16 @@ const WEB_API_SHIM: &str = r##"
     return !ev.defaultPrevented;
   };
   // Bubbling click dispatch for host taps (React root delegation):
-  // walk target -> ancestors (via parentNode, which resolves the
-  // cached wrapper for each node id) -> document -> window with one
-  // shared event object. The wrapper cache is keyed on the bridge
-  // document generation, so parentNode lookups stay identity-stable
-  // with the elements page scripts registered listeners on.
-  function __featherInvokeBucket(key, ev) {
-    var b = listenerMap[key];
-    if (!b || !b[ev.type]) return;
-    var list = b[ev.type].slice();
-    for (var i = 0; i < list.length; i++) {
-      try { list[i].call(ev.currentTarget, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e) + (e && e.stack ? " | " + e.stack : "")); }
-      if (ev.__featherStopImmediate) break;
-    }
-  }
   // Bubbling click dispatch for host taps (React root delegation).
   // Rust (tap_at) supplies the full ancestor chain of node ids
-  // (target -> ... -> html) computed from the bridged document, so
-  // this shim never walks JS wrappers itself: it only resolves each
-  // id to its cached wrapper (building one via the query APIs when
-  // the page never touched that node) and invokes the matching
-  // listener buckets target-up with one shared event object.
+  // (target -> ... -> html) computed from the bridged document.
+  // Dispatch is registry-only: it invokes the listener buckets for
+  // each id target-up and NEVER resolves/builds element wrappers
+  // mid-dispatch (native wrapper builds re-enter query machinery on
+  // this stack and segfault Boa on large pages — device-verified
+  // twice). target/currentTarget carry the already-cached wrapper
+  // when one exists (the common case: the page wrapped the node to
+  // register handlers), else null; `this` mirrors currentTarget.
   function __featherInvokeBucket(key, ev) {
     var b = listenerMap[key];
     if (!b || !b[ev.type]) return;
@@ -2722,42 +2711,30 @@ const WEB_API_SHIM: &str = r##"
       if (ev.__featherStopImmediate) break;
     }
   }
-  function __featherWrapperForId(id) {
-    var key = String(id);
+  function __featherCachedWrapper(id) {
     try {
-      if (g.__featherNodeWrappers && g.__featherNodeWrappers[key]) {
-        return g.__featherNodeWrappers[key];
-      }
-    } catch (_) {}
-    // Page never wrapped this node: force one wrapper build through
-    // the native query path, then re-read the identity cache.
-    try {
-      if (g.document && typeof g.document.querySelectorAll === "function") {
-        g.document.querySelectorAll("*");
-      }
-    } catch (_) {}
-    try {
-      if (g.__featherNodeWrappers && g.__featherNodeWrappers[key]) {
-        return g.__featherNodeWrappers[key];
-      }
+      if (g.__featherNodeWrappers) return g.__featherNodeWrappers[String(id)] || null;
     } catch (_) {}
     return null;
+  }
+  // Minimal stand-in for a node the page never wrapped: carries the
+  // __nodeId marker delegation code keys off, without invoking any
+  // native wrapper build (which segfaults mid-dispatch on-device).
+  function __featherNodeStandIn(id) {
+    return { __nodeId: id, nodeType: 1 };
   }
   // chainIds: [targetId, parentId, ..., htmlId] (document excluded).
   // Returns false only when a handler called preventDefault().
   g.__featherDispatchClick = function(chainIds, x, y) {
     var stopped = false;
-    var path = [];
+    var pathIds = [];
     var i;
-    for (i = 0; i < chainIds.length; i++) {
-      var w = __featherWrapperForId(chainIds[i]);
-      if (w) path.push(w);
-    }
+    for (i = 0; i < chainIds.length; i++) pathIds.push(chainIds[i]);
     var ev = {
       type: "click",
       bubbles: true,
       cancelable: true,
-      target: path.length ? path[0] : null,
+      target: pathIds.length ? (__featherCachedWrapper(pathIds[0]) || __featherNodeStandIn(pathIds[0])) : null,
       currentTarget: null,
       defaultPrevented: false,
       clientX: x || 0,
@@ -2767,16 +2744,21 @@ const WEB_API_SHIM: &str = r##"
       preventDefault: function() { this.defaultPrevented = true; },
       stopPropagation: function() { stopped = true; },
       stopImmediatePropagation: function() { stopped = true; this.__featherStopImmediate = true; },
-      composedPath: function() { return path.concat([g.document, g]); }
+      composedPath: function() {
+        var out = [];
+        for (var j = 0; j < pathIds.length; j++) {
+          var w = __featherCachedWrapper(pathIds[j]);
+          if (w) out.push(w);
+        }
+        out.push(g.document);
+        out.push(g);
+        return out;
+      }
     };
-    for (i = 0; i < path.length; i++) {
+    for (i = 0; i < pathIds.length; i++) {
       if (stopped) break;
-      var node = path[i];
-      var nid = null;
-      try { nid = node.__nodeId; } catch (_) {}
-      if (nid === undefined || nid === null) continue;
-      ev.currentTarget = node;
-      __featherInvokeBucket("el:" + nid, ev);
+      ev.currentTarget = __featherCachedWrapper(pathIds[i]) || __featherNodeStandIn(pathIds[i]);
+      __featherInvokeBucket("el:" + pathIds[i], ev);
     }
     if (!stopped && g.document) {
       ev.currentTarget = g.document;
