@@ -1044,6 +1044,27 @@ packs W-1749..W-1784 stay unticked for the same reasons.
 - NOT verified (honest): compilation/tests on any target, Unicode fold edge cases (expanding codepoints), SOCKS handshake against a live proxy, X3 protocol. Phone runs `d15b639`.
 - Follow-up (when builds re-authorized): push, one CI run (incl. ios-simulator), fix fallout, merge, install Android, boot iOS simulator host; then X3 quiet-machine.
 
+### E-082 — 2026-12-29 — A4/A5/A8/M1/M2 (Issue 1 leak close-out, orchestrator-verified) — IN_PROGRESS
+
+- Commits: PR #202 `47d1b490` → squash-merge `ad840365` (https://github.com/daryllvelonio2-bit/feather-webview/pull/202); PR #203 `a21058bf` → squash-merge `1b4c501415b7dd36e1526a0b9c65579e8d550d5d` (https://github.com/daryllvelonio2-bit/feather-webview/pull/203).
+- Runners:
+  - PR #202 CI `52327309883` (https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/52327309883): `fmt`/`clippy`/`tests`/`boundary`/`size`/`audit`/`docs`/`android` success (`ios-simulator` cancelled = noise). Main CI `52331574831` (https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/52331574831): `fmt`/`clippy`/`tests`/`boundary`/`size`/`docs`/`android` success (`audit` checks-API permission failure + `ios-simulator` cancelled = known noise).
+  - PR #203 CI `52423130430` (https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/52423130430): all 9 jobs success (`fmt`/`clippy`/`tests`/`size`/`boundary`/`docs`/`audit`/`android`/`ios-simulator`). Main CI `52423597415` (https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/52423597415): `fmt`/`tests`/`android`/`boundary`/`clippy`/`docs`/`size` success (`audit` checks-API permission failure + `ios-simulator` cancelled = known noise).
+- Orchestrator device captures (`feather-webview/.gh-verify/`, `org.feather.host` APK from `52423597415`):
+  - Huawei nova 7i (`192.168.43.1:5555`, virtual display id 5, `720x1540`): `403-phone-github-1b4c-top.png` (md5 `a7ecaa758a85b58ce8d3f22fbbda1bf2`), `404-phone-github-1b4c-scrolled.png` (md5 `424cd3df7c3b25ad0753f7127ee0aa03`), late dump `feather_dump_late-phone-1b4c.txt` (`grep -c "Navigation Menu"` = 0, `LATE PAINT ops=879` starts at activity feed `RUN (56,640) ... "repo starred by"`, closed dropdowns `rects=[]`).
+  - Emulator `shiina-test` (`emulator-5554`): `406-emu-github-1b4c-top.png` (md5 `44d8f74aafc8f52a2a482ad3e1c50635`), `407-emu-github-1b4c-scrolled.png` (md5 `3a778d6c4a56e6973c74cd101a312e7b`), late dump `feather_dump_late-emu-1b4c.txt` (`grep -c "Navigation Menu"` = 0, `LATE PAINT ops=879` starts at activity feed `RUN (56,640) ... "repo starred by"`, closed dropdowns `rects=[]`).
+- Result & scope: orchestrator-verified that Issue 1 closed-menu dropdown wall + sr-only header labels (`Navigation Menu` / `Sign in`) no longer leak on `1b4c5014`. **No dashboard status flip** (`M1`/`M2` stay `IN_PROGRESS`; full `FR-M1`/`FR-M2` legs remain open). Known caveats retained: block-path re-show `vis=false`, Px-only `text-indent`, and `inset(50% 0)`/`inset(0)` under-cover (safe direction). Separate open defect: GitHub hero (`Intro__content__klpGdB` `opacity:0`) renders as empty space/bordered box.
+
+### E-083 — 2026-12-29 — A4/A5/A8/M1/M2 (Issue 1 leak independent tester confirmation on shiina-test VM) — IN_PROGRESS
+
+- Commit: `1b4c501415b7dd36e1526a0b9c65579e8d550d5d` (main, PR #203) · Runner: CI run `52423597415` (https://github.com/daryllvelonio2-bit/feather-webview/actions/runs/52423597415) APK `feather-android-lib-1b4c501415b7dd36e1526a0b9c65579e8d550d5d` installed independently by tester subagent on `shiina-test` (`emulator-5554`; Huawei phone skipped per explicit user directive to use `shiina-test` VM only).
+- Captures (`feather-webview/.gh-verify/`):
+  - `408-emu-github-1b4c-tester-top.png` (42,488 B, md5 `44d8f74aafc8f52a2a482ad3e1c50635`)
+  - `409-emu-github-1b4c-tester-scrolled.png` (144,559 B, md5 `cbf583ec3a5a275d1af3a2923b69e064`)
+  - `feather_dump_late-emu-1b4c-tester.txt` (37,681 B, md5 `f53538d2ed007c519588b05cab4c9568`)
+- Result: independent pixel inspection + late dump confirm ZERO leaked navigation/dropdown text (`grep -c "Navigation Menu"` = 0; `Dropdown__mIjZVL` + `menu__2EHTkB` `opacity=0 visibility=hidden rect=<none>`; `Subtitle__DzvloX`/`GroupTitle__PxvdbX`/`LinkText__Lw-n5M` `rects=[]`; `LATE PAINT ops=879` starts at activity feed `RUN (56,640) ... "pull request from"`; scrolled frame shows clean activity feed).
+- Scope & follow-up: Issue 1 leak confirmed fixed on `shiina-test` (`emulator-5554`); dashboard rows unchanged (`A4`/`A5`/`A8` already `PASS`; `M1`/`M2` remain `IN_PROGRESS` pending remaining `FR-M1`/`FR-M2` legs). Separate GitHub hero (`Intro__content__klpGdB` `opacity:0`), ChatGPT, Gemini, Facebook, and Todo 19/20 legs remain open.
+
 ## §F. Phase gates (from ROADMAP.md — gate = all rows of the phase PASS)
 
 | Phase | Gate (rows that must be PASS) | Status |
