@@ -2714,7 +2714,7 @@ const WEB_API_SHIM: &str = r##"
     if (!b || !b[ev.type]) return;
     var list = b[ev.type].slice();
     for (var i = 0; i < list.length; i++) {
-      try { list[i].call(ev.currentTarget, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e) + (e && e.stack ? " | " + e.stack : "")); }
+      try { list[i].call(ev.currentTarget, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e) + (e && e.stack ? " | " + e.stack : "") + " | key=" + key + " | fn=" + String(list[i]).slice(0, 700)); }
       if (ev.__featherStopImmediate) break;
     }
   }
