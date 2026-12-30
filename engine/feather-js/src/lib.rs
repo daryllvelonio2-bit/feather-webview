@@ -3007,7 +3007,13 @@ const WEB_API_SHIM: &str = r##"
                 var rkeys = rw ? Object.keys(rw).filter(function(k){ return k.indexOf("__") === 0 || k.indexOf("octane") >= 0 || k.indexOf("react") >= 0; }) : [];
                 if (g.console && g.console.log) g.console.log("[root] has=" + !!rw + " expando=" + rkeys.slice(0, 8).join(",") + " htmlLen=" + (rw ? (rw.innerHTML || "").length : -1) + " childCount=" + (rw && rw.children ? rw.children.length : -1));
                 var hmarks = g.document.querySelectorAll("[data-octane-hydrated]");
-                if (g.console && g.console.log) g.console.log("[hydratedmarks] n=" + hmarks.length + " htmlAttrKeys=" + Object.keys(g.document.documentElement.attributes || {}).slice(0, 12).join(","));
+                if (g.console && g.console.log) g.console.log("[hydratedmarks] n=" + hmarks.length + " behaviorReady=" + g.document.documentElement.getAttribute("data-octane-home-behavior-ready"));
+                var ltypes = [];
+                var dmap = listenerMap["document"] || {};
+                for (var dk in dmap) ltypes.push("doc." + dk + "=" + dmap[dk].length);
+                var wmap = listenerMap["window"] || {};
+                for (var wk in wmap) ltypes.push("win." + wk + "=" + wmap[wk].length);
+                if (g.console && g.console.log) g.console.log("[listeners] " + ltypes.join(" "));
               } catch (imErr) { if (g.console && g.console.log) g.console.log("[imERR] " + imErr); }
             } catch (me2) { if (g.console && g.console.log) g.console.log("[modERR] " + me2); }
           } catch (se2) { if (g.console && g.console.log) g.console.log("[scriptsERR] " + se2); }
@@ -3018,6 +3024,45 @@ const WEB_API_SHIM: &str = r##"
         if (g.console && g.console.log) g.console.log("[sel] " + hits.join(" | "));
       } catch (be) { if (g.console && g.console.log) g.console.log("[btnERR] " + be); }
     } catch (_) {}
+    function __diagRunType(tname) {
+      var sev = {};
+      for (var kk in ev) { try { sev[kk] = ev[kk]; } catch (_) {} }
+      sev.type = tname;
+      sev.isPrimary = true;
+      sev.pointerId = 1;
+      sev.pointerType = "touch";
+      sev.width = 1;
+      sev.height = 1;
+      sev.detail = tname === "click" ? 1 : 0;
+      sev.defaultPrevented = false;
+      var sstopped = false;
+      sev.preventDefault = function() { this.defaultPrevented = true; };
+      sev.stopPropagation = function() { sstopped = true; };
+      sev.stopImmediatePropagation = function() { sstopped = true; this.__featherStopImmediate = true; };
+      var pth = pathIds;
+      for (var pi = 0; pi < pth.length; pi++) {
+        if (sstopped) break;
+        sev.currentTarget = __featherEnsureWrapper(pth[pi]);
+        __featherInvokeBucket("el:" + pth[pi], sev);
+      }
+      if (!sstopped && g.document) {
+        sev.currentTarget = g.document;
+        __featherInvokeBucket("document", sev);
+      }
+      if (!sstopped) {
+        sev.currentTarget = g;
+        __featherInvokeBucket("window", sev);
+      }
+      if (g.console && g.console.log) g.console.log("[seq] " + tname + " prevented=" + sev.defaultPrevented);
+      return sev.defaultPrevented;
+    }
+    if (!g.__featherDiagSeqDone) {
+      g.__featherDiagSeqDone = true;
+      __diagRunType("pointerdown");
+      __diagRunType("mousedown");
+      __diagRunType("pointerup");
+      __diagRunType("mouseup");
+    }
     for (i = 0; i < pathIds.length; i++) {
       if (stopped) break;
       ev.currentTarget = __featherEnsureWrapper(pathIds[i]);
