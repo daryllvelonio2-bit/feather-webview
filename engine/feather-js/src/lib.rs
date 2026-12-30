@@ -2974,6 +2974,20 @@ const WEB_API_SHIM: &str = r##"
             for (var so = 0; so < allsrc.length; so += 1000) {
               if (g.console && g.console.log) g.console.log("[scripts@" + so + "] " + allsrc.slice(so, so + 1000));
             }
+            try {
+              var reqmods = g.document.querySelectorAll("script[data-web-mobile-required-module]");
+              if (g.console && g.console.log) g.console.log("[reqmods] n=" + reqmods.length + " " + (function(){ var a=[]; for (var rq=0; rq<reqmods.length; rq++) a.push((reqmods[rq].getAttribute("src")||"inline")+"("+(reqmods[rq].textContent||"").length+")"); return a.join(","); })());
+              for (var mq = 0; mq < slist.length; mq++) {
+                var me = slist[mq];
+                var mty = ((me.getAttribute && me.getAttribute("type")) || "").toLowerCase();
+                var msrc = (me.getAttribute && me.getAttribute("src")) || "";
+                if (mty === "module" && !msrc) {
+                  var mbody = me.textContent || "";
+                  if (g.console && g.console.log) g.console.log("[inlinemod" + mq + "] " + mbody.slice(0, 1000));
+                }
+              }
+              if (g.console && g.console.log) g.console.log("[globals] rec=" + (typeof g.__webMobileStartupRecovery) + " pending=" + (g.__featherImportMap ? "imp" : "noimp"));
+            } catch (me2) { if (g.console && g.console.log) g.console.log("[modERR] " + me2); }
           } catch (se2) { if (g.console && g.console.log) g.console.log("[scriptsERR] " + se2); }
         } catch (ce) { if (g.console && g.console.log) g.console.log("[chainERR] " + ce); }
         var sels = ['button[data-empty-composer-help]', 'button[data-mobile-settings-trigger]', 'button[data-desktop-sidebar-toggle]', 'button[data-sidebar-trigger]', '[data-sidebar-trigger]', '[data-mobile-settings-trigger]'];
