@@ -104,7 +104,6 @@ class MainActivity : Activity() {
             }, delay)
         }
     }
-    private var renderBuffer: ByteArray? = null
     private var renderBitmap: Bitmap? = null
 
     private val tabs = mutableListOf<Tab>()
@@ -2010,22 +2009,32 @@ class MainActivity : Activity() {
         val w = surfaceWidthPx.takeIf { it > 0 } ?: imageView?.width?.takeIf { it > 0 } ?: 360
         val h = surfaceHeightPx.takeIf { it > 0 } ?: imageView?.height?.takeIf { it > 0 } ?: 640
         val needed = w * h * 4
-        val buffer = renderBuffer?.takeIf { it.size == needed } ?: ByteArray(needed).also { renderBuffer = it }
-        val rc = synchronized(tab.engineLock) {
-            if (tab.destroyed) return
-            // Pump deferred JS (timers/rAF/hydration commits) before
-            // painting so async-mounted UI appears without reload.
-            nativePumpTurn(tab.handle)
-            nativeRenderInto(tab.handle, buffer)
-        }
-        // Closeout debug dump (frames 1 + 12): writes to filesDir
-        // (lossless, immune to EMUI Log.i filtering) and emits via
-        // Log.e in chunks. Includes console/script errors.
-        tab.renderFrames += 1
-        if (tab.renderFrames == 1 || tab.renderFrames == 12 || tab.renderFrames == 17) {
-            val label = if (tab.renderFrames == 1) "EARLY" else "LATE"
-            try {
-                val dump = synchronized(tab.engineLock) {
+        val gen = tab.loadGen
+        // Boa's GC is thread-local: nativePumpTurn executes page JS and must
+        // run on the same "feather-engine" thread as nativeLoadUrl/nativeTapAt.
+        // Previously pumping on the UI thread used an engine created on the
+        // engine thread from another thread, corrupting Boa's GC heap.
+        engineExec.execute {
+            if (tab.destroyed || tab.loading || tab.loadGen != gen || tab.handle == 0L) return@execute
+            val buffer = ByteArray(needed)
+            val rc = synchronized(tab.engineLock) {
+                if (tab.destroyed) return@execute
+                // Pump deferred JS (timers/rAF/hydration commits) before
+                // painting so async-mounted UI appears without reload.
+                nativePumpTurn(tab.handle)
+                nativeRenderInto(tab.handle, buffer)
+            }
+            if (rc != 0) return@execute
+            // Closeout debug dump (frames 1 + 12): writes to filesDir
+            // (lossless, immune to EMUI Log.i filtering) and emits via
+            // Log.e in chunks. Includes console/script errors.
+            val frame = tab.renderFrames + 1
+            tab.renderFrames = frame
+            var dump: String? = null
+            if (frame == 1 || frame == 12 || frame == 17) {
+                val label = if (frame == 1) "EARLY" else "LATE"
+                dump = synchronized(tab.engineLock) {
+                    if (tab.destroyed) return@execute
                     "=== $label URL ===\n${tab.url}\n" +
                         "=== $label CONSOLE ===\n" + (nativeDebugDump(tab.handle, "console") ?: "") +
                         "\n=== $label HTML ===\n" + (nativeDebugDump(tab.handle, "tag:html") ?: "") +
@@ -2044,25 +2053,31 @@ class MainActivity : Activity() {
                         "\n=== $label INTRO ===\n" + (nativeDebugDump(tab.handle, "Intro__content") ?: "") +
                         "\n=== $label BUTTON ===\n" + (nativeDebugDump(tab.handle, "tag:button") ?: "")
                 }
-                val fname = if (tab.renderFrames == 1) "feather_dump_early.txt" else "feather_dump_late.txt"
-                java.io.File(filesDir, fname).writeText(dump)
-                var pos = 0
-                while (pos < dump.length) {
-                    val end = (pos + 3000).coerceAtMost(dump.length)
-                    android.util.Log.e("FeatherDump", dump.substring(pos, end))
-                    pos = end
+            }
+            runOnUiThread {
+                if (tab.destroyed || tab.loadGen != gen || isHome()) return@runOnUiThread
+                val bitmap = renderBitmap?.takeIf { it.width == w && it.height == h && !it.isRecycled }
+                    ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { renderBitmap = it }
+                bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(buffer))
+                paintFindHighlights(bitmap)
+                imageView?.setImageBitmap(bitmap)
+                imageView?.invalidate()
+                dump?.let { text ->
+                    val fname = if (frame == 1) "feather_dump_early.txt" else "feather_dump_late.txt"
+                    try {
+                        java.io.File(filesDir, fname).writeText(text)
+                        var pos = 0
+                        while (pos < text.length) {
+                            val end = (pos + 3000).coerceAtMost(text.length)
+                            android.util.Log.e("FeatherDump", text.substring(pos, end))
+                            pos = end
+                        }
+                    } catch (e: Exception) {
+                        android.util.Log.w("FeatherDump", "dump failed: $e")
+                    }
                 }
-            } catch (e: Exception) {
-                android.util.Log.w("FeatherDump", "dump failed: $e")
             }
         }
-        if (rc != 0) return
-        val bitmap = renderBitmap?.takeIf { it.width == w && it.height == h && !it.isRecycled }
-            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { renderBitmap = it }
-        bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(buffer))
-        paintFindHighlights(bitmap)
-        imageView?.setImageBitmap(bitmap)
-        imageView?.invalidate()
     }
 
     // --- Sync helpers -----------------------------------------------------
