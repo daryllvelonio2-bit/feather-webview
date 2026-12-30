@@ -1737,6 +1737,10 @@ class MainActivity : Activity() {
                             if (tab.destroyed) return@execute
                             url = nativeTapAt(tab.handle, sx, sy)
                             inputInfo = if (url.isNullOrBlank()) nativeFocusedInput(tab.handle) else null
+                            try {
+                                val dbg = nativeDebugDump(tab.handle, "console") ?: ""
+                                java.io.File(filesDir, "tap-log.txt").appendText("TAP $sx,$sy url=$url\n$dbg\n")
+                            } catch (_: Exception) {}
                         }
                         runOnUiThread {
                             if (tab.destroyed) return@runOnUiThread

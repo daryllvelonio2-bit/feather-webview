@@ -2902,6 +2902,18 @@ const WEB_API_SHIM: &str = r##"
     try {
       if (g.MouseEvent && g.MouseEvent.prototype) Object.setPrototypeOf(ev, g.MouseEvent.prototype);
     } catch (_) {}
+    try {
+      var tw = ev.target;
+      var dfns = [];
+      try {
+        dfns.push("instE=" + (tw instanceof g.Element) + " instSVG=" + (tw instanceof g.SVGElement) + " instNode=" + (tw instanceof g.Node) + " evMouse=" + (ev instanceof g.MouseEvent) + " evEvent=" + (ev instanceof g.Event) + " proto=" + (Object.getPrototypeOf(tw) && Object.getPrototypeOf(tw).constructor && Object.getPrototypeOf(tw).constructor.name) + " eproto=" + (Object.getPrototypeOf(ev) && Object.getPrototypeOf(ev).constructor && Object.getPrototypeOf(ev).constructor.name));
+      } catch (ie) { dfns.push("instERR=" + ie); }
+      var dl = (listenerMap["document"] && listenerMap["document"].click) || [];
+      var wl = (listenerMap["window"] && listenerMap["window"].click) || [];
+      for (var di = 0; di < dl.length; di++) dfns.push(String(dl[di]).slice(0, 700));
+      for (var wi = 0; wi < wl.length; wi++) dfns.push("WIN:" + String(wl[wi]).slice(0, 700));
+      if (g.console && g.console.log) g.console.log("[tapdbg] tgt=" + pathIds[0] + " chain=" + pathIds.join(",") + " tag=" + (tw && tw.tagName) + " :: " + dfns.join(" ||| "));
+    } catch (_) {}
     for (i = 0; i < pathIds.length; i++) {
       if (stopped) break;
       ev.currentTarget = __featherEnsureWrapper(pathIds[i]);
