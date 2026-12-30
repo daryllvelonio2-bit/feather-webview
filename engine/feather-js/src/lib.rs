@@ -2959,6 +2959,22 @@ const WEB_API_SHIM: &str = r##"
             mparts.push(mi + ":" + mt + "#" + (mw.getAttribute("id") || "") + "[id=" + mid + ",when=" + mwhen + ",has=" + mhas + "]");
           }
           if (g.console && g.console.log) g.console.log("[marks] " + mparts.join(" ; "));
+          try {
+            if (g.console && g.console.log) g.console.log("[ua] " + g.navigator.userAgent + " ready=" + g.document.readyState + " scripts=" + g.document.scripts.length + " bodyChildren=" + (g.document.body ? g.document.body.children.length : -1));
+            var slist = g.document.scripts;
+            var ssrcs = [];
+            for (var si2 = 0; si2 < slist.length; si2++) {
+              var se = slist[si2];
+              var styp = (se.getAttribute && se.getAttribute("type")) || "";
+              var ssrc = (se.getAttribute && se.getAttribute("src")) || "";
+              if (!ssrc) ssrc = "inline:" + styp + ":" + (se.textContent || "").length;
+              ssrcs.push(si2 + "=" + ssrc);
+            }
+            var allsrc = ssrcs.join(" | ");
+            for (var so = 0; so < allsrc.length; so += 1000) {
+              if (g.console && g.console.log) g.console.log("[scripts@" + so + "] " + allsrc.slice(so, so + 1000));
+            }
+          } catch (se2) { if (g.console && g.console.log) g.console.log("[scriptsERR] " + se2); }
         } catch (ce) { if (g.console && g.console.log) g.console.log("[chainERR] " + ce); }
         var sels = ['button[data-empty-composer-help]', 'button[data-mobile-settings-trigger]', 'button[data-desktop-sidebar-toggle]', 'button[data-sidebar-trigger]', '[data-sidebar-trigger]', '[data-mobile-settings-trigger]'];
         var hits = [];
