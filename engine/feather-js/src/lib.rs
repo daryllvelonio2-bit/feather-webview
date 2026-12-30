@@ -3000,6 +3000,14 @@ const WEB_API_SHIM: &str = r##"
                 var iel = g.document.querySelector('script[type="importmap"]');
                 var iraw = iel ? (iel.textContent || "") : "NOEL";
                 if (g.console && g.console.log) g.console.log("[imapraw] len=" + iraw.length + " hasEntry=" + (iraw.indexOf("web-mobile:entry") >= 0) + " hasArray=" + (iraw.indexOf("web-mobile:array-at") >= 0) + " head=" + iraw.slice(0, 160));
+                var entryUrl = g.__featherResolveModule("web-mobile:entry", g.location.href);
+                var entMod = g.__featherModules ? g.__featherModules[entryUrl] : null;
+                if (g.console && g.console.log) g.console.log("[entry] url=" + entryUrl + " loadedFlag=" + !!(g.__featherLoadedModules && g.__featherLoadedModules[entryUrl]) + " mod=" + (entMod ? "obj" : "none") + " keys=" + (entMod ? Object.keys(entMod).slice(0, 6).join(",") : ""));
+                var rw = g.document.getElementById("web-mobile-root");
+                var rkeys = rw ? Object.keys(rw).filter(function(k){ return k.indexOf("__") === 0 || k.indexOf("octane") >= 0 || k.indexOf("react") >= 0; }) : [];
+                if (g.console && g.console.log) g.console.log("[root] has=" + !!rw + " expando=" + rkeys.slice(0, 8).join(",") + " htmlLen=" + (rw ? (rw.innerHTML || "").length : -1) + " childCount=" + (rw && rw.children ? rw.children.length : -1));
+                var hmarks = g.document.querySelectorAll("[data-octane-hydrated]");
+                if (g.console && g.console.log) g.console.log("[hydratedmarks] n=" + hmarks.length + " htmlAttrKeys=" + Object.keys(g.document.documentElement.attributes || {}).slice(0, 12).join(","));
               } catch (imErr) { if (g.console && g.console.log) g.console.log("[imERR] " + imErr); }
             } catch (me2) { if (g.console && g.console.log) g.console.log("[modERR] " + me2); }
           } catch (se2) { if (g.console && g.console.log) g.console.log("[scriptsERR] " + se2); }
@@ -3035,6 +3043,24 @@ const WEB_API_SHIM: &str = r##"
     g.document.removeEventListener = function(t, fn) { g.__featherRemoveListener("document", t, fn); };
     g.document.dispatchEvent = function(evt) { return g.__featherDispatchEvent("document", evt); };
     g.document.readyState = "loading";
+  }
+  if (g.console && g.console.log && !g.__featherDiagErrTrap) {
+    g.__featherDiagErrTrap = true;
+    try {
+      g.addEventListener("error", function(e) {
+        try {
+          var m = e && (e.message || e.error || e);
+          var st = e && e.error && e.error.stack ? " | " + e.error.stack : "";
+          g.console.log("[pageerror] " + String(m) + st);
+        } catch (_) {}
+      });
+      g.addEventListener("unhandledrejection", function(e) {
+        try {
+          var r = e && e.reason;
+          g.console.log("[unhandledrej] " + String(r) + (r && r.stack ? " | " + r.stack : ""));
+        } catch (_) {}
+      });
+    } catch (_) {}
   }
   g.__featherDispatchLifecycle = function() {
     if (g.document) {
