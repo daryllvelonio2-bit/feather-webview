@@ -2010,6 +2010,19 @@ fn install_dom(context: &mut boa_engine::Context) {
         ),
         Attribute::WRITABLE | Attribute::CONFIGURABLE,
     );
+    let _ = context.register_global_property(
+        js_string!("__featherWrapNode"),
+        JsValue::from(
+            FunctionObjectBuilder::new(
+                context.realm(),
+                NativeFunction::from_fn_ptr(wrap_node_native),
+            )
+            .name(js_string!("__featherWrapNode"))
+            .length(1)
+            .build(),
+        ),
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    );
     let _ = context.eval(boa_engine::Source::from_bytes(WEB_API_SHIM));
 }
 
@@ -2110,6 +2123,25 @@ fn push_dynamic_css_native(
         with_bridge(|b| b.push_dynamic_css(css));
     }
     Ok(JsValue::undefined())
+}
+
+/// Materialize the full DOM wrapper for a host node id. Click dispatch
+/// uses this so event targets/ancestors expose the real Element API
+/// (`ownerDocument`, `closest`, `hasAttribute`, ...) instead of the
+/// minimal stand-in.
+fn wrap_node_native(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let id = args
+        .first()
+        .and_then(|v| v.to_number(ctx).ok())
+        .unwrap_or(-1.0);
+    if !id.is_finite() || id < 0.0 || id > f64::from(u32::MAX) {
+        return Ok(JsValue::null());
+    }
+    element_value(ctx, id as NodeId)
 }
 
 /// Evaluate dynamically fetched scripts/modules/timer strings through
@@ -2725,10 +2757,22 @@ const WEB_API_SHIM: &str = r##"
     return null;
   }
   // Minimal stand-in for a node the page never wrapped: carries the
-  // __nodeId marker delegation code keys off, without invoking any
-  // native wrapper build (which segfaults mid-dispatch on-device).
+  // __nodeId marker delegation code keys off.
   function __featherNodeStandIn(id) {
     return { __nodeId: id, nodeType: 1 };
+  }
+  // Click targets/ancestors must be real wrappers: site delegation
+  // handlers read ownerDocument/closest/hasAttribute on event.target.
+  function __featherEnsureWrapper(id) {
+    var w = __featherCachedWrapper(id);
+    if (w) return w;
+    try {
+      if (typeof g.__featherWrapNode === "function") {
+        w = g.__featherWrapNode(id);
+        if (w) return w;
+      }
+    } catch (_) {}
+    return __featherNodeStandIn(id);
   }
   // chainIds: [targetId, parentId, ..., htmlId] (document excluded).
   // Returns false only when a handler called preventDefault().
@@ -2741,7 +2785,7 @@ const WEB_API_SHIM: &str = r##"
       type: "click",
       bubbles: true,
       cancelable: true,
-      target: pathIds.length ? (__featherCachedWrapper(pathIds[0]) || __featherNodeStandIn(pathIds[0])) : null,
+      target: pathIds.length ? __featherEnsureWrapper(pathIds[0]) : null,
       currentTarget: null,
       defaultPrevented: false,
       clientX: x || 0,
@@ -2754,8 +2798,7 @@ const WEB_API_SHIM: &str = r##"
       composedPath: function() {
         var out = [];
         for (var j = 0; j < pathIds.length; j++) {
-          var w = __featherCachedWrapper(pathIds[j]);
-          if (w) out.push(w);
+          out.push(__featherEnsureWrapper(pathIds[j]));
         }
         out.push(g.document);
         out.push(g);
@@ -2764,7 +2807,7 @@ const WEB_API_SHIM: &str = r##"
     };
     for (i = 0; i < pathIds.length; i++) {
       if (stopped) break;
-      ev.currentTarget = __featherCachedWrapper(pathIds[i]) || __featherNodeStandIn(pathIds[i]);
+      ev.currentTarget = __featherEnsureWrapper(pathIds[i]);
       __featherInvokeBucket("el:" + pathIds[i], ev);
     }
     if (!stopped && g.document) {
