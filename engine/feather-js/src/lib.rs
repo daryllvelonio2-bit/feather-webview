@@ -2933,7 +2933,33 @@ const WEB_API_SHIM: &str = r##"
             if (a) for (var ai = 0; ai < a.length; ai++) info += a[ai].name + "=" + a[ai].value + ";";
           } catch (ae) { info += "ERR:" + ae; }
         }
-        if (g.console && g.console.log) g.console.log("[btn] " + info);
+        if (g.console && g.console.log) g.console.log("[btn] " + info + " disabledProp=" + (btn && btn.disabled));
+        try {
+          var chainParts = [];
+          for (var ci = 0; ci < pathIds.length; ci++) {
+            var cw = __featherEnsureWrapper(pathIds[ci]);
+            var ctag = cw && cw.tagName ? cw.tagName : "?";
+            var cid = cw && cw.getAttribute ? (cw.getAttribute("id") || "") : "";
+            var chyd = cw && cw.getAttribute ? (cw.getAttribute("data-octane-hydrate-id") || "") : "";
+            var chr = cw && cw.getAttribute ? (cw.getAttribute("data-tauri-drag-region") || "") : "";
+            var crole = cw && cw.getAttribute ? (cw.getAttribute("role") || "") : "";
+            var cdis = cw && cw.hasAttribute ? (cw.hasAttribute("disabled") ? "D" : "") : "";
+            chainParts.push(pathIds[ci] + ":" + ctag + "#" + cid + "[hyd=" + chyd + ",role=" + crole + "," + cdis + "]");
+          }
+          if (g.console && g.console.log) g.console.log("[chaininfo] " + chainParts.join(" < "));
+          var marks = g.document.querySelectorAll("[data-octane-hydrate-id]");
+          var mparts = [];
+          for (var mi = 0; mi < marks.length; mi++) {
+            var mw = marks[mi];
+            var mt = mw.tagName || "?";
+            var mid = mw.getAttribute ? (mw.getAttribute("data-octane-hydrate-id") || "") : "";
+            var mwhen = mw.getAttribute ? (mw.getAttribute("data-octane-hydrate-when") || "") : "";
+            var mhas = false;
+            try { mhas = mw.contains ? mw.contains(tw) : false; } catch (_) {}
+            mparts.push(mi + ":" + mt + "#" + (mw.getAttribute("id") || "") + "[id=" + mid + ",when=" + mwhen + ",has=" + mhas + "]");
+          }
+          if (g.console && g.console.log) g.console.log("[marks] " + mparts.join(" ; "));
+        } catch (ce) { if (g.console && g.console.log) g.console.log("[chainERR] " + ce); }
         var sels = ['button[data-empty-composer-help]', 'button[data-mobile-settings-trigger]', 'button[data-desktop-sidebar-toggle]', 'button[data-sidebar-trigger]', '[data-sidebar-trigger]', '[data-mobile-settings-trigger]'];
         var hits = [];
         for (var si = 0; si < sels.length; si++) hits.push(sels[si] + "=" + (tw && tw.closest ? !!tw.closest(sels[si]) : "no"));
