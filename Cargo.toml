@@ -30,6 +30,11 @@ thiserror = "2"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 
+# Keep the vendored Boa GC patch: ephemerons that become unreachable only during
+# the post-finalize remark pass must be cleared before their dead keys are swept.
+[patch.crates-io]
+boa_gc = { path = "vendor/boa_gc" }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
