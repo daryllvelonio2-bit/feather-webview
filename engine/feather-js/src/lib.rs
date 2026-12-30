@@ -2910,9 +2910,35 @@ const WEB_API_SHIM: &str = r##"
       } catch (ie) { dfns.push("instERR=" + ie); }
       var dl = (listenerMap["document"] && listenerMap["document"].click) || [];
       var wl = (listenerMap["window"] && listenerMap["window"].click) || [];
-      for (var di = 0; di < dl.length; di++) dfns.push(String(dl[di]).slice(0, 700));
-      for (var wi = 0; wi < wl.length; wi++) dfns.push("WIN:" + String(wl[wi]).slice(0, 700));
+      for (var di = 0; di < dl.length; di++) {
+        var src = String(dl[di]);
+        for (var off = 0; off < src.length; off += 1000) {
+          if (g.console && g.console.log) g.console.log("[docfn" + di + "@" + off + "] " + src.slice(off, off + 1000));
+        }
+      }
+      for (var wi = 0; wi < wl.length; wi++) {
+        var wsrc = "WIN:" + String(wl[wi]);
+        for (var woff = 0; woff < wsrc.length; woff += 1000) {
+          if (g.console && g.console.log) g.console.log("[winfn" + wi + "@" + woff + "] " + wsrc.slice(woff, woff + 1000));
+        }
+      }
       if (g.console && g.console.log) g.console.log("[tapdbg] tgt=" + pathIds[0] + " chain=" + pathIds.join(",") + " tag=" + (tw && tw.tagName) + " :: " + dfns.join(" ||| "));
+      try {
+        var btn = tw && tw.closest ? tw.closest("button") : null;
+        var info = "none";
+        if (btn) {
+          info = "tag=" + btn.tagName + " attrs=";
+          try {
+            var a = btn.attributes;
+            if (a) for (var ai = 0; ai < a.length; ai++) info += a[ai].name + "=" + a[ai].value + ";";
+          } catch (ae) { info += "ERR:" + ae; }
+        }
+        if (g.console && g.console.log) g.console.log("[btn] " + info);
+        var sels = ['button[data-empty-composer-help]', 'button[data-mobile-settings-trigger]', 'button[data-desktop-sidebar-toggle]', 'button[data-sidebar-trigger]', '[data-sidebar-trigger]', '[data-mobile-settings-trigger]'];
+        var hits = [];
+        for (var si = 0; si < sels.length; si++) hits.push(sels[si] + "=" + (tw && tw.closest ? !!tw.closest(sels[si]) : "no"));
+        if (g.console && g.console.log) g.console.log("[sel] " + hits.join(" | "));
+      } catch (be) { if (g.console && g.console.log) g.console.log("[btnERR] " + be); }
     } catch (_) {}
     for (i = 0; i < pathIds.length; i++) {
       if (stopped) break;
@@ -2928,6 +2954,7 @@ const WEB_API_SHIM: &str = r##"
       __featherInvokeBucket("window", ev);
     }
     ev.currentTarget = null;
+    try { if (g.console && g.console.log) g.console.log("[post] defaultPrevented=" + ev.defaultPrevented); } catch (_) {}
     return !ev.defaultPrevented;
   };
   g.addEventListener = function(t, fn) { g.__featherAddListener("window", t, fn); };
