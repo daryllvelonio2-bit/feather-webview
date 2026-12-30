@@ -4062,6 +4062,25 @@ const WEB_API_SHIM: &str = r##"
       return { promise: promise, resolve: resolve, reject: reject };
     };
   }
+  if (typeof g.Promise === "function" && g.Promise.prototype && g.console && g.console.log && !g.Promise.prototype.__featherDiagThen) {
+    try {
+      var __featherDiagOrigThen = g.Promise.prototype.then;
+      g.Promise.prototype.then = function(onFul, onRej) {
+        var __diagRej = onRej;
+        var __diagWrapped = function(err) {
+          try {
+            if (String(g.location && g.location.href || "").indexOf("chatgpt.com") >= 0) {
+              g.console.log("[thenRej] handler=" + (typeof __diagRej) + " err=" + String(err) + (err && err.stack ? " | " + err.stack : ""));
+            }
+          } catch (_) {}
+          if (typeof __diagRej === "function") return __diagRej.apply(this, arguments);
+          throw err;
+        };
+        return __featherDiagOrigThen.call(this, onFul, __diagWrapped);
+      };
+      g.Promise.prototype.__featherDiagThen = true;
+    } catch (_) {}
+  }
   if (!g.EventTarget) {
     g.EventTarget = function EventTarget() {
       this.__feListeners = Object.create(null);
