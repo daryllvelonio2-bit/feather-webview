@@ -2869,8 +2869,16 @@ const WEB_API_SHIM: &str = r##"
       type: "click",
       bubbles: true,
       cancelable: true,
+      bubbles: true,
+      isTrusted: true,
+      button: 0,
+      buttons: 1,
+      detail: 1,
       target: pathIds.length ? __featherEnsureWrapper(pathIds[0]) : null,
+      srcElement: null,
       currentTarget: null,
+      relatedTarget: null,
+      view: null,
       defaultPrevented: false,
       clientX: x || 0,
       clientY: y || 0,
@@ -2889,6 +2897,11 @@ const WEB_API_SHIM: &str = r##"
         return out;
       }
     };
+    ev.srcElement = ev.target;
+    ev.view = g;
+    try {
+      if (g.MouseEvent && g.MouseEvent.prototype) Object.setPrototypeOf(ev, g.MouseEvent.prototype);
+    } catch (_) {}
     for (i = 0; i < pathIds.length; i++) {
       if (stopped) break;
       ev.currentTarget = __featherEnsureWrapper(pathIds[i]);
