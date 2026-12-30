@@ -2793,6 +2793,13 @@ const WEB_API_SHIM: &str = r##"
       clientY: y || 0,
       pageX: x || 0,
       pageY: y || 0,
+      isTrusted: true,
+      button: 0,
+      buttons: 1,
+      detail: 1,
+      view: null,
+      srcElement: null,
+      relatedTarget: null,
       preventDefault: function() { this.defaultPrevented = true; },
       stopPropagation: function() { stopped = true; },
       stopImmediatePropagation: function() { stopped = true; this.__featherStopImmediate = true; },
@@ -2806,6 +2813,8 @@ const WEB_API_SHIM: &str = r##"
         return out;
       }
     };
+    ev.srcElement = ev.target;
+    ev.view = g;
     try {
       var tw = ev.target;
       var hyd = null, hydAttr = null;
@@ -2814,6 +2823,16 @@ const WEB_API_SHIM: &str = r##"
         try { var hy = tw.closest ? tw.closest("[data-octane-hydrate-id]") : null; hyd = hy ? (hy.getAttribute ? hy.getAttribute("data-octane-hydrate-id") : "?") : null; } catch (e) { hyd = "ERR:" + e; }
       }
       if (g.console && g.console.log) g.console.log("[tapdbg] tgt=" + pathIds[0] + " chain=" + pathIds.join(",") + " tag=" + (tw && tw.tagName) + " hydAttr=" + hydAttr + " hydClosest=" + hyd + " ownerDoc=" + (tw && !!tw.ownerDocument) + " wrap=" + (__featherCachedWrapper(pathIds[0]) ? "cached" : "new"));
+      try {
+        var dl = (listenerMap["document"] && listenerMap["document"].click) || [];
+        var wl = (listenerMap["window"] && listenerMap["window"].click) || [];
+        var dfns = [];
+        for (var di = 0; di < dl.length; di++) dfns.push(String(dl[di]).slice(0, 260));
+        for (var wi = 0; wi < wl.length; wi++) dfns.push("WIN:" + String(wl[wi]).slice(0, 260));
+        if (g.console && g.console.log) g.console.log("[docfns] " + dfns.join(" ||| "));
+        var hydN = g.document && g.document.querySelectorAll ? g.document.querySelectorAll("[data-octane-hydrate-id]").length : -1;
+        if (g.console && g.console.log) g.console.log("[hydcount] " + hydN);
+      } catch (_) {}
     } catch (_) {}
     for (i = 0; i < pathIds.length; i++) {
       if (stopped) break;
