@@ -2744,6 +2744,7 @@ const WEB_API_SHIM: &str = r##"
   function __featherInvokeBucket(key, ev) {
     var b = listenerMap[key];
     if (!b || !b[ev.type]) return;
+    try { if (g.console && g.console.log) g.console.log("[bucket] " + key + " " + ev.type + " n=" + b[ev.type].length); } catch (_) {}
     var list = b[ev.type].slice();
     for (var i = 0; i < list.length; i++) {
       try { list[i].call(ev.currentTarget, ev); } catch (e) { if (g.console && g.console.error) g.console.error(String(e) + (e && e.stack ? " | " + e.stack : "")); }
@@ -2805,6 +2806,15 @@ const WEB_API_SHIM: &str = r##"
         return out;
       }
     };
+    try {
+      var tw = ev.target;
+      var hyd = null, hydAttr = null;
+      if (tw) {
+        try { hydAttr = tw.getAttribute ? tw.getAttribute("data-octane-hydrate-id") : null; } catch (_) {}
+        try { var hy = tw.closest ? tw.closest("[data-octane-hydrate-id]") : null; hyd = hy ? (hy.getAttribute ? hy.getAttribute("data-octane-hydrate-id") : "?") : null; } catch (e) { hyd = "ERR:" + e; }
+      }
+      if (g.console && g.console.log) g.console.log("[tapdbg] tgt=" + pathIds[0] + " chain=" + pathIds.join(",") + " tag=" + (tw && tw.tagName) + " hydAttr=" + hydAttr + " hydClosest=" + hyd + " ownerDoc=" + (tw && !!tw.ownerDocument) + " wrap=" + (__featherCachedWrapper(pathIds[0]) ? "cached" : "new"));
+    } catch (_) {}
     for (i = 0; i < pathIds.length; i++) {
       if (stopped) break;
       ev.currentTarget = __featherEnsureWrapper(pathIds[i]);
