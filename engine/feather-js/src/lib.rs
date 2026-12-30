@@ -2603,13 +2603,29 @@ const WEB_API_SHIM: &str = r##"
   // `ReferenceError: HTMLLinkElement is not defined`). Empty functions
   // with prototype objects satisfy instanceof/prototype-patch guards.
   var _domIfaces = [
-    "Node", "Element", "HTMLElement", "HTMLLinkElement", "HTMLScriptElement",
-    "HTMLStyleElement", "HTMLMetaElement", "HTMLInputElement", "HTMLButtonElement",
-    "HTMLAnchorElement", "HTMLImageElement", "HTMLDivElement", "HTMLSpanElement",
-    "HTMLFormElement", "HTMLSelectElement", "HTMLTextAreaElement",
-    "HTMLTemplateElement", "HTMLCanvasElement", "HTMLIFrameElement",
-    "HTMLHeadElement", "HTMLBodyElement", "SVGElement", "Document",
-    "DocumentFragment", "Text", "Comment", "DOMException", "ErrorEvent",
+    "EventTarget", "Node", "Element", "HTMLElement", "HTMLLinkElement",
+    "HTMLScriptElement", "HTMLStyleElement", "HTMLMetaElement",
+    "HTMLInputElement", "HTMLButtonElement", "HTMLAnchorElement",
+    "HTMLImageElement", "HTMLDivElement", "HTMLSpanElement",
+    "HTMLFormElement", "HTMLSelectElement", "HTMLOptionElement",
+    "HTMLTextAreaElement", "HTMLTemplateElement", "HTMLCanvasElement",
+    "HTMLIFrameElement", "HTMLHeadElement", "HTMLBodyElement",
+    "HTMLParagraphElement", "HTMLLabelElement", "HTMLUListElement",
+    "HTMLLIElement", "HTMLVideoElement", "HTMLAudioElement",
+    "HTMLSourceElement", "HTMLTableElement", "HTMLTableRowElement",
+    "HTMLTableCellElement", "HTMLHeadingElement", "HTMLBRElement",
+    "HTMLHRElement", "HTMLDialogElement", "HTMLPictureElement",
+    "SVGElement", "SVGSVGElement", "SVGPathElement", "SVGGElement",
+    "SVGCircleElement", "SVGRectElement", "SVGLineElement",
+    "SVGPolylineElement", "SVGPolygonElement", "SVGUseElement",
+    "SVGDefsElement", "SVGClipPathElement", "SVGMaskElement",
+    "SVGTextElement", "SVGTitleElement", "SVGForeignObjectElement",
+    "Document", "HTMLDocument", "DocumentFragment", "CharacterData",
+    "Text", "Comment", "DOMException",
+    "Event", "UIEvent", "MouseEvent", "PointerEvent", "KeyboardEvent",
+    "InputEvent", "FocusEvent", "CustomEvent", "WheelEvent", "TouchEvent",
+    "ErrorEvent", "MessageEvent", "ProgressEvent", "PopStateEvent",
+    "HashChangeEvent", "StorageEvent",
     "MediaQueryList", "CSSStyleDeclaration", "NodeList", "HTMLCollection",
     "DOMTokenList", "DOMRect", "ShadowRoot", "Range", "Selection",
     "History", "Location", "Navigator"
@@ -2632,6 +2648,74 @@ const WEB_API_SHIM: &str = r##"
         g[_dn] = function() {};
       }
     }
+  }
+  // Wire WebIDL inheritance so `x instanceof Element/Node/Event` holds
+  // for our wrappers and synthetic events.
+  var _protoLinks = [
+    ["Node", "EventTarget"], ["Element", "Node"], ["HTMLElement", "Element"],
+    ["SVGElement", "Element"], ["Document", "Node"], ["HTMLDocument", "Document"],
+    ["DocumentFragment", "Node"], ["CharacterData", "Node"],
+    ["Text", "CharacterData"], ["Comment", "CharacterData"],
+    ["UIEvent", "Event"], ["MouseEvent", "UIEvent"], ["PointerEvent", "MouseEvent"],
+    ["WheelEvent", "MouseEvent"], ["TouchEvent", "UIEvent"],
+    ["KeyboardEvent", "UIEvent"], ["InputEvent", "UIEvent"],
+    ["FocusEvent", "UIEvent"], ["CustomEvent", "Event"],
+    ["ErrorEvent", "Event"], ["MessageEvent", "Event"],
+    ["ProgressEvent", "Event"], ["PopStateEvent", "Event"],
+    ["HashChangeEvent", "Event"], ["StorageEvent", "Event"]
+  ];
+  for (var _pl = 0; _pl < _protoLinks.length; _pl++) {
+    try {
+      var _pc = g[_protoLinks[_pl][0]], _pp = g[_protoLinks[_pl][1]];
+      if (_pc && _pp && _pc.prototype && _pp.prototype &&
+          Object.getPrototypeOf(_pc.prototype) !== _pp.prototype) {
+        Object.setPrototypeOf(_pc.prototype, _pp.prototype);
+      }
+    } catch (_) {}
+  }
+  var _htmlProtoMap = {
+    input: "HTMLInputElement", button: "HTMLButtonElement",
+    a: "HTMLAnchorElement", img: "HTMLImageElement", div: "HTMLDivElement",
+    span: "HTMLSpanElement", form: "HTMLFormElement", select: "HTMLSelectElement",
+    option: "HTMLOptionElement", textarea: "HTMLTextAreaElement",
+    link: "HTMLLinkElement", script: "HTMLScriptElement", style: "HTMLStyleElement",
+    meta: "HTMLMetaElement", template: "HTMLTemplateElement",
+    canvas: "HTMLCanvasElement", iframe: "HTMLIFrameElement",
+    head: "HTMLHeadElement", body: "HTMLBodyElement",
+    p: "HTMLParagraphElement", label: "HTMLLabelElement", ul: "HTMLUListElement",
+    li: "HTMLLIElement", video: "HTMLVideoElement", audio: "HTMLAudioElement",
+    source: "HTMLSourceElement", table: "HTMLTableElement",
+    tr: "HTMLTableRowElement", td: "HTMLTableCellElement", th: "HTMLTableCellElement",
+    h1: "HTMLHeadingElement", h2: "HTMLHeadingElement", h3: "HTMLHeadingElement",
+    h4: "HTMLHeadingElement", h5: "HTMLHeadingElement", h6: "HTMLHeadingElement",
+    br: "HTMLBRElement", hr: "HTMLHRElement", dialog: "HTMLDialogElement",
+    picture: "HTMLPictureElement"
+  };
+  for (var _hk in _htmlProtoMap) {
+    try {
+      var _hc = g[_htmlProtoMap[_hk]], _hp = g.HTMLElement;
+      if (_hc && _hp && _hc.prototype && _hp.prototype &&
+          _hc !== _hp && Object.getPrototypeOf(_hc.prototype) !== _hp.prototype) {
+        Object.setPrototypeOf(_hc.prototype, _hp.prototype);
+      }
+    } catch (_) {}
+  }
+  var _svgProtoMap = {
+    svg: "SVGSVGElement", path: "SVGPathElement", g: "SVGGElement",
+    circle: "SVGCircleElement", rect: "SVGRectElement", line: "SVGLineElement",
+    polyline: "SVGPolylineElement", polygon: "SVGPolygonElement",
+    use: "SVGUseElement", defs: "SVGDefsElement", clippath: "SVGClipPathElement",
+    mask: "SVGMaskElement", text: "SVGTextElement", title: "SVGTitleElement",
+    foreignobject: "SVGForeignObjectElement"
+  };
+  for (var _sk in _svgProtoMap) {
+    try {
+      var _sc = g[_svgProtoMap[_sk]], _sp = g.SVGElement;
+      if (_sc && _sp && _sc.prototype && _sp.prototype &&
+          _sc !== _sp && Object.getPrototypeOf(_sc.prototype) !== _sp.prototype) {
+        Object.setPrototypeOf(_sc.prototype, _sp.prototype);
+      }
+    } catch (_) {}
   }
   if (g.Node) {
     var _nodeConsts = {
@@ -6949,6 +7033,82 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             elem_content_get,
             elem_content_set
         );
+    }
+    let proto_name = if node_type == 1 {
+        let lower = tag.to_ascii_lowercase();
+        let svg = matches!(
+            lower.as_str(),
+            "svg" | "path" | "g" | "defs" | "line" | "polyline" | "polygon"
+                | "circle" | "ellipse" | "rect" | "use" | "symbol" | "mask"
+                | "clippath" | "lineargradient" | "radialgradient" | "stop"
+                | "text" | "tspan" | "title" | "desc" | "foreignobject"
+                | "marker" | "pattern" | "filter" | "feturbulence"
+                | "fedisplacementmap" | "fegaussianblur" | "fecolormatrix"
+                | "feoffset" | "fecomposite" | "feblend" | "feflood"
+                | "feimage" | "femerge" | "femergenode" | "fespecularlighting"
+                | "fediffuselighting" | "fedistantlight" | "fepointlight"
+                | "fespotlight" | "fecomponenttransfer" | "fefunca" | "fefuncb"
+                | "fefuncg" | "fefuncr"
+        );
+        if svg {
+            "SVGElement"
+        } else {
+            match lower.as_str() {
+                "input" => "HTMLInputElement",
+                "button" => "HTMLButtonElement",
+                "a" => "HTMLAnchorElement",
+                "img" => "HTMLImageElement",
+                "div" => "HTMLDivElement",
+                "span" => "HTMLSpanElement",
+                "form" => "HTMLFormElement",
+                "select" => "HTMLSelectElement",
+                "option" => "HTMLOptionElement",
+                "textarea" => "HTMLTextAreaElement",
+                "link" => "HTMLLinkElement",
+                "script" => "HTMLScriptElement",
+                "style" => "HTMLStyleElement",
+                "meta" => "HTMLMetaElement",
+                "template" => "HTMLTemplateElement",
+                "canvas" => "HTMLCanvasElement",
+                "iframe" => "HTMLIFrameElement",
+                "head" => "HTMLHeadElement",
+                "body" => "HTMLBodyElement",
+                "p" => "HTMLParagraphElement",
+                "label" => "HTMLLabelElement",
+                "ul" => "HTMLUListElement",
+                "li" => "HTMLLIElement",
+                "video" => "HTMLVideoElement",
+                "audio" => "HTMLAudioElement",
+                "source" => "HTMLSourceElement",
+                "table" => "HTMLTableElement",
+                "tr" => "HTMLTableRowElement",
+                "td" | "th" => "HTMLTableCellElement",
+                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "HTMLHeadingElement",
+                "br" => "HTMLBRElement",
+                "hr" => "HTMLHRElement",
+                "dialog" => "HTMLDialogElement",
+                "picture" => "HTMLPictureElement",
+                _ => "HTMLElement",
+            }
+        }
+    } else {
+        match node_type {
+            3 => "Text",
+            8 => "Comment",
+            9 => "Document",
+            11 => "DocumentFragment",
+            10 => "Node",
+            _ => "Node",
+        }
+    };
+    if let Ok(ctor) = ctx.global_object().get(js_string!(proto_name), ctx) {
+        if let Some(ctor_obj) = ctor.as_object() {
+            if let Ok(proto) = ctor_obj.get(js_string!("prototype"), ctx) {
+                if let Some(proto_obj) = proto.as_object() {
+                    let _ = obj.set_prototype(Some(proto_obj.clone()));
+                }
+            }
+        }
     }
     let val = JsValue::from(obj.clone());
     if let Ok(cache) = ctx
