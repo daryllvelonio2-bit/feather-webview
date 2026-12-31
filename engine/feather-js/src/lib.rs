@@ -3447,6 +3447,9 @@ const WEB_API_SHIM: &str = r##"
       if (out.indexOf("let i=Promise.resolve(r).then(t=>{e.loadedBody=ou(t)})") >= 0) {
         out = out.replace("let i=Promise.resolve(r).then(t=>{e.loadedBody=ou(t)})", "let i=Promise.resolve(r).then(t=>{try{e.loadedBody=ou(t);console.log('[preloadBodyOK] '+String(e.props.__load).slice(0,120))}catch(er){console.log('[preloadBodyERR] '+String(er)+' '+String(e.props.__load).slice(0,120));throw er}},function(er){console.log('[preloadBodyREJ] '+String(er));throw er})");
       }
+      if (out.indexOf("function B4(e,t){let n=z4?.has(e)===!0?()=>void pt(t,0):()=>{(z4??=new WeakSet).add(e),t()};e.then(n,n)}") >= 0) {
+        out = out.replace("function B4(e,t){let n=z4?.has(e)===!0?()=>void pt(t,0):()=>{(z4??=new WeakSet).add(e),t()};e.then(n,n)}", "function B4(e,t){let n=z4?.has(e)===!0?()=>void pt(t,0):()=>{(z4??=new WeakSet).add(e),t()};console.log('[B4call] had='+(z4?.has(e)===!0)+' st='+e.status);e.then(function(v){console.log('[B4yes] had='+(z4?.has(e)===!0)+' st='+e.status);n(v)},function(er){console.log('[B4no] err='+er+' st='+e.status);n(er)})}");
+      }
       if (out.indexOf("throw Error(`Icon asset did not contain its declared sprite.`)") >= 0) {
         out = out.replace("throw Error(`Icon asset did not contain its declared sprite.`)", "{try{console.log('[spriteFail] url='+r.url+' len='+i.length+' ce='+a.content.childElementCount+' local='+(o&&o.localName)+' id='+(o&&o.id)+' want='+r.id+' miss='+r.symbolIds.filter(function(q){return !o||!o.querySelector('symbol[id=\"'+q+'\"]')}).join('|'))}catch(_){}throw Error(`Icon asset did not contain its declared sprite.`)}");
       }
