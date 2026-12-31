@@ -66,7 +66,7 @@ where
     }
     out.push_str(&body);
     if body.contains("Minified Octane error") && body.contains("function ui(){return k!==0") {
-        out.push_str("\ntry{globalThis.__octDbg=function(){return {k:k,w:!!w,wf:w?w.flags:0,Ge:Ge,h:h};};globalThis.__octUi=function(){return ui();};}catch(_){}\n");
+        out.push_str("\ntry{globalThis.__octTrace=[];var __kt0=kt,__at0=At;kt=function(){var p=__kt0();try{globalThis.__octTrace.push({e:\"kt\",p:p,s:(new Error().stack||\"\").split(\"\\n\").slice(1,7).join(\" | \")});if(globalThis.__octTrace.length>40)globalThis.__octTrace.shift();}catch(_){}return p;};At=function(v){try{globalThis.__octTrace.push({e:\"at\",v:v,s:(new Error().stack||\"\").split(\"\\n\").slice(1,7).join(\" | \")});if(globalThis.__octTrace.length>40)globalThis.__octTrace.shift();}catch(_){}return __at0(v);};globalThis.__octDbg=function(){return {k:k,w:!!w,wf:w?w.flags:0,Ge:Ge,h:h,trace:globalThis.__octTrace};};globalThis.__octUi=function(){return ui();};}catch(_){}\n");
     }
     out.push_str("\n})();");
     out
