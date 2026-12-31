@@ -64,7 +64,7 @@ where
         if src_owned.contains(needle) {
             src_owned = src_owned.replace(
                 needle,
-                "catch(e){globalThis.__octRErr=String(e&&e.stack||e);if(t&&typeof e==`object`&&e)try{typeof e.then==`function`&&(e=new j4(e))}catch{}throw b=e,e}",
+                "catch(e){globalThis.__octRErr=String(e)+' | '+String(e&&e.stack||e);if(!globalThis.__octRErr1)globalThis.__octRErr1=String(e)+' | '+String(e&&e.stack||e);if(t&&typeof e==`object`&&e)try{typeof e.then==`function`&&(e=new j4(e))}catch{}throw b=e,e}",
             );
         }
     }
