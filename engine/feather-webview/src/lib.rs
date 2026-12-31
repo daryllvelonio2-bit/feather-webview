@@ -3659,7 +3659,7 @@ impl WebView {
                     };
                     visiting.insert(mod_url.to_string());
                     let needle = "throw Error(`Icon asset did not contain its declared sprite.`)";
-                    let replacement = "try{console.log('[spriteFail] url='+r.url+' len='+i.length+' ce='+a.content.childElementCount+' local='+(o&&o.localName)+' id='+(o&&o.id)+' want='+r.id+' miss='+r.symbolIds.filter(function(q){return !o||!o.querySelector('symbol[id=\"'+q+'\"]')}).join('|'))}catch(_){}throw Error(`Icon asset did not contain its declared sprite.`)";
+                    let replacement = "{try{console.log('[spriteFail] url='+r.url+' len='+i.length+' ce='+a.content.childElementCount+' local='+(o&&o.localName)+' id='+(o&&o.id)+' want='+r.id+' miss='+r.symbolIds.filter(function(q){return !o||!o.querySelector('symbol[id=\"'+q+'\"]')}).join('|'))}catch(_){}throw Error(`Icon asset did not contain its declared sprite.`)}";
                     let patched_src;
                     let src: &str = if src.contains(needle) {
                         patched_src = src.replace(needle, replacement);
