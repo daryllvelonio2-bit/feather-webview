@@ -15,4 +15,8 @@ function k(){ let x=false; try { x=true; if(true) return 7; } catch(e){} finally
 console.log("K="+k());
 function m(){ let b,x=false; try { if(false) throw 1; return 8; } catch(e){ b=e; throw b; } finally { console.log("FINALLY_FULL"); } }
 console.log("M="+m());
+</script><script>
+function rec(n){ return rec(n+1); }
+try { rec(0); } catch(e){ console.log("CAUGHT_REC=" + String(e).slice(0,60)); } finally { console.log("FINALLY_REC"); }
+try { document.querySelector("["); console.log("QS_NO_THROW"); } catch(e){ console.log("CAUGHT_QS=" + String(e).slice(0,60)); } finally { console.log("FINALLY_QS"); }
 </script></body></html>
