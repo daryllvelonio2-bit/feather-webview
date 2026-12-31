@@ -65,6 +65,9 @@ where
         out.push_str(";}});}catch(_){}\n");
     }
     out.push_str(&body);
+    if body.contains("Minified Octane error") && body.contains("function ui(){return k!==0") {
+        out.push_str("\ntry{globalThis.__octDbg=function(){return {k:k,w:!!w,wf:w?w.flags:0,Ge:Ge,h:h};};globalThis.__octUi=function(){return ui();};}catch(_){}\n");
+    }
     out.push_str("\n})();");
     out
 }
