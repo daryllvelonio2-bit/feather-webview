@@ -1166,7 +1166,8 @@ impl BoaEngine {
             // Android main/feather-engine threads) so deeply nested site
             // scripts throw instead of overflowing, while still allowing
             // real-world RxJS/Angular/React call chains (~12 frames/step).
-            context.runtime_limits_mut().set_recursion_limit(2048);
+            context.runtime_limits_mut().set_recursion_limit(1024);
+            context.runtime_limits_mut().set_stack_size_limit(1_048_576);
             install_dom(&mut context);
             Self {
                 context: Some(context),
