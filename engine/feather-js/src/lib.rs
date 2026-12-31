@@ -7745,7 +7745,6 @@ fn elem_form_get(
             None
         })
     })
-    .ok()
     .flatten();
     match found {
         Some(pid) => element_value(ctx, pid),
