@@ -3191,8 +3191,13 @@ fn parse_compound(text: &str) -> Option<Compound> {
                             .unwrap_or(inner.len());
                         let mut val = inner[val_start..].trim();
                         // Strip a trailing case flag: `=v i` / `=v s`.
-                        if let Some(sp) = val.rfind(|c: char| c.is_whitespace()) {
-                            let flag = val[sp + 1..].trim();
+                        // Advance by the whitespace char's UTF-8 length:
+                        // U+0085 (NEL) is 2 bytes and `sp + 1` sliced inside
+                        // it (fuzz regression, X4).
+                        if let Some((sp, ws)) =
+                            val.char_indices().rev().find(|(_, c)| c.is_whitespace())
+                        {
+                            let flag = val[sp + ws.len_utf8()..].trim();
                             if flag.eq_ignore_ascii_case("i") || flag.eq_ignore_ascii_case("s") {
                                 val = val[..sp].trim();
                             }
@@ -6793,6 +6798,25 @@ mod tests {
         let _ = parse_stylesheet("@media \"unterminated\\", 360);
         let _ = parse_stylesheet("a[title=\"x\\", 360);
         let _ = parse_stylesheet("@x \"\\", 360);
+    }
+
+    #[test]
+    fn fuzz_regression_attribute_value_non_ascii_whitespace_flag() {
+        // Fuzz regression corpus entry (X4, cargo-fuzz nightly `css` target,
+        // job 163755151936, reduced from the 79-byte fuzzer input starting
+        // 5b 7e 09 09 c2 85 … to the minimal trigger): a trailing case flag
+        // preceded by U+0085 (2-byte whitespace). `val.rfind(whitespace)`
+        // returned byte index 1 and `val[sp + 1..]` sliced inside U+0085
+        // (panic "start byte index 22 is not a char boundary"). Now the
+        // whitespace char's len_utf8() is added via char_indices.
+        let text = include_str!(
+            "../../tests/corpus/fuzz/css/crash-6958621a3860e3f829efc0d6c164d74268e16c14.txt"
+        )
+        .trim_end_matches('\n');
+        assert_eq!(text, "[x=y\u{0085}i]{color:red}");
+        let sheet = parse_stylesheet(text, 360);
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.rules[0].declarations[0].value, "red");
     }
 
     #[test]

@@ -37,7 +37,7 @@ RELEASE.md.
     (SECURITY §4, TEST-STRATEGY §2). Crate stays workspace-excluded and
     is built only by nightly `fuzz`.
   - **Fuzz-found CSS panics fixed (X4/F1 bug):** on its first real runs
-    the `css` target crashed three times and all are fixed with regression
+    the `css` target crashed four times and all are fixed with regression
     corpus entries under `engine/tests/corpus/fuzz/css/` replayed every
     PR:
     1. bytes `40 ff 40 0a 7b` (lossy `@\u{FFFD}@\n{`): an at-rule block
@@ -56,9 +56,16 @@ RELEASE.md.
        `i += 2` past EOF on the trailing backslash and returned len + 1,
        so `&css[start..i]` panicked (index 23 out of bounds for len 22).
        Escape advance is now clamped to `bytes.len()`.
+    4. attribute-selector case flag preceded by U+0085 (2-byte whitespace,
+       reduced from the 79-byte fuzzer input): `val.rfind(whitespace)`
+       returned the char's byte offset and `val[sp + 1..]` sliced inside
+       U+0085 (panic at lib.rs:3195, "start byte index 22 is not a char
+       boundary"). Fixed with `char_indices().rev().find(...)` plus
+       `len_utf8()`.
     Regression tests: `fuzz_regression_unclosed_at_rule_block_at_eof`,
-    `fuzz_regression_non_ascii_at_rule_prelude`, and
-    `fuzz_regression_unterminated_string_trailing_backslash` in
+    `fuzz_regression_non_ascii_at_rule_prelude`,
+    `fuzz_regression_unterminated_string_trailing_backslash`, and
+    `fuzz_regression_attribute_value_non_ascii_whitespace_flag` in
     `engine/feather-css/src/lib.rs`.
 ### Added
 - **X3/C3-F3 borrowed top-host + pre-sized cookie join leg (lane 57, lane57-perf-usability, IN_PROGRESS — pending CI, E-055):**
