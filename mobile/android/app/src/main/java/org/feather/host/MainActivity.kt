@@ -1351,7 +1351,7 @@ class MainActivity : Activity() {
             "https://$input"
         } else {
             val query = java.net.URLEncoder.encode(input, "UTF-8").replace("+", "%20")
-            "https://duckduckgo.com/?q=$query"
+            "https://www.google.com/search?q=$query"
         }
     }
 
