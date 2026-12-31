@@ -31,7 +31,10 @@ where
         let seg1 = "finally{if(!x){";
         let seg2 = "y&&(Ap=!0);try{G&&G.endRender(e,x,t?M4(b):!1)}finally{";
         if src_owned.contains(seg1) && src_owned.contains(seg2) {
-            src_owned = src_owned.replace(seg1, "finally{try{globalThis.__octFin=(globalThis.__octFin||0)+1;if(!x){");
+            src_owned = src_owned.replace(
+                seg1,
+                "finally{try{globalThis.__octFin=(globalThis.__octFin||0)+1;if(!x){",
+            );
             src_owned = src_owned.replace(seg2, "y&&(Ap=!0);}catch(fe){globalThis.__octFinErr=String(fe&&fe.stack||fe)}try{G&&G.endRender(e,x,t?M4(b):!1)}finally{");
             src_owned.push_str(";globalThis.__octSrcMark+='K';");
         }
