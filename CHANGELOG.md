@@ -36,16 +36,24 @@ RELEASE.md.
     10 MB default parser input cap; invariant = no panic, no OOM
     (SECURITY §4, TEST-STRATEGY §2). Crate stays workspace-excluded and
     is built only by nightly `fuzz`.
-  - **Fuzz-found CSS panic fixed (X4/F1 bug):** on its first real run the
-    `css` target crashed on bytes `40 ff 40 0a 7b` (lossy
-    `@\u{FFFD}@\n{`): an at-rule block left open at EOF with an empty body
-    sliced `&css[block_start..i.saturating_sub(1)]` (range 7..6) and
-    panicked ("byte range starts at 7 but ends at 6"). Unclosed at-rule
-    blocks now run to EOF (`block_end = if depth == 0 { i - 1 } else { i }`).
-    Crasher kept as regression corpus at
-    `engine/tests/corpus/fuzz/css/crash-5953d6866e525bc5cb1533a5ad7a0c9d8749666b.txt`
-    and replayed every PR by `fuzz_regression_unclosed_at_rule_block_at_eof`
-    in `engine/feather-css/src/lib.rs`.
+  - **Fuzz-found CSS panics fixed (X4/F1 bug):** on its first real runs
+    the `css` target crashed twice and both are fixed with regression
+    corpus entries under `engine/tests/corpus/fuzz/css/` replayed every
+    PR:
+    1. bytes `40 ff 40 0a 7b` (lossy `@\u{FFFD}@\n{`): an at-rule block
+       left open at EOF with an empty body sliced
+       `&css[block_start..i.saturating_sub(1)]` (range 7..6) and panicked
+       ("byte range starts at 7 but ends at 6"). Unclosed at-rule blocks
+       now run to EOF (`block_end = if depth == 0 { i - 1 } else { i }`).
+    2. bytes `40 29 ff cd b8 7b` (lossy `@)\u{FFFD}\u{0378}{`):
+       `prelude[..6]` sliced mid-codepoint (byte 6 inside U+0378) and
+       panicked ("end byte index 6 is not a char boundary"). Fixed-length
+       ASCII prefix slices were replaced by byte-wise
+       `strip_ascii_case_insensitive_prefix`/`_suffix` (also `calc(`),
+       and `parse_color` rejects non-ASCII hex before slicing.
+    Regression tests: `fuzz_regression_unclosed_at_rule_block_at_eof` and
+    `fuzz_regression_non_ascii_at_rule_prelude` in
+    `engine/feather-css/src/lib.rs`.
 ### Added
 - **X3/C3-F3 borrowed top-host + pre-sized cookie join leg (lane 57, lane57-perf-usability, IN_PROGRESS — pending CI, E-055):**
   `feather-net` `CookieJar::set_from_headers` / `cookie_header_for`

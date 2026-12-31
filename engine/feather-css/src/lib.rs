@@ -733,19 +733,22 @@ fn kw_matches(value: &str, keywords: &[&str]) -> bool {
 }
 
 /// `strip_prefix` for an ASCII prefix matched case-insensitively.
+/// Matches on bytes so non-ASCII input is never sliced at a non-boundary
+/// (fuzz regression: prelude `@)\u{FFFD}\u{0378}{`).
 fn strip_ascii_case_insensitive_prefix<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    if value.len() >= prefix.len() && value[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&value[prefix.len()..])
+    let head = value.as_bytes().get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix.as_bytes()) {
+        value.get(prefix.len()..)
     } else {
         None
     }
 }
 
 fn strip_ascii_case_insensitive_suffix<'a>(value: &'a str, suffix: &str) -> Option<&'a str> {
-    if value.len() >= suffix.len()
-        && value[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-    {
-        Some(&value[..value.len() - suffix.len()])
+    let split = value.len().checked_sub(suffix.len())?;
+    let tail = value.as_bytes().get(split..)?;
+    if tail.eq_ignore_ascii_case(suffix.as_bytes()) {
+        value.get(..split)
     } else {
         None
     }
@@ -1383,6 +1386,11 @@ pub fn parse_color(value: &str) -> Option<Color> {
     let v = value.trim();
     if let Some(hex) = v.strip_prefix('#') {
         let h = hex.trim();
+        // Hex digits are ASCII; reject non-ASCII before byte-index slicing
+        // (`#éa` has byte len 3 but index 1 is mid-char; fuzz X4).
+        if !h.is_ascii() {
+            return None;
+        }
         let parse_pair = |s: &str| u8::from_str_radix(s, 16).ok();
         return match h.len() {
             3 => {
@@ -1875,10 +1883,12 @@ pub fn parse_length(value: &str) -> Option<Length> {
     if kw_eq(v, "max-content") {
         return Some(Length::MaxContent);
     }
-    if v.len() > 6 && v[..5].eq_ignore_ascii_case("calc(") && v.ends_with(')') {
-        let (vh, vw) = calc_viewport();
-        let px = eval_calc_px(&v[5..v.len() - 1], 16.0, vh, vw)?;
-        return Some(Length::Px(px));
+    if let Some(inner) = strip_ascii_case_insensitive_prefix(v, "calc(") {
+        if inner.len() > 1 && inner.ends_with(')') {
+            let (vh, vw) = calc_viewport();
+            let px = eval_calc_px(&inner[..inner.len() - 1], 16.0, vh, vw)?;
+            return Some(Length::Px(px));
+        }
     }
     let (num, unit) = split_number_unit(v)?;
     let n: f32 = num.parse().ok()?;
@@ -3659,7 +3669,9 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
             // Byte-identical: `starts_with`/`strip_prefix` on the
             // lowercased copy folded only ASCII letters — syntax
             // characters (`@`, `(`, `)`, `:`) are unchanged by it.
-            if prelude.len() >= 6 && prelude[..6].eq_ignore_ascii_case("@media") {
+            // Compared as bytes by the helper so multibyte preludes
+            // never slice mid-codepoint (fuzz regression, X4).
+            if strip_ascii_case_insensitive_prefix(prelude, "@media").is_some() {
                 if media_matches(prelude, viewport_width, scheme, contrast) {
                     let inner = parse_stylesheet_with_scheme_and_contrast(
                         block,
@@ -3670,9 +3682,8 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
                     rules.extend(inner.rules);
                     keyframes.extend(inner.keyframes);
                 }
-            } else if (prelude.len() >= 6 && prelude[..6].eq_ignore_ascii_case("@layer"))
-                || (prelude.len() >= 9
-                    && prelude[..9].eq_ignore_ascii_case("@supports")
+            } else if (strip_ascii_case_insensitive_prefix(prelude, "@layer").is_some())
+                || (strip_ascii_case_insensitive_prefix(prelude, "@supports").is_some()
                     && !prelude.to_ascii_lowercase().contains(" not "))
             {
                 // Unwrap @layer / @supports blocks so modern stylesheets
@@ -3685,8 +3696,9 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
                 );
                 rules.extend(inner.rules);
                 keyframes.extend(inner.keyframes);
-            } else if prelude.len() >= 10 && prelude[..10].eq_ignore_ascii_case("@keyframes") {
-                let stripped = &prelude[10..];
+            } else if let Some(stripped) =
+                strip_ascii_case_insensitive_prefix(prelude, "@keyframes")
+            {
                 let name = stripped
                     .trim()
                     .trim_matches(|c| c == '"' || c == '\'')
@@ -6731,6 +6743,30 @@ mod tests {
         let _ = parse_stylesheet("@supports (x: y) {", 360);
         let _ = parse_stylesheet("@layer {", 360);
         let _ = parse_stylesheet("@keyframes k {", 360);
+    }
+
+    #[test]
+    fn fuzz_regression_non_ascii_at_rule_prelude() {
+        // Fuzz regression corpus entry (X4, cargo-fuzz nightly `css` target,
+        // job 163748396333): raw bytes 40 29 ff cd b8 7b → lossy
+        // "@)\u{FFFD}\u{0378}{". The 7-byte prelude's byte 6 is inside
+        // U+0378, so the old `prelude[..6]` prefix test panicked ("end byte
+        // index 6 is not a char boundary"); byte-wise prefix matching fixes it.
+        let text = include_str!(
+            "../../tests/corpus/fuzz/css/crash-6f2db633845d9caa4b1c9ab86ed5b265294655c9.txt"
+        )
+        .trim_end_matches('\n');
+        assert_eq!(text, "@)\u{FFFD}\u{0378}{");
+        assert!(parse_stylesheet(text, 360).rules.is_empty());
+        // Byte-wise ASCII prefix/suffix helpers and hex color parsing never
+        // slice a multibyte scalar mid-character.
+        assert_eq!(
+            strip_ascii_case_insensitive_prefix("abcd\u{00e9}(", "calc("),
+            None
+        );
+        assert_eq!(strip_ascii_case_insensitive_suffix("a\u{00e9}", "x"), None);
+        assert_eq!(parse_color("#ab\u{00e9}"), None);
+        assert_eq!(parse_color("#\u{00e9}a"), None);
     }
 
     #[test]
