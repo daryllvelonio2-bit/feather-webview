@@ -144,6 +144,12 @@ jobs:
   audit:
     name: audit
     runs-on: ubuntu-latest
+    # rustsec/audit-check publishes its result as a check run via the
+    # Actions token; without `checks: write` it fails with "Resource not
+    # accessible by integration" even when the audit itself is clean.
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v4
       # Latest stable for the audit TOOL only: rustsec/audit-check compiles

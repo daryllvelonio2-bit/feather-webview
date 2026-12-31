@@ -5,6 +5,68 @@ Engine (`engine/`) and browser (`browser/`) version independently — see
 RELEASE.md.
 
 ## [Unreleased]
+### Fixed
+- **CI `audit` permissions + nightly `fuzz` harness restored (fix/ci-audit-and-nightly-fuzz, X4/X6/X7 — CI pending):**
+  - `.github/workflows/ci.yml`: the `audit` job now grants
+    `permissions: contents: read` + `checks: write`, so
+    `rustsec/audit-check@v2` can publish its check run instead of failing
+    with `Resource not accessible by integration` (job 163206295551 log:
+    audit itself found 0 vulnerabilities, 2 informational unmaintained
+    warnings for `paste` / `ttf-parser`). The following `cargo deny`
+    step can now run.
+  - `.github/workflows/nightly.yml`: the `fuzz` job installs a nightly
+    toolchain (`rustup toolchain install nightly --profile minimal`) and
+    runs the targets with `RUSTUP_TOOLCHAIN=nightly` (overrides the
+    1.91.0 pin in `rust-toolchain.toml`); cargo-fuzz needs nightly. The
+    cargo-fuzz install now uses `taiki-e/install-action@v2` with
+    `tool: cargo-fuzz` — the old `@cargo-fuzz` tag silently installed
+    nothing (`##[warning]no tool specified`, then `error: no such
+    command: fuzz`). Fuzz runs pass `--fuzz-dir engine/fuzz`, since
+    cargo-fuzz otherwise expects `<workspace>/fuzz/Cargo.toml`
+    (`error: could not read the manifest file: .../fuzz/Cargo.toml`).
+    The loop also passes the runner's `gnu` host triple via `--target`
+    (job 163722264269 log: the prebuilt cargo-fuzz binary defaulted
+    `--target` to `x86_64-unknown-linux-musl`, where ASan is incompatible
+    with static libc and `core` was not installed).
+  - `engine/fuzz/` restored (removed in 7d09e98 with the desktop shell):
+    real cargo-fuzz targets replacing the P0 link-only skeletons —
+    `html` (`feather_html::Parser::parse_bytes` into `feather_dom::Document`),
+    `css` (`feather_css::parse_stylesheet` at 360px), `url`
+    (`feather_net::parse_http_url` + `resolve_url`), each capped at the
+    10 MB default parser input cap; invariant = no panic, no OOM
+    (SECURITY §4, TEST-STRATEGY §2). Crate stays workspace-excluded and
+    is built only by nightly `fuzz`.
+  - **Fuzz-found CSS panics fixed (X4/F1 bug):** on its first real runs
+    the `css` target crashed four times and all are fixed with regression
+    corpus entries under `engine/tests/corpus/fuzz/css/` replayed every
+    PR:
+    1. bytes `40 ff 40 0a 7b` (lossy `@\u{FFFD}@\n{`): an at-rule block
+       left open at EOF with an empty body sliced
+       `&css[block_start..i.saturating_sub(1)]` (range 7..6) and panicked
+       ("byte range starts at 7 but ends at 6"). Unclosed at-rule blocks
+       now run to EOF (`block_end = if depth == 0 { i - 1 } else { i }`).
+    2. bytes `40 29 ff cd b8 7b` (lossy `@)\u{FFFD}\u{0378}{`):
+       `prelude[..6]` sliced mid-codepoint (byte 6 inside U+0378) and
+       panicked ("end byte index 6 is not a char boundary"). Fixed-length
+       ASCII prefix slices were replaced by byte-wise
+       `strip_ascii_case_insensitive_prefix`/`_suffix` (also `calc(`),
+       and `parse_color` rejects non-ASCII hex before slicing.
+    3. bytes `40 27 a4 ad ad` + 11×`5c` (lossy `@'` + 3×U+FFFD + 11
+       backslashes, unterminated string): `skip_css_string` advanced
+       `i += 2` past EOF on the trailing backslash and returned len + 1,
+       so `&css[start..i]` panicked (index 23 out of bounds for len 22).
+       Escape advance is now clamped to `bytes.len()`.
+    4. attribute-selector case flag preceded by U+0085 (2-byte whitespace,
+       reduced from the 79-byte fuzzer input): `val.rfind(whitespace)`
+       returned the char's byte offset and `val[sp + 1..]` sliced inside
+       U+0085 (panic at lib.rs:3195, "start byte index 22 is not a char
+       boundary"). Fixed with `char_indices().rev().find(...)` plus
+       `len_utf8()`.
+    Regression tests: `fuzz_regression_unclosed_at_rule_block_at_eof`,
+    `fuzz_regression_non_ascii_at_rule_prelude`,
+    `fuzz_regression_unterminated_string_trailing_backslash`, and
+    `fuzz_regression_attribute_value_non_ascii_whitespace_flag` in
+    `engine/feather-css/src/lib.rs`.
 ### Added
 - **X3/C3-F3 borrowed top-host + pre-sized cookie join leg (lane 57, lane57-perf-usability, IN_PROGRESS — pending CI, E-055):**
   `feather-net` `CookieJar::set_from_headers` / `cookie_header_for`
