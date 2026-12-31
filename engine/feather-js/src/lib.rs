@@ -6639,6 +6639,10 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     .name(js_string!("set nodeValue"))
     .build();
 
+    let form_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_form_get))
+            .name(js_string!("get form"))
+            .build();
     let obj = ObjectInitializer::new(ctx)
         .property(
             js_string!("tagName"),
@@ -6654,6 +6658,12 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             js_string!("namespaceURI"),
             namespace_uri,
             Attribute::READONLY,
+        )
+        .accessor(
+            js_string!("form"),
+            Some(form_getter),
+            None,
+            Attribute::CONFIGURABLE,
         )
         .property(
             js_string!("nodeName"),
@@ -7917,6 +7927,46 @@ fn elem_parent_element_get(
     match found {
         Some(Some(pid)) => element_value(ctx, pid),
         _ => Ok(JsValue::null()),
+    }
+}
+
+fn elem_form_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let found = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let tag = d.tag_name(id).to_ascii_lowercase();
+            if !matches!(
+                tag.as_str(),
+                "input" | "textarea" | "select" | "button" | "fieldset" | "output" | "object"
+            ) {
+                return None;
+            }
+            let mut cur = d.parent_of(id);
+            let mut depth = 0;
+            while let Some(pid) = cur {
+                if depth > 128 {
+                    break;
+                }
+                if d.tag_name(pid).eq_ignore_ascii_case("form") {
+                    return Some(pid);
+                }
+                cur = d.parent_of(pid);
+                depth += 1;
+            }
+            None
+        })
+    })
+    .ok()
+    .flatten();
+    match found {
+        Some(pid) => element_value(ctx, pid),
+        None => Ok(JsValue::null()),
     }
 }
 
@@ -11486,12 +11536,14 @@ mod tests {
                  [document.documentElement.lang, e.length, e.namedItem('prompt').tagName, \
                   e.namedItem('send').tagName, e.item(0).tagName, e[0].tagName, e.prompt.tagName, \
                   e.namedItem('nope') === null, document.documentElement.namespaceURI, \
-                  s.namespaceURI, p.namespaceURI, fo.namespaceURI].join(':')",
+                  s.namespaceURI, p.namespaceURI, fo.namespaceURI, \
+                  e.prompt.form === f, e.namedItem('send').form === f, \
+                  document.createElement('div').form === null].join(':')",
             )
             .expect("eval");
         assert_eq!(
             res,
-            "\"en-US:2:TEXTAREA:BUTTON:TEXTAREA:TEXTAREA:TEXTAREA:true:http://www.w3.org/1999/xhtml:http://www.w3.org/2000/svg:http://www.w3.org/2000/svg:http://www.w3.org/1999/xhtml\""
+            "\"en-US:2:TEXTAREA:BUTTON:TEXTAREA:TEXTAREA:TEXTAREA:true:http://www.w3.org/1999/xhtml:http://www.w3.org/2000/svg:http://www.w3.org/2000/svg:http://www.w3.org/1999/xhtml:true:true:true\""
         );
     }
 
