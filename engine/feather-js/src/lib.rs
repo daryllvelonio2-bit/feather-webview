@@ -3434,6 +3434,18 @@ const WEB_API_SHIM: &str = r##"
       return s;
     }
   };
+  g.__featherDiagPatchModule = function(src) {
+    var out = String(src || "");
+    try {
+      if (out.indexOf("this.name=`DeferredHydrationSuspension`") >= 0) {
+        out = out.replace("this.name=`DeferredHydrationSuspension`", "this.name=`DeferredHydrationSuspension`;try{console.log('[LO] type='+Object.prototype.toString.call(e)+' ctor='+(e&&e.constructor&&e.constructor.name)+' status='+(e&&e.status)+' keys='+(e?Object.keys(e).join(','):'')+' str='+String(e).slice(0,120))}catch(_){}");
+      }
+      if (out.indexOf("let r;try{r=n()}catch(e){r=Promise.reject(e)}") >= 0) {
+        out = out.replace("let r;try{r=n()}catch(e){r=Promise.reject(e)}", "let r;try{r=n()}catch(e){r=Promise.reject(e)};try{console.log('[preload] src='+String(n).slice(0,240));Promise.resolve(r).then(function(v){console.log('[preloadOK] '+String(n).slice(0,160))},function(er){console.log('[preloadERR] '+String(er)+' '+String(n).slice(0,160))})}catch(_){}");
+      }
+    } catch (_) {}
+    return out;
+  };
   g.__featherDynamicImportAt = function(baseUrl) {
     return function(spec) {
       return g.__featherDynamicImport(spec, baseUrl);
@@ -3469,6 +3481,7 @@ const WEB_API_SHIM: &str = r##"
       if (!resp || !resp.ok) throw new TypeError("Failed to fetch module: " + url);
       return resp.text();
     }).then(function(src) {
+      src = g.__featherDiagPatchModule(src);
       var mapJson = "{}";
       try { mapJson = JSON.stringify(g.__featherImportMap || {}); } catch (_) {}
       var info = JSON.parse(g.__featherTranspileModule(src, url, mapJson));
