@@ -3325,6 +3325,7 @@ const WEB_API_SHIM: &str = r##"
       return resp.text();
     }).then(function(code) {
       if (mode === "module") {
+        code = g.__featherDiagPatchModule(code);
         var mapJson = "{}";
         try { mapJson = JSON.stringify(g.__featherImportMap || {}); } catch (_) {}
         var info = JSON.parse(g.__featherTranspileModule(code, url, mapJson));
