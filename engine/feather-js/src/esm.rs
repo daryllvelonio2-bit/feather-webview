@@ -40,9 +40,18 @@ where
             "function wp(e){globalThis.__octWp=(globalThis.__octWp||0)+1;",
         );
         src_owned = src_owned.replace(
+            "let n=e.body(e.props,e,e.extra);",
+            "globalThis.__octGB=(globalThis.__octGB||0)+1;let n=e.body(e.props,e,e.extra);globalThis.__octGC=(globalThis.__octGC||0)+1;",
+        );
+        src_owned = src_owned.replace(
+            "if(e.pending&&!e.crossRenderUpdate)return S=!0,!0;",
+            "globalThis.__octPend=(globalThis.__octPend||0)+1;if(e.pending&&!e.crossRenderUpdate)return S=!0,!0;",
+        );
+        src_owned = src_owned.replace(
             "let b,x=!1,S=!1;try{",
             "let b,x=!1,S=!1;globalThis.__octTry=(globalThis.__octTry||0)+1;try{",
         );
+        src_owned.push_str(";try{globalThis.__octWpHas=String(wp).indexOf('__octFin')>=0;globalThis.__octWpHead=String(wp).slice(0,160);}catch(_){}");
         src_owned = src_owned.replace(
             "endRender(t,n,r){let o=a.depth-1;",
             "endRender(t,n,r){globalThis.__octER=(globalThis.__octER||0)+1;let o=a.depth-1;",
