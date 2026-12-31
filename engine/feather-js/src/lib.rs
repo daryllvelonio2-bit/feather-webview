@@ -3014,6 +3014,24 @@ const WEB_API_SHIM: &str = r##"
                 var wmap = listenerMap["window"] || {};
                 for (var wk in wmap) ltypes.push("win." + wk + "=" + wmap[wk].length);
                 if (g.console && g.console.log) g.console.log("[listeners] " + ltypes.join(" "));
+                try {
+                  var afs = g.document.querySelector('body > script[id="__OCTANE_APPLICATION_FRAME__"][type="application/json"]');
+                  var hps = g.document.querySelector('body > script[id="__OCTANE_HOME_PROPS__"][type="application/json"]');
+                  if (g.console && g.console.log) g.console.log("[jsonboot] af=" + !!afs + " afLen=" + (afs ? (afs.textContent || "").length : -1) + " hp=" + !!hps + " hpLen=" + (hps ? (hps.textContent || "").length : -1) + " bodyScripts=" + g.document.body.querySelectorAll("script").length);
+                  if (afs) {
+                    var afj = JSON.parse(afs.textContent || "null");
+                    var afk = [];
+                    for (var ak in (afj || {})) afk.push(ak);
+                    var pk = afj && afj.presentation ? Object.keys(afj.presentation).slice(0, 12).join(",") : "NO_PRESENTATION";
+                    if (g.console && g.console.log) g.console.log("[afkeys] n=" + afk.length + " keys=" + afk.slice(0, 25).join(",") + " pres=" + pk + " head=" + (afs.textContent || "").slice(0, 100));
+                  }
+                  if (hps) {
+                    var hpj = JSON.parse(hps.textContent || "null");
+                    var hpk = [];
+                    for (var hk in (hpj || {})) hpk.push(hk);
+                    if (g.console && g.console.log) g.console.log("[hpkeys] n=" + hpk.length + " keys=" + hpk.slice(0, 30).join(",") + " head=" + (hps.textContent || "").slice(0, 100));
+                  }
+                } catch (jbErr) { if (g.console && g.console.log) g.console.log("[jsonbootERR] " + jbErr); }
               } catch (imErr) { if (g.console && g.console.log) g.console.log("[imERR] " + imErr); }
             } catch (me2) { if (g.console && g.console.log) g.console.log("[modERR] " + me2); }
           } catch (se2) { if (g.console && g.console.log) g.console.log("[scriptsERR] " + se2); }
