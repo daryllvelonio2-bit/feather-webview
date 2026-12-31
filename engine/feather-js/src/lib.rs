@@ -11248,18 +11248,10 @@ mod tests {
                 vec![("data-mobile-composer".into(), "".into())],
             )
             .expect("form");
-        doc.append_element(
-            form,
-            "textarea",
-            vec![("name".into(), "prompt".into())],
-        )
-        .expect("textarea");
-        doc.append_element(
-            form,
-            "button",
-            vec![("id".into(), "send".into())],
-        )
-        .expect("button");
+        doc.append_element(form, "textarea", vec![("name".into(), "prompt".into())])
+            .expect("textarea");
+        doc.append_element(form, "button", vec![("id".into(), "send".into())])
+            .expect("button");
         let svg = doc.append_element(form, "svg", vec![]).expect("svg");
         doc.append_element(svg, "path", vec![]).expect("path");
         let fo = doc
