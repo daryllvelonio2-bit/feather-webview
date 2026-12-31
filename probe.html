@@ -1,8 +1,8 @@
 <!doctype html><html><body><template id=t></template><script>
-fetch('https://cdn.jsdelivr.net/gh/daryllvelonio2-bit/feather-webview@ef997dca07951c274638ddda5077a326c7ae4433/ds.svg').then(r=>r.text()).then(x=>{
+fetch('https://cdn.jsdelivr.net/gh/daryllvelonio2-bit/feather-webview@main/composer-actions.svg?x=1').catch(()=>fetch('https://daryllvelonio2-bit.github.io/feather-webview/composer-actions.svg')).then(r=>r.text()).then(x=>{
  var a=document.getElementById('t');a.innerHTML=x;var c=a.content,o=c.firstElementChild;
- var ids=['lightweight-ds-button-send'];
+ var ids=['lightweight-composer-actions-camera','lightweight-composer-actions-photo','lightweight-composer-actions-file','lightweight-composer-actions-paperclip','lightweight-composer-actions-images','lightweight-composer-actions-deep-research','lightweight-composer-actions-add-files','lightweight-composer-actions-menu-check'];
  var miss=ids.filter(id=>!(o&&o.querySelector('symbol[id="'+id+'"]')));
- console.log('[v] '+JSON.stringify({ce:c.childElementCount,local:o&&o.localName,id:o&&o.id,want:'lightweight-ds-button',miss:miss,href:o&&o.getAttribute('href'),xlen:x.length,first:x.slice(0,50)}));
+ console.log('[v] '+JSON.stringify({ce:c.childElementCount,local:o&&o.localName,id:o&&o.id,want:'lightweight-composer-actions',miss:miss,xlen:x.length,first:x.slice(0,40)}));
 }).catch(e=>console.log('[verr] '+e+' '+(e&&e.stack)));
 </script></body></html>
