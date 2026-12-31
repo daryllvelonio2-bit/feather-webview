@@ -1,0 +1,9 @@
+<!doctype html><html><body>
+<button id="b" style="width:300px;height:120px">click</button>
+<script>
+try { console.log("TF_RETURN=" + (function(){ try { return 42; } finally { console.log("FINALLY_RETURN"); } })()); } catch (e) { console.log("TF_RETURN_ERR=" + e); }
+try { console.log("TF_THROW=" + (function(){ try { throw new Error("boom"); } catch (e) { return "caught"; } finally { console.log("FINALLY_CATCH"); } })()); } catch (e) { console.log("TF_THROW_ERR=" + e); }
+try { var p = (async function(){ try { return 7; } finally { console.log("FINALLY_ASYNC"); } })(); p.then(function(v){ console.log("ASYNC_VAL=" + v); }); } catch (e) { console.log("TF_ASYNC_ERR=" + e); }
+try { class C { m(f){ try { return f(); } finally { console.log("FINALLY_CLASS"); } } } console.log("CLASS_M=" + new C().m(function(){ return 9; })); } catch (e) { console.log("CLASS_ERR=" + e); }
+try { console.log("TF_NESTED=" + (function(){ try { try { return 1; } finally { console.log("INNER_FINALLY"); } } finally { console.log("OUTER_FINALLY"); } })()); } catch (e) { console.log("TF_NESTED_ERR=" + e); }
+</script></body></html>
