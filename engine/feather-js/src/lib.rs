@@ -3439,7 +3439,13 @@ const WEB_API_SHIM: &str = r##"
     var out = String(src || "");
     try {
       if (out.indexOf("this.name=`DeferredHydrationSuspension`") >= 0) {
-        out = out.replace("this.name=`DeferredHydrationSuspension`", "this.name=`DeferredHydrationSuspension`;try{console.log('[LO] type='+Object.prototype.toString.call(e)+' ctor='+(e&&e.constructor&&e.constructor.name)+' status='+(e&&e.status)+' keys='+(e?Object.keys(e).join(','):'')+' str='+String(e).slice(0,120))}catch(_){}");
+        out = out.replace("this.name=`DeferredHydrationSuspension`", "this.name=`DeferredHydrationSuspension`;try{console.log('[LO] type='+Object.prototype.toString.call(e)+' ctor='+(e&&e.constructor&&e.constructor.name)+' status='+(e&&e.status)+' keys='+(e?Object.keys(e).join(','):'')+' str='+String(e).slice(0,120)+' stk='+String((new Error()).stack).slice(0,700))}catch(_){}");
+      }
+      if (out.indexOf("function AT(){if(OC=!1,PC)") >= 0) {
+        out = out.replace("function AT(){if(OC=!1,PC)", "function AT(){try{console.log('[AT] PC='+PC+' wx='+(typeof wx==='function'?wx():'?'))}catch(_){}if(OC=!1,PC)");
+      }
+      if (out.indexOf("function cT(e,t,n,r){if(e.disposed)return;") >= 0) {
+        out = out.replace("function cT(e,t,n,r){if(e.disposed)return;", "function cT(e,t,n,r){try{console.log('[cT] disp='+e.disposed+' pend='+e.pending+' mode='+e.pendingMode)}catch(_){}if(e.disposed)return;");
       }
       if (out.indexOf("let r;try{r=n()}catch(e){r=Promise.reject(e)}") >= 0) {
         out = out.replace("let r;try{r=n()}catch(e){r=Promise.reject(e)}", "let r;try{r=n()}catch(e){r=Promise.reject(e)};try{console.log('[preload] src='+String(n).slice(0,240));Promise.resolve(r).then(function(v){console.log('[preloadOK] '+String(n).slice(0,160))},function(er){console.log('[preloadERR] '+String(er)+' '+String(n).slice(0,160))})}catch(_){}");
@@ -3454,7 +3460,7 @@ const WEB_API_SHIM: &str = r##"
         out = out.replace("throw Error(`Icon asset did not contain its declared sprite.`)", "{try{console.log('[spriteFail] url='+r.url+' len='+i.length+' ce='+a.content.childElementCount+' local='+(o&&o.localName)+' id='+(o&&o.id)+' want='+r.id+' miss='+r.symbolIds.filter(function(q){return !o||!o.querySelector('symbol[id=\"'+q+'\"]')}).join('|'))}catch(_){}throw Error(`Icon asset did not contain its declared sprite.`)}");
       }
       if (out.indexOf("B4(y.thenable,()=>{!e.block.disposed&&e.activationRequested&&e.activationGeneration===t&&(e.serverActivationStarted=!1,cT(e.parentBlock))})") >= 0) {
-        out = out.replace("B4(y.thenable,()=>{!e.block.disposed&&e.activationRequested&&e.activationGeneration===t&&(e.serverActivationStarted=!1,cT(e.parentBlock))})", "B4(y.thenable,()=>{try{console.log('[B4] disposed='+e.block.disposed+' req='+e.activationRequested+' gen='+(e.activationGeneration===t))}catch(_){}!e.block.disposed&&e.activationRequested&&e.activationGeneration===t&&(e.serverActivationStarted=!1,cT(e.parentBlock))})");
+        out = out.replace("B4(y.thenable,()=>{!e.block.disposed&&e.activationRequested&&e.activationGeneration===t&&(e.serverActivationStarted=!1,cT(e.parentBlock))})", "B4(y.thenable,()=>{try{console.log('[B4] disposed='+e.block.disposed+' req='+e.activationRequested+' gen='+(e.activationGeneration===t)+' pp='+!!e.parentBlock+' ppend='+(e.parentBlock&&e.parentBlock.pending)+' pdisp='+(e.parentBlock&&e.parentBlock.disposed))}catch(_){}!e.block.disposed&&e.activationRequested&&e.activationGeneration===t&&(e.serverActivationStarted=!1,cT(e.parentBlock),console.log('[B4cT]'));});");
       }
     } catch (_) {}
     return out;
