@@ -3644,7 +3644,13 @@ pub fn parse_stylesheet_with_scheme_and_contrast(
                 }
                 i += 1;
             }
-            let block = &css[block_start..i.saturating_sub(1)];
+            // Closed block: `i` is one past the consumed `}`. Unclosed block
+            // at EOF: `i == bytes.len()` and there is no `}` to strip — the
+            // body runs to EOF (slicing `i - 1` here panicked with an inverted
+            // range when the unclosed body was empty; fuzz crasher
+            // `engine/tests/corpus/fuzz/css/`, X4).
+            let block_end = if depth == 0 { i - 1 } else { i };
+            let block = &css[block_start..block_end];
             // Lane 25: `@media`/`@keyframes` prefix tests in place
             // on the prelude slice (ASCII case-insensitive) instead
             // of lowercasing the whole prelude into a second String
@@ -6705,6 +6711,26 @@ mod tests {
         let cs = compute_styles(&doc, &css, 1280);
         // Bad values keep defaults (black/auto), no panic.
         assert_eq!(cs.get(&div).expect("div").color, Color::rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn fuzz_regression_unclosed_at_rule_block_at_eof() {
+        // Fuzz regression corpus entry (X4, cargo-fuzz nightly `css` target,
+        // job 163723611852): original raw bytes 40 ff 40 0a 7b → lossy
+        // "@\u{FFFD}@\n{". An at-rule block left open at EOF with an empty
+        // body used to slice `block_start..i.saturating_sub(1)` (7..6) and
+        // panic; unclosed at-rule blocks now run to EOF without stripping.
+        let text = include_str!(
+            "../../tests/corpus/fuzz/css/crash-5953d6866e525bc5cb1533a5ad7a0c9d8749666b.txt"
+        )
+        .trim_end_matches('\n');
+        assert_eq!(text, "@\u{FFFD}@\n{");
+        assert!(parse_stylesheet(text, 360).rules.is_empty());
+        // Unclosed media/layer/supports/keyframes blocks at EOF: no panic.
+        let _ = parse_stylesheet("@media (min-width: 1px) {", 360);
+        let _ = parse_stylesheet("@supports (x: y) {", 360);
+        let _ = parse_stylesheet("@layer {", 360);
+        let _ = parse_stylesheet("@keyframes k {", 360);
     }
 
     #[test]
