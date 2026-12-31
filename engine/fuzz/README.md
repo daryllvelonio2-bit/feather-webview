@@ -19,5 +19,7 @@ gitignored). The crate is excluded from the workspace (`Cargo.toml`
 with a nightly toolchain (cargo-fuzz needs nightly + sanitizer runtime).
 
 Run (CI only — AGENTS.md §2.2 forbids local cargo runs beyond `cargo fmt`):
-`RUSTUP_TOOLCHAIN=nightly cargo fuzz run html` / `css` / `url` from this
-directory, or dispatch the Nightly workflow.
+`RUSTUP_TOOLCHAIN=nightly cargo fuzz run --fuzz-dir engine/fuzz html` /
+`css` / `url` from the repository root (`--fuzz-dir` is required because
+cargo-fuzz otherwise looks for `<workspace>/fuzz/Cargo.toml`), or dispatch
+the Nightly workflow.

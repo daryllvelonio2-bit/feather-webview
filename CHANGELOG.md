@@ -21,7 +21,9 @@ RELEASE.md.
     cargo-fuzz install now uses `taiki-e/install-action@v2` with
     `tool: cargo-fuzz` — the old `@cargo-fuzz` tag silently installed
     nothing (`##[warning]no tool specified`, then `error: no such
-    command: fuzz`).
+    command: fuzz`). Fuzz runs pass `--fuzz-dir engine/fuzz`, since
+    cargo-fuzz otherwise expects `<workspace>/fuzz/Cargo.toml`
+    (`error: could not read the manifest file: .../fuzz/Cargo.toml`).
   - `engine/fuzz/` restored (removed in 7d09e98 with the desktop shell):
     real cargo-fuzz targets replacing the P0 link-only skeletons —
     `html` (`feather_html::Parser::parse_bytes` into `feather_dom::Document`),

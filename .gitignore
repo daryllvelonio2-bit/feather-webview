@@ -8,6 +8,7 @@
 # engine/tests/ regression corpus via reviewed PRs.
 engine/fuzz/artifacts/
 engine/fuzz/corpus/
+engine/fuzz/target/
 
 *.rs.bk
 .DS_Store

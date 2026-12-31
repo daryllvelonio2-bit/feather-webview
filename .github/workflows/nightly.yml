@@ -66,12 +66,13 @@ jobs:
         with:
           tool: cargo-fuzz
       - name: Short fuzz runs (html/css/url)
-        working-directory: engine/fuzz
         env:
           RUSTUP_TOOLCHAIN: nightly
         run: |
           set -e
           for target in html css url; do
             echo "== fuzz: $target (60s) =="
-            cargo fuzz run "$target" -- -max_total_time=60 -rss_limit_mb=1024 || exit 1
+            # cargo-fuzz looks for `<workspace>/fuzz/Cargo.toml` by default;
+            # --fuzz-dir points it at the docs' engine/fuzz target crate.
+            cargo fuzz run --fuzz-dir engine/fuzz "$target" -- -max_total_time=60 -rss_limit_mb=1024 || exit 1
           done
