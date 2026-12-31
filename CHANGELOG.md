@@ -5,6 +5,27 @@ Engine (`engine/`) and browser (`browser/`) version independently — see
 RELEASE.md.
 
 ## [Unreleased]
+### Fixed
+- **CI `audit` permissions + nightly `fuzz` harness restored (fix/ci-audit-and-nightly-fuzz, X4/X6/X7 — CI pending):**
+  - `.github/workflows/ci.yml`: the `audit` job now grants
+    `permissions: contents: read` + `checks: write`, so
+    `rustsec/audit-check@v2` can publish its check run instead of failing
+    with `Resource not accessible by integration` (job 163206295551 log:
+    audit itself found 0 vulnerabilities, 2 informational unmaintained
+    warnings for `paste` / `ttf-parser`). The following `cargo deny`
+    step can now run.
+  - `.github/workflows/nightly.yml`: the `fuzz` job installs a nightly
+    toolchain (`rustup toolchain install nightly --profile minimal`) and
+    runs the targets with `RUSTUP_TOOLCHAIN=nightly` (overrides the
+    1.91.0 pin in `rust-toolchain.toml`); cargo-fuzz needs nightly.
+  - `engine/fuzz/` restored (removed in 7d09e98 with the desktop shell):
+    real cargo-fuzz targets replacing the P0 link-only skeletons —
+    `html` (`feather_html::Parser::parse_bytes` into `feather_dom::Document`),
+    `css` (`feather_css::parse_stylesheet` at 360px), `url`
+    (`feather_net::parse_http_url` + `resolve_url`), each capped at the
+    10 MB default parser input cap; invariant = no panic, no OOM
+    (SECURITY §4, TEST-STRATEGY §2). Crate stays workspace-excluded and
+    is built only by nightly `fuzz`.
 ### Added
 - **X3/C3-F3 borrowed top-host + pre-sized cookie join leg (lane 57, lane57-perf-usability, IN_PROGRESS — pending CI, E-055):**
   `feather-net` `CookieJar::set_from_headers` / `cookie_header_for`

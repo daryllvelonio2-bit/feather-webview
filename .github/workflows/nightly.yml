@@ -56,10 +56,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # cargo-fuzz requires a nightly toolchain (sanitizer covers); the
+      # repo-pinned 1.91.0 in rust-toolchain.toml is stable, so install
+      # nightly and select it via RUSTUP_TOOLCHAIN (overrides the file).
+      - name: Install nightly toolchain (cargo-fuzz)
+        run: rustup toolchain install nightly --profile minimal
       - name: Install cargo-fuzz
         uses: taiki-e/install-action@cargo-fuzz
       - name: Short fuzz runs (html/css/url)
         working-directory: engine/fuzz
+        env:
+          RUSTUP_TOOLCHAIN: nightly
         run: |
           set -e
           for target in html css url; do
