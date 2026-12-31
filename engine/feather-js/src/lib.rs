@@ -8225,9 +8225,8 @@ fn elem_query_selector(
     let Some(selector) = arg_string(args, 0) else {
         return Ok(JsValue::null());
     };
-    let found = with_bridge(|bridge| {
-        bridge.with_document(|d| query_selector_scoped(d, root, &selector))
-    });
+    let found =
+        with_bridge(|bridge| bridge.with_document(|d| query_selector_scoped(d, root, &selector)));
     match found {
         Some(Some(id)) => element_value(ctx, id),
         _ => Ok(JsValue::null()),
