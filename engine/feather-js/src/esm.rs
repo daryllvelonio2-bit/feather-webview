@@ -25,8 +25,26 @@ where
 {
     let mut specs = Vec::new();
     let mut deferred_exports: Vec<(String, String)> = Vec::new();
+    let mut src_owned = source.to_string();
+    if src_owned.contains("collectorToken=p.beginRender(t)") {
+        src_owned = src_owned.replace(
+            "endRender(t,n,r){let o=a.depth-1;",
+            "endRender(t,n,r){globalThis.__octER=(globalThis.__octER||0)+1;let o=a.depth-1;",
+        );
+        src_owned = src_owned.replace(
+            "if(o<0)return;",
+            "if(o<0){globalThis.__octERbad=(globalThis.__octERbad||0)+1;return;}",
+        );
+        let needle = "catch(e){if(t&&typeof e===`object`&&e)try{typeof e.then===`function`&&(e=new j4(e))}catch{}throw b=e,e}";
+        if src_owned.contains(needle) {
+            src_owned = src_owned.replace(
+                needle,
+                "catch(e){globalThis.__octRErr=String(e&&e.stack||e);if(t&&typeof e===`object`&&e)try{typeof e.then===`function`&&(e=new j4(e))}catch{}throw b=e,e}",
+            );
+        }
+    }
     let body = scan_module(
-        source,
+        &src_owned,
         Some(module_id),
         Some(&resolve),
         &mut specs,
