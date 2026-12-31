@@ -6,4 +6,13 @@ try { console.log("TF_THROW=" + (function(){ try { throw new Error("boom"); } ca
 try { var p = (async function(){ try { return 7; } finally { console.log("FINALLY_ASYNC"); } })(); p.then(function(v){ console.log("ASYNC_VAL=" + v); }); } catch (e) { console.log("TF_ASYNC_ERR=" + e); }
 try { class C { m(f){ try { return f(); } finally { console.log("FINALLY_CLASS"); } } } console.log("CLASS_M=" + new C().m(function(){ return 9; })); } catch (e) { console.log("CLASS_ERR=" + e); }
 try { console.log("TF_NESTED=" + (function(){ try { try { return 1; } finally { console.log("INNER_FINALLY"); } } finally { console.log("OUTER_FINALLY"); } })()); } catch (e) { console.log("TF_NESTED_ERR=" + e); }
+</script><script>
+function g(){ try { return 5; } catch(e){} finally{ console.log("FINALLY_TRY_RETURN"); } }
+console.log("G="+g());
+function h(){ try { if(true) return 6; } catch(e){} finally { console.log("FINALLY_EARLY_RETURN"); } }
+console.log("H="+h());
+function k(){ let x=false; try { x=true; if(true) return 7; } catch(e){} finally { if(!x) console.log("NOX"); console.log("FINALLY_CATCH_RETURN"); } }
+console.log("K="+k());
+function m(){ let b,x=false; try { if(false) throw 1; return 8; } catch(e){ b=e; throw b; } finally { console.log("FINALLY_FULL"); } }
+console.log("M="+m());
 </script></body></html>
