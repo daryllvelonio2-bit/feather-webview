@@ -6057,6 +6057,9 @@ define_reflected_str_attr!("nonce", elem_nonce_get, elem_nonce_set);
 define_reflected_str_attr!("crossorigin", elem_crossorigin_get, elem_crossorigin_set);
 define_reflected_str_attr!("alt", elem_alt_get, elem_alt_set);
 define_reflected_str_attr!("placeholder", elem_placeholder_get, elem_placeholder_set);
+define_reflected_str_attr!("lang", elem_lang_get, elem_lang_set);
+define_reflected_str_attr!("dir", elem_dir_get, elem_dir_set);
+define_reflected_str_attr!("title", elem_title_get, elem_title_set);
 define_reflected_str_attr!("content", elem_content_get, elem_content_set);
 define_reflected_bool_attr!("hidden", elem_hidden_get, elem_hidden_set);
 define_reflected_bool_attr!("disabled", elem_disabled_get, elem_disabled_set);
@@ -6879,6 +6882,9 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         install_reflected_str_attr!(obj, ctx, "src", "src", elem_src_get, elem_src_set);
         install_reflected_str_attr!(obj, ctx, "href", "href", elem_href_get, elem_href_set);
         install_reflected_str_attr!(obj, ctx, "type", "type", elem_type_get, elem_type_set);
+        install_reflected_str_attr!(obj, ctx, "lang", "lang", elem_lang_get, elem_lang_set);
+        install_reflected_str_attr!(obj, ctx, "dir", "dir", elem_dir_get, elem_dir_set);
+        install_reflected_str_attr!(obj, ctx, "title", "title", elem_title_get, elem_title_set);
         install_reflected_str_attr!(obj, ctx, "rel", "rel", elem_rel_get, elem_rel_set);
         install_reflected_str_attr!(obj, ctx, "name", "name", elem_name_get, elem_name_set);
         install_reflected_str_attr!(
