@@ -6296,6 +6296,37 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     .unwrap_or((0, (1_i32, String::new(), String::new(), false)));
     let (node_type, node_name, tag, is_char_data) = node_meta;
     let is_element = node_type == 1;
+    let namespace_uri = if is_element {
+        let is_svg = with_bridge(|bridge| {
+            bridge.with_document(|d| {
+                let mut cur = Some(id);
+                let mut depth = 0;
+                while let Some(nid) = cur {
+                    if depth > 128 {
+                        break;
+                    }
+                    let t = d.tag_name(nid);
+                    if t.eq_ignore_ascii_case("svg") {
+                        return true;
+                    }
+                    if t.eq_ignore_ascii_case("foreignObject") {
+                        return false;
+                    }
+                    cur = d.parent_of(nid);
+                    depth += 1;
+                }
+                false
+            })
+        })
+        .unwrap_or(false);
+        if is_svg {
+            JsValue::from(js_string!("http://www.w3.org/2000/svg"))
+        } else {
+            JsValue::from(js_string!("http://www.w3.org/1999/xhtml"))
+        }
+    } else {
+        JsValue::null()
+    };
 
     let global = ctx.global_object();
     let gen_matches = global
@@ -6617,6 +6648,11 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         .property(
             js_string!("localName"),
             js_string!(tag.to_lowercase()),
+            Attribute::READONLY,
+        )
+        .property(
+            js_string!("namespaceURI"),
+            namespace_uri,
             Attribute::READONLY,
         )
         .property(
@@ -11441,16 +11477,30 @@ mod tests {
             vec![("id".into(), "send".into())],
         )
         .expect("button");
+        let svg = doc.append_element(form, "svg", vec![]).expect("svg");
+        doc.append_element(svg, "path", vec![]).expect("path");
+        let fo = doc
+            .append_element(svg, "foreignObject", vec![])
+            .expect("foreignObject");
+        doc.append_element(fo, "div", vec![]).expect("div");
         engine.bridge().lock().unwrap().set_document(doc);
         let res = engine
             .eval(
                 "var f = document.querySelector('[data-mobile-composer]'); \
                  var e = f.elements; \
+                 var s = document.querySelector('svg'); \
+                 var p = document.querySelector('path'); \
+                 var fo = document.querySelector('foreignObject div'); \
                  [document.documentElement.lang, e.length, e.namedItem('prompt').tagName, \
-                  e.namedItem('send').tagName, e.item(0).tagName, e[0].tagName, e.prompt.tagName, e.namedItem('nope') === null].join(':')",
+                  e.namedItem('send').tagName, e.item(0).tagName, e[0].tagName, e.prompt.tagName, \
+                  e.namedItem('nope') === null, document.documentElement.namespaceURI, \
+                  s.namespaceURI, p.namespaceURI, fo.namespaceURI].join(':')",
             )
             .expect("eval");
-        assert_eq!(res, "\"en-US:2:TEXTAREA:BUTTON:TEXTAREA:TEXTAREA:TEXTAREA:true\"");
+        assert_eq!(
+            res,
+            "\"en-US:2:TEXTAREA:BUTTON:TEXTAREA:TEXTAREA:TEXTAREA:true:http://www.w3.org/1999/xhtml:http://www.w3.org/2000/svg:http://www.w3.org/2000/svg:http://www.w3.org/1999/xhtml\""
+        );
     }
 
     #[test]
