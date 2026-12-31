@@ -2501,6 +2501,7 @@ pub struct WebView {
 /// Topmost laid-out box containing the page-space point, honoring
 /// transforms, overflow clips, visibility and z-index paint order.
 fn hit_test(layout: &feather_layout::Layout, px: f32, py: f32) -> Option<feather_dom::NodeId> {
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         bx: &feather_layout::LayoutBox,
         px: f32,
