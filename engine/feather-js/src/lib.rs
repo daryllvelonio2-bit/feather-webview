@@ -8226,10 +8226,7 @@ fn elem_query_selector(
         return Ok(JsValue::null());
     };
     let found = with_bridge(|bridge| {
-        bridge.with_document(|d| {
-            let all = query_selector_all(d, &selector);
-            all.into_iter().find(|&nid| is_descendant_of(d, nid, root))
-        })
+        bridge.with_document(|d| query_selector_scoped(d, root, &selector))
     });
     match found {
         Some(Some(id)) => element_value(ctx, id),
@@ -8248,12 +8245,7 @@ fn elem_query_selector_all(
     let ids = arg_string(args, 0)
         .and_then(|selector| {
             with_bridge(|bridge| {
-                bridge.with_document(|d| {
-                    query_selector_all(d, &selector)
-                        .into_iter()
-                        .filter(|&nid| is_descendant_of(d, nid, root))
-                        .collect::<Vec<_>>()
-                })
+                bridge.with_document(|d| query_selector_all_scoped(d, root, &selector))
             })
         })
         .unwrap_or_default();
@@ -10207,6 +10199,60 @@ fn query_selector_all(doc: &Document, selector: &str) -> Vec<NodeId> {
     }
     let mut out = Vec::new();
     walk(doc, doc.document_node(), &chains, &mut out);
+    out
+}
+
+fn query_selector_scoped(doc: &Document, root: NodeId, selector: &str) -> Option<NodeId> {
+    let chains: Vec<_> = selector
+        .split(',')
+        .map(parse_chain)
+        .filter(|c| !c.is_empty())
+        .collect();
+    if chains.is_empty() {
+        return None;
+    }
+    fn walk(
+        doc: &Document,
+        parent: NodeId,
+        chains: &[Vec<(Combinator, CompoundSelector<'_>)>],
+    ) -> Option<NodeId> {
+        for &child in doc.children_of(parent) {
+            if chains.iter().any(|c| matches_chain(doc, child, c)) {
+                return Some(child);
+            }
+            if let Some(found) = walk(doc, child, chains) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    walk(doc, root, &chains)
+}
+
+fn query_selector_all_scoped(doc: &Document, root: NodeId, selector: &str) -> Vec<NodeId> {
+    let chains: Vec<_> = selector
+        .split(',')
+        .map(parse_chain)
+        .filter(|c| !c.is_empty())
+        .collect();
+    if chains.is_empty() {
+        return Vec::new();
+    }
+    fn walk(
+        doc: &Document,
+        parent: NodeId,
+        chains: &[Vec<(Combinator, CompoundSelector<'_>)>],
+        out: &mut Vec<NodeId>,
+    ) {
+        for &child in doc.children_of(parent) {
+            if chains.iter().any(|c| matches_chain(doc, child, c)) {
+                out.push(child);
+            }
+            walk(doc, child, chains, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(doc, root, &chains, &mut out);
     out
 }
 
