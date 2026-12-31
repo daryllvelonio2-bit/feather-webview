@@ -6584,12 +6584,10 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     )
     .name(js_string!("get childElementCount"))
     .build();
-    let sheet_getter = FunctionObjectBuilder::new(
-        ctx.realm(),
-        NativeFunction::from_fn_ptr(elem_sheet_get),
-    )
-    .name(js_string!("get sheet"))
-    .build();
+    let sheet_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_sheet_get))
+            .name(js_string!("get sheet"))
+            .build();
     let last_el_getter = FunctionObjectBuilder::new(
         ctx.realm(),
         NativeFunction::from_fn_ptr(elem_last_element_child_get),
@@ -8263,7 +8261,6 @@ fn elem_child_element_count_get(
                 .count()
         })
     })
-    .flatten()
     .unwrap_or(0);
     Ok(JsValue::from(count as i32))
 }
@@ -9317,7 +9314,6 @@ fn elem_sheet_get(
             rel.split_whitespace().any(|t| t == "stylesheet") && !href.trim().is_empty()
         })
     })
-    .flatten()
     .unwrap_or(false);
     if !is_sheet {
         return Ok(JsValue::null());
