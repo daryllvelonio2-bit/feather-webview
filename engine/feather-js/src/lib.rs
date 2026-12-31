@@ -2858,6 +2858,50 @@ const WEB_API_SHIM: &str = r##"
     } catch (_) {}
     return __featherNodeStandIn(id);
   }
+  // HTMLFormElement.elements: controls made available via querySelectorAll
+  // (comma selector) with array indexing, namedItem/item, named lookup and
+  // iteration. Returns a live-ish snapshot per access.
+  g.__featherFormElements = function(form) {
+    var nodes = [];
+    try {
+      if (form && form.querySelectorAll) {
+        var list = form.querySelectorAll("input, select, textarea, button, fieldset, object, output");
+        for (var i = 0; i < list.length; i++) nodes.push(list[i]);
+      }
+    } catch (_) {}
+    var coll = {};
+    for (var j = 0; j < nodes.length; j++) coll[j] = nodes[j];
+    coll.length = nodes.length;
+    coll.item = function(i) { i = Number(i) || 0; return nodes[i] || null; };
+    coll.namedItem = function(name) {
+      name = String(name);
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el && el.getAttribute && el.getAttribute("name") === name) return el;
+      }
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el && el.getAttribute && el.getAttribute("id") === name) return el;
+      }
+      return null;
+    };
+    for (var k = 0; k < nodes.length; k++) {
+      var el = nodes[k];
+      var nm = el && el.getAttribute && el.getAttribute("name");
+      if (nm && !(nm in coll)) coll[nm] = el;
+    }
+    try {
+      coll[Symbol.iterator] = function() {
+        var idx = 0;
+        return { next: function() {
+          return idx < nodes.length
+            ? { value: nodes[idx++], done: false }
+            : { value: undefined, done: true };
+        } };
+      };
+    } catch (_) {}
+    return coll;
+  };
   // chainIds: [targetId, parentId, ..., htmlId] (document excluded).
   // Returns false only when a handler called preventDefault().
   g.__featherDispatchClick = function(chainIds, x, y) {
@@ -6108,6 +6152,12 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     )
     .name(js_string!("set className"))
     .build();
+    let elements_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_elements_get),
+    )
+    .name(js_string!("get elements"))
+    .build();
     // `textContent` is a live accessor (B2 setter leg, D5): the
     // getter reads the bridged document at access time and the
     // setter writes through `set_text_content` (version bump), so
@@ -6430,6 +6480,12 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
         .accessor(
             js_string!("children"),
             Some(children_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("elements"),
+            Some(elements_getter),
             None,
             Attribute::CONFIGURABLE,
         )
@@ -7563,6 +7619,24 @@ fn attrs_get_named_item(
         }
     }
     Ok(JsValue::null())
+}
+
+fn elem_elements_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let global = ctx.global_object();
+    if let Ok(hook) = global.get(js_string!("__featherFormElements"), ctx) {
+        if let Some(func) = hook.as_callable() {
+            return func.call(
+                &JsValue::undefined(),
+                std::slice::from_ref(this),
+                ctx,
+            );
+        }
+    }
+    Ok(JsValue::undefined())
 }
 
 fn elem_owner_document_get(
