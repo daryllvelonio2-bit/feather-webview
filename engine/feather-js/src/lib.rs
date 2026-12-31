@@ -6372,12 +6372,10 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     )
     .name(js_string!("set className"))
     .build();
-    let elements_getter = FunctionObjectBuilder::new(
-        ctx.realm(),
-        NativeFunction::from_fn_ptr(elem_elements_get),
-    )
-    .name(js_string!("get elements"))
-    .build();
+    let elements_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_elements_get))
+            .name(js_string!("get elements"))
+            .build();
     // `textContent` is a live accessor (B2 setter leg, D5): the
     // getter reads the bridged document at access time and the
     // setter writes through `set_text_content` (version bump), so
@@ -7852,11 +7850,7 @@ fn elem_elements_get(
     let global = ctx.global_object();
     if let Ok(hook) = global.get(js_string!("__featherFormElements"), ctx) {
         if let Some(func) = hook.as_callable() {
-            return func.call(
-                &JsValue::undefined(),
-                std::slice::from_ref(this),
-                ctx,
-            );
+            return func.call(&JsValue::undefined(), std::slice::from_ref(this), ctx);
         }
     }
     Ok(JsValue::undefined())
@@ -11417,6 +11411,46 @@ mod tests {
             )
             .expect("eval");
         assert_eq!(res, "\"true:true:false:true:false:3:true:true\"");
+    }
+
+    #[test]
+    fn form_elements_and_lang_reflection() {
+        let mut engine = BoaEngine::new();
+        let mut doc = Document::new();
+        let root = doc.document_node();
+        let html = doc
+            .append_element(root, "html", vec![("lang".into(), "en-US".into())])
+            .expect("html");
+        let body = doc.append_element(html, "body", vec![]).expect("body");
+        let form = doc
+            .append_element(
+                body,
+                "form",
+                vec![("data-mobile-composer".into(), "".into())],
+            )
+            .expect("form");
+        doc.append_element(
+            form,
+            "textarea",
+            vec![("name".into(), "prompt".into())],
+        )
+        .expect("textarea");
+        doc.append_element(
+            form,
+            "button",
+            vec![("id".into(), "send".into())],
+        )
+        .expect("button");
+        engine.bridge().lock().unwrap().set_document(doc);
+        let res = engine
+            .eval(
+                "var f = document.querySelector('[data-mobile-composer]'); \
+                 var e = f.elements; \
+                 [document.documentElement.lang, e.length, e.namedItem('prompt').tagName, \
+                  e.namedItem('send').tagName, e.item(0).tagName, e[0].tagName, e.prompt.tagName, e.namedItem('nope') === null].join(':')",
+            )
+            .expect("eval");
+        assert_eq!(res, "\"en-US:2:TEXTAREA:BUTTON:TEXTAREA:TEXTAREA:TEXTAREA:true\"");
     }
 
     #[test]
