@@ -6335,6 +6335,16 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     )
     .name(js_string!("get firstElementChild"))
     .build();
+    let child_el_count_getter = FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_fn_ptr(elem_child_element_count_get),
+    )
+    .name(js_string!("get childElementCount"))
+    .build();
+    let sheet_getter =
+        FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(elem_sheet_get))
+            .name(js_string!("get sheet"))
+            .build();
     let last_el_getter = FunctionObjectBuilder::new(
         ctx.realm(),
         NativeFunction::from_fn_ptr(elem_last_element_child_get),
@@ -7980,6 +7990,26 @@ fn elem_default_checked_set(
     Ok(JsValue::undefined())
 }
 
+fn elem_child_element_count_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(0));
+    };
+    let count = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            d.children_of(id)
+                .iter()
+                .filter(|&&c| !d.tag_name(c).is_empty())
+                .count()
+        })
+    })
+    .unwrap_or(0);
+    Ok(JsValue::from(count as i32))
+}
+
 fn elem_first_element_child_get(
     this: &JsValue,
     _args: &[JsValue],
@@ -9012,6 +9042,28 @@ fn parse_fragment_into(doc: &mut feather_dom::Document, parent: NodeId, html: &s
         }
     }
     any
+}
+
+fn elem_sheet_get(
+    this: &JsValue,
+    _args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let is_sheet = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            let rel = d.get_attr(id, "rel").unwrap_or("").to_ascii_lowercase();
+            let href = d.get_attr(id, "href").unwrap_or("");
+            rel.split_whitespace().any(|t| t == "stylesheet") && !href.trim().is_empty()
+        })
+    })
+    .unwrap_or(false);
+    if !is_sheet {
+        return Ok(JsValue::null());
+    }
+    Ok(JsValue::from(ObjectInitializer::new(ctx).build()))
 }
 
 fn elem_inner_html_set(
