@@ -17,7 +17,11 @@ RELEASE.md.
   - `.github/workflows/nightly.yml`: the `fuzz` job installs a nightly
     toolchain (`rustup toolchain install nightly --profile minimal`) and
     runs the targets with `RUSTUP_TOOLCHAIN=nightly` (overrides the
-    1.91.0 pin in `rust-toolchain.toml`); cargo-fuzz needs nightly.
+    1.91.0 pin in `rust-toolchain.toml`); cargo-fuzz needs nightly. The
+    cargo-fuzz install now uses `taiki-e/install-action@v2` with
+    `tool: cargo-fuzz` — the old `@cargo-fuzz` tag silently installed
+    nothing (`##[warning]no tool specified`, then `error: no such
+    command: fuzz`).
   - `engine/fuzz/` restored (removed in 7d09e98 with the desktop shell):
     real cargo-fuzz targets replacing the P0 link-only skeletons —
     `html` (`feather_html::Parser::parse_bytes` into `feather_dom::Document`),

@@ -62,7 +62,9 @@ jobs:
       - name: Install nightly toolchain (cargo-fuzz)
         run: rustup toolchain install nightly --profile minimal
       - name: Install cargo-fuzz
-        uses: taiki-e/install-action@cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
       - name: Short fuzz runs (html/css/url)
         working-directory: engine/fuzz
         env:
