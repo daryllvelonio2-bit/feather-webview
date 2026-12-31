@@ -66,9 +66,7 @@ where
     }
     out.push_str(&body);
     if body.contains("Minified Octane error") && body.contains("function ui(){return k!==0") {
-        out.push_str("\ntry{globalThis.__octTrace=[];var __kt0=kt,__at0=At;kt=function(){var p=__kt0();try{globalThis.__octTrace.push({e:\"kt\",p:p,s:(new Error().stack||\"\").split(\"\\n\").slice(1,7).join(\" | \")});if(globalThis.__octTrace.length>40)globalThis.__octTrace.shift();}catch(_){}return p;};At=function(v){try{globalThis.__octTrace.push({e:\"at\",v:v,s:(new Error().stack||\"\").split(\"\\n\").slice(1,7).join(\" | \")});if(globalThis.__octTrace.length>40)globalThis.__octTrace.shift();}catch(_){}return __at0(v);};globalThis.__octDbg=function(){return {k:k,w:!!w,wf:w?w.flags:0,Ge:Ge,h:h,trace:globalThis.__octTrace};};globalThis.__octUi=function(){return ui();};}catch(_){}\n");
-    }
-    out.push_str("\n})();");
+        out.push_str("\ntry{globalThis.__octTrace=[];globalThis.__octSeq=\"\";globalThis.__octKtN=0;globalThis.__octAtN=0;var __kt0=kt,__at0=At;kt=function(){var p=__kt0();try{globalThis.__octKtN++;globalThis.__octSeq=(globalThis.__octSeq+\"k\").slice(-100);var f=(new Error().stack||\"\").split(\"\\n\").slice(1,3).map(function(x){return x.trim().replace(/^at /,\"\").slice(0,52)}).join(\" <- \");globalThis.__octTrace.push(\"k\"+p+\" \"+f);if(globalThis.__octTrace.length>10)globalThis.__octTrace.shift();}catch(_){}return p;};At=function(v){try{globalThis.__octAtN++;globalThis.__octSeq=(globalThis.__octSeq+\"a\").slice(-100);if(v===false){var f=(new Error().stack||\"\").split(\"\\n\").slice(1,3).map(function(x){return x.trim().replace(/^at /,\"\").slice(0,52)}).join(\" <- \");globalThis.__octTrace.push(\"a0 \"+f);if(globalThis.__octTrace.length>10)globalThis.__octTrace.shift();}}catch(_){}return __at0(v);};globalThis.__octDbg=function(){return {k:k,w:!!w,wf:w?w.flags:0,Ge:Ge,h:h,kt:globalThis.__octKtN,at:globalThis.__octAtN};};globalThis.__octUi=function(){return ui();};}catch(_){}\n");    out.push_str("\n})();");
     out
 }
 
