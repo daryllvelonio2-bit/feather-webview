@@ -3060,6 +3060,11 @@ const WEB_API_SHIM: &str = r##"
                 for (var wk in wmap) ltypes.push("win." + wk + "=" + wmap[wk].length);
                 if (g.console && g.console.log) g.console.log("[listeners] " + ltypes.join(" "));
                 try {
+                  var __sr = Object.getOwnPropertyDescriptor(g, "__octaneStreamedRenderer");
+                  var __sv = __sr ? __sr.value : null;
+                  if (g.console && g.console.log) g.console.log("[streamchk] hasProp=" + ("__octaneStreamedRenderer" in g) + " desc=" + (__sr ? Object.keys(__sr).join(",") : "none") + " type=" + (typeof __sv) + " version=" + (__sv ? __sv.version : "?") + " framesArr=" + (__sv ? Array.isArray(__sv.frames) : "?") + " receive=" + (__sv ? typeof __sv.receive : "?") + " earlyCtl=" + (typeof g.__octaneEarlySignalControls));
+                } catch (__se) { if (g.console && g.console.log) g.console.log("[streamchk] ERR " + __se); }
+                try {
                   var afs = g.document.querySelector('body > script[id="__OCTANE_APPLICATION_FRAME__"][type="application/json"]');
                   var hps = g.document.querySelector('body > script[id="__OCTANE_HOME_PROPS__"][type="application/json"]');
                   if (g.console && g.console.log) g.console.log("[jsonboot] af=" + !!afs + " afLen=" + (afs ? (afs.textContent || "").length : -1) + " hp=" + !!hps + " hpLen=" + (hps ? (hps.textContent || "").length : -1) + " bodyScripts=" + g.document.body.querySelectorAll("script").length);
