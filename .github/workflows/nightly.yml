@@ -70,9 +70,14 @@ jobs:
           RUSTUP_TOOLCHAIN: nightly
         run: |
           set -e
+          # The prebuilt cargo-fuzz binary defaults --target to its own build
+          # triple (x86_64-unknown-linux-musl), which ASan cannot use with
+          # static libc; pin the runner's gnu host triple explicitly.
+          host_triple=$(rustc -vV | sed -n 's/^host: //p')
+          echo "fuzz target triple: $host_triple"
           for target in html css url; do
             echo "== fuzz: $target (60s) =="
             # cargo-fuzz looks for `<workspace>/fuzz/Cargo.toml` by default;
             # --fuzz-dir points it at the docs' engine/fuzz target crate.
-            cargo fuzz run --fuzz-dir engine/fuzz "$target" -- -max_total_time=60 -rss_limit_mb=1024 || exit 1
+            cargo fuzz run --fuzz-dir engine/fuzz --target "$host_triple" "$target" -- -max_total_time=60 -rss_limit_mb=1024 || exit 1
           done
