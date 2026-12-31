@@ -35,11 +35,11 @@ where
             "if(o<0)return;",
             "if(o<0){globalThis.__octERbad=(globalThis.__octERbad||0)+1;return;}",
         );
-        let needle = "catch(e){if(t&&typeof e===`object`&&e)try{typeof e.then===`function`&&(e=new j4(e))}catch{}throw b=e,e}";
+        let needle = "catch(e){if(t&&typeof e==`object`&&e)try{typeof e.then==`function`&&(e=new j4(e))}catch{}throw b=e,e}";
         if src_owned.contains(needle) {
             src_owned = src_owned.replace(
                 needle,
-                "catch(e){globalThis.__octRErr=String(e&&e.stack||e);if(t&&typeof e===`object`&&e)try{typeof e.then===`function`&&(e=new j4(e))}catch{}throw b=e,e}",
+                "catch(e){globalThis.__octRErr=String(e&&e.stack||e);if(t&&typeof e==`object`&&e)try{typeof e.then==`function`&&(e=new j4(e))}catch{}throw b=e,e}",
             );
         }
     }

@@ -3084,7 +3084,7 @@ const WEB_API_SHIM: &str = r##"
         var hits = [];
         for (var si = 0; si < sels.length; si++) hits.push(sels[si] + "=" + (tw && tw.closest ? !!tw.closest(sels[si]) : "no"));
         if (g.console && g.console.log) g.console.log("[sel] " + hits.join(" | "));
-        if (g.__octDbg) { try { g.console.log("[octstate] " + JSON.stringify(g.__octDbg()) + " ui=" + (g.__octUi ? g.__octUi() : "?")); g.console.log("[octseq] " + String(g.__octSeq || "")); g.console.log("[octlast] " + JSON.stringify(g.__octTrace || [])); g.console.log("[octer] er=" + g.__octER + " bad=" + g.__octERbad + " re=" + String(g.__octRErr || "").slice(0, 400)); } catch (oe) { g.console.log("[octstateERR] " + oe); } }
+        if (g.__octDbg) { try { g.console.log("[octstate] " + JSON.stringify(g.__octDbg()) + " ui=" + (g.__octUi ? g.__octUi() : "?")); g.console.log("[octseq] " + String(g.__octSeq || "")); g.console.log("[octlast] " + JSON.stringify(g.__octTrace || [])); g.console.log("[octer] er=" + g.__octER + " bad=" + g.__octERbad); g.console.log("[octerr] " + String(g.__octRErr || "").slice(0, 1100)); } catch (oe) { g.console.log("[octstateERR] " + oe); } }
       } catch (be) { if (g.console && g.console.log) g.console.log("[btnERR] " + be); }
     } catch (_) {}
     function __diagRunType(tname) {
