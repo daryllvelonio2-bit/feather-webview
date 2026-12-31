@@ -1,9 +1,8 @@
-<!doctype html><html><body><h1>probe</h1><script>
-console.log('[probe] start');
-var p=Promise.resolve(1); p.status='ok'; console.log('[probe] expando='+p.status+' has='+Object.prototype.hasOwnProperty.call(p,'status'));
-var resolveP; var q=new Promise(function(r){resolveP=r}); q.status='pending';
-q.then(function(){console.log('[probe] q resolved cb status='+q.status)});
-q.status='pending2'; console.log('[probe] afterAttach status='+q.status);
-setTimeout(function(){console.log('[probe] resolving');resolveP(7);console.log('[probe] postResolveSync status='+q.status)},300);
-setTimeout(function(){console.log('[probe] later status='+q.status)},800);
+<!doctype html><html><body><template id=t></template><script>
+fetch('https://cdn.jsdelivr.net/gh/daryllvelonio2-bit/feather-webview@ef997dca07951c274638ddda5077a326c7ae4433/ds.svg').then(r=>r.text()).then(x=>{
+ var a=document.getElementById('t');a.innerHTML=x;var c=a.content,o=c.firstElementChild;
+ var ids=['lightweight-ds-button-send'];
+ var miss=ids.filter(id=>!(o&&o.querySelector('symbol[id="'+id+'"]')));
+ console.log('[v] '+JSON.stringify({ce:c.childElementCount,local:o&&o.localName,id:o&&o.id,want:'lightweight-ds-button',miss:miss,href:o&&o.getAttribute('href'),xlen:x.length,first:x.slice(0,50)}));
+}).catch(e=>console.log('[verr] '+e+' '+(e&&e.stack)));
 </script></body></html>
