@@ -1,0 +1,8 @@
+<!doctype html><html><body><template id=t></template><script>
+fetch('https://daryllvelonio2-bit.github.io/feather-webview/sidebar.svg?v=1').then(r=>r.text()).then(x=>{
+ var a=document.getElementById('t');a.innerHTML=x;var c=a.content,o=c.firstElementChild;
+ var raw=(x.match(/<symbol/g)||[]).length, dom=c.querySelectorAll('symbol').length;
+ var first=o&&o.querySelector('symbol[id="lightweight-sidebar-settings-regular"]');
+ console.log('[w] '+JSON.stringify({ce:c.childElementCount,local:o&&o.localName,id:o&&o.id,xlen:x.length,raw:raw,dom:dom,first:!!first,firstLocal:first&&first.localName,firstId:first&&first.id}));
+}).catch(e=>console.log('[werr] '+e+' '+(e&&e.stack)));
+</script></body></html>
