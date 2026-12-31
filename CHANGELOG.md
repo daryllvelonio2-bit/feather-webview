@@ -37,7 +37,7 @@ RELEASE.md.
     (SECURITY §4, TEST-STRATEGY §2). Crate stays workspace-excluded and
     is built only by nightly `fuzz`.
   - **Fuzz-found CSS panics fixed (X4/F1 bug):** on its first real runs
-    the `css` target crashed twice and both are fixed with regression
+    the `css` target crashed three times and all are fixed with regression
     corpus entries under `engine/tests/corpus/fuzz/css/` replayed every
     PR:
     1. bytes `40 ff 40 0a 7b` (lossy `@\u{FFFD}@\n{`): an at-rule block
@@ -51,8 +51,14 @@ RELEASE.md.
        ASCII prefix slices were replaced by byte-wise
        `strip_ascii_case_insensitive_prefix`/`_suffix` (also `calc(`),
        and `parse_color` rejects non-ASCII hex before slicing.
-    Regression tests: `fuzz_regression_unclosed_at_rule_block_at_eof` and
-    `fuzz_regression_non_ascii_at_rule_prelude` in
+    3. bytes `40 27 a4 ad ad` + 11×`5c` (lossy `@'` + 3×U+FFFD + 11
+       backslashes, unterminated string): `skip_css_string` advanced
+       `i += 2` past EOF on the trailing backslash and returned len + 1,
+       so `&css[start..i]` panicked (index 23 out of bounds for len 22).
+       Escape advance is now clamped to `bytes.len()`.
+    Regression tests: `fuzz_regression_unclosed_at_rule_block_at_eof`,
+    `fuzz_regression_non_ascii_at_rule_prelude`, and
+    `fuzz_regression_unterminated_string_trailing_backslash` in
     `engine/feather-css/src/lib.rs`.
 ### Added
 - **X3/C3-F3 borrowed top-host + pre-sized cookie join leg (lane 57, lane57-perf-usability, IN_PROGRESS — pending CI, E-055):**

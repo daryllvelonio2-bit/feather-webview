@@ -2313,7 +2313,11 @@ fn skip_css_string(bytes: &[u8], mut i: usize) -> usize {
     i += 1;
     while i < bytes.len() {
         if bytes[i] == b'\\' {
-            i += 2;
+            // Escape consumes the next byte, clamped at EOF so the returned
+            // index never exceeds `bytes.len()` (fuzz regression, X4: an
+            // unterminated string ending in `\` returned len + 1 and the
+            // caller sliced `&css[start..i]` out of bounds).
+            i = (i + 2).min(bytes.len());
             continue;
         }
         if bytes[i] == quote {
@@ -6767,6 +6771,28 @@ mod tests {
         assert_eq!(strip_ascii_case_insensitive_suffix("a\u{00e9}", "x"), None);
         assert_eq!(parse_color("#ab\u{00e9}"), None);
         assert_eq!(parse_color("#\u{00e9}a"), None);
+    }
+
+    #[test]
+    fn fuzz_regression_unterminated_string_trailing_backslash() {
+        // Fuzz regression corpus entry (X4, cargo-fuzz nightly `css` target,
+        // job 163751251067): raw bytes 40 27 a4 ad ad + 11×5c → lossy
+        // "@'\u{FFFD}\u{FFFD}\u{FFFD}" + 11 backslashes with no closing quote.
+        // skip_css_string advanced `i += 2` past EOF on the final backslash
+        // and returned len + 1, so `&css[start..i]` panicked (index 23 of 22).
+        let text = include_str!(
+            "../../tests/corpus/fuzz/css/crash-9c880404c3288bbac3f60cbcbbb95505d340360f.txt"
+        )
+        .trim_end_matches('\n');
+        assert!(text.starts_with("@'\u{FFFD}\u{FFFD}\u{FFFD}"));
+        assert!(text.ends_with(&"\\".repeat(11)));
+        let sheet = parse_stylesheet(text, 360);
+        assert!(sheet.rules.is_empty());
+        // Unterminated escaped strings in both at-rule preludes and
+        // selectors must also stay in bounds.
+        let _ = parse_stylesheet("@media \"unterminated\\", 360);
+        let _ = parse_stylesheet("a[title=\"x\\", 360);
+        let _ = parse_stylesheet("@x \"\\", 360);
     }
 
     #[test]
