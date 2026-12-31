@@ -1,0 +1,8 @@
+<!doctype html><html><body><script>
+var p=Promise.resolve(7);p.status='pending';p.value=9;
+var q=new Promise(function(r){r(3)});q.status='pending';
+console.log('[e1] '+JSON.stringify({ps:p.status,pv:p.value,qs:q.status,own:Object.keys(p)}));
+var w=new WeakSet();w.add(p);console.log('[e2] '+JSON.stringify({has:w.has(p),ext:Object.isExtensible(p)}));
+p.then(function(v){console.log('[e3] then='+v+' status='+p.status)});
+setTimeout(function(){q.then(function(v){console.log('[e4] qthen='+v+' status='+q.status)})},10);
+</script></body></html>
