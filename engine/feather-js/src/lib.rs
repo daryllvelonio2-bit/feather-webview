@@ -2702,6 +2702,29 @@ const WEB_API_SHIM: &str = r##"
       } catch (_) {}
     }
   }
+  if (g.Node && g.Node.prototype) {
+    var _nodeProtoMethods = ["compareDocumentPosition", "contains"];
+    for (var _nm = 0; _nm < _nodeProtoMethods.length; _nm++) {
+      try {
+        (function(name) {
+          if (Object.prototype.hasOwnProperty.call(g.Node.prototype, name)) return;
+          var method = function(arg) {
+            try {
+              var d = Object.getOwnPropertyDescriptor(this, name);
+              if (d && typeof d.value === "function" && d.value !== method) return d.value.call(this, arg);
+            } catch (_) {}
+            return name === "contains" ? false : 0;
+          };
+          Object.defineProperty(g.Node.prototype, name, {
+            configurable: true,
+            enumerable: false,
+            writable: true,
+            value: method
+          });
+        })(_nodeProtoMethods[_nm]);
+      } catch (_) {}
+    }
+  }
   var _htmlProtoMap = {
     input: "HTMLInputElement", button: "HTMLButtonElement",
     a: "HTMLAnchorElement", img: "HTMLImageElement", div: "HTMLDivElement",
