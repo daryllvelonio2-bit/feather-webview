@@ -3448,6 +3448,9 @@ const WEB_API_SHIM: &str = r##"
       if (out.indexOf("else try{GT()}catch(e){if(Yw===0)throw e;(Xw??=[]).push(e)}") >= 0) {
         out = out.replace("else try{GT()}catch(e){if(Yw===0)throw e;(Xw??=[]).push(e)}", "else try{GT()}catch(e){try{console.log('[ATerr] Yw='+Yw+' e='+String(e)+' stk='+String(e&&e.stack).slice(0,500))}catch(_){}if(Yw===0)throw e;(Xw??=[]).push(e)}");
       }
+      if (out.indexOf("function sa(e,t){me&&w&&I(e,w,E),Ot()&&Dt(e.nativeReadSource(t),e.revision)}") >= 0) {
+        out = out.replace("function sa(e,t){me&&w&&I(e,w,E),Ot()&&Dt(e.nativeReadSource(t),e.revision)}", "function sa(e,t){try{console.log('[sigSa] e='+String(e)+' t='+String(t)+' hasNRS='+(e&&typeof e.nativeReadSource)+' keys='+(e&&typeof e==='object'?Object.keys(e).slice(0,8).join(','):'')+' stk='+String((new Error()).stack).slice(0,400))}catch(_){}me&&w&&I(e,w,E),Ot()&&Dt(e.nativeReadSource(t),e.revision)}");
+      }
       if (out.indexOf("this.name=`DeferredHydrationSuspension`") >= 0) {
         out = out.replace("this.name=`DeferredHydrationSuspension`", "this.name=`DeferredHydrationSuspension`;try{console.log('[LO] type='+Object.prototype.toString.call(e)+' ctor='+(e&&e.constructor&&e.constructor.name)+' status='+(e&&e.status)+' keys='+(e?Object.keys(e).join(','):'')+' str='+String(e).slice(0,120)+' stk='+String((new Error()).stack).slice(0,700))}catch(_){}");
       }
