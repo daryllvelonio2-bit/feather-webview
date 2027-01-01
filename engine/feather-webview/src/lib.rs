@@ -2500,7 +2500,12 @@ pub struct WebView {
 
 /// Topmost laid-out box containing the page-space point, honoring
 /// transforms, overflow clips, visibility and z-index paint order.
-fn hit_test(layout: &feather_layout::Layout, px: f32, py: f32) -> Option<feather_dom::NodeId> {
+fn hit_test(
+    layout: &feather_layout::Layout,
+    px: f32,
+    py: f32,
+    styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+) -> Option<feather_dom::NodeId> {
     #[allow(clippy::too_many_arguments)]
     fn walk(
         bx: &feather_layout::LayoutBox,
@@ -2511,6 +2516,7 @@ fn hit_test(layout: &feather_layout::Layout, px: f32, py: f32) -> Option<feather
         depth: u32,
         order: &mut u32,
         clips: &mut Vec<(feather_css::Affine2, feather_layout::Rect)>,
+        styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
         best: &mut Option<(i32, u32, u32, feather_dom::NodeId)>,
     ) {
         let total = parent.mul(bx.transform);
@@ -2526,6 +2532,9 @@ fn hit_test(layout: &feather_layout::Layout, px: f32, py: f32) -> Option<feather
         let this_order = *order;
         *order += 1;
         if bx.visible
+            && !styles
+                .get(&bx.node)
+                .is_some_and(|st| st.pointer_events_none)
             && lx >= r.x
             && lx < r.x + r.width
             && ly >= r.y
@@ -2548,7 +2557,7 @@ fn hit_test(layout: &feather_layout::Layout, px: f32, py: f32) -> Option<feather
             clips.push((inv, r));
         }
         for child in &bx.children {
-            walk(child, px, py, total, z, depth + 1, order, clips, best);
+            walk(child, px, py, total, z, depth + 1, order, clips, styles, best);
         }
         if clipped {
             clips.pop();
@@ -2566,6 +2575,7 @@ fn hit_test(layout: &feather_layout::Layout, px: f32, py: f32) -> Option<feather
         0,
         &mut order,
         &mut clips,
+        styles,
         &mut best,
     );
     best.map(|(_, _, _, node)| node)
@@ -5101,7 +5111,7 @@ impl WebView {
         let best_node = {
             let guard = self.linked_layout.borrow();
             let lay = guard.as_ref()?;
-            hit_test(lay, page_x, page_y)?
+            hit_test(lay, page_x, page_y, &self.styles)?
         };
         let mut node = best_node;
         loop {
@@ -5137,7 +5147,7 @@ impl WebView {
         let mut target = {
             let guard = self.linked_layout.borrow();
             let lay = guard.as_ref()?;
-            hit_test(lay, page_x, page_y)?
+            hit_test(lay, page_x, page_y, &self.styles)?
         };
         // Layout boxes can belong to text nodes; DOM events target the
         // nearest element so React delegation finds its fiber.

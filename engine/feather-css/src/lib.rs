@@ -1101,6 +1101,8 @@ pub struct ComputedStyle {
     pub text_align: String,
     /// `visibility`: visible/hidden.
     pub visibility: String,
+    /// `pointer-events: none` suppresses hit-testing on this element.
+    pub pointer_events_none: bool,
     /// `white-space` (normalized keyword; default `normal`).
     pub white_space: String,
     /// `width`.
@@ -1319,6 +1321,7 @@ impl Default for ComputedStyle {
             line_height: 1.2,
             text_align: "left".to_string(),
             visibility: "visible".to_string(),
+            pointer_events_none: false,
             white_space: "normal".to_string(),
             width: Length::Auto,
             height: Length::Auto,
@@ -4804,6 +4807,9 @@ fn apply_declaration(
                 style.visibility = "hidden".to_string();
             }
         }
+        "pointer-events" => {
+            style.pointer_events_none = kw_eq(value, "none");
+        }
         "white-space" => {
             let v = value.trim().to_ascii_lowercase();
             if matches!(
@@ -6114,6 +6120,7 @@ fn compute_styles_inner(
             style.line_height = parent.line_height;
             style.text_align = parent.text_align.clone();
             style.visibility = parent.visibility.clone();
+            style.pointer_events_none = parent.pointer_events_none;
             style.white_space = parent.white_space.clone();
             style.direction = parent.direction;
             style.underline = parent.underline;
