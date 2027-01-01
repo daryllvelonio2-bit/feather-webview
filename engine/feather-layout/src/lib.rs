@@ -2536,7 +2536,15 @@ fn layout_grid(
         let st = styles.get(&cid);
         let mut span = st.and_then(|s| s.grid_column_span).map(|n| n.max(1) as usize).unwrap_or(1);
         let mut start_line = st.and_then(|s| s.grid_column_start);
-        if let (Some(s), Some(e)) = (
+        let area_name = st.and_then(|s| s.grid_column_start_name.as_deref().or(s.grid_column_end_name.as_deref()));
+        if let Some(area) = area_name.and_then(|name| {
+            parent_style.grid_template_areas.iter().find(|a| a.name.eq_ignore_ascii_case(name))
+        }) {
+            let s_idx = area.col_start.min(cols - 1);
+            let e_idx = area.col_end.max(s_idx + 1).min(cols);
+            span = e_idx - s_idx;
+            start_line = Some(s_idx as i32 + 1);
+        } else if let (Some(s), Some(e)) = (
             st.and_then(|s| s.grid_column_start),
             st.and_then(|s| s.grid_column_end),
         ) {

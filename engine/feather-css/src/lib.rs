@@ -1071,6 +1071,16 @@ impl Display {
     }
 }
 
+/// One named grid area parsed from `grid-template-areas`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridArea {
+    pub name: String,
+    pub col_start: usize,
+    pub col_end: usize,
+    pub row_start: usize,
+    pub row_end: usize,
+}
+
 /// Computed style for one element (DATA-MODEL §2, P0 subset).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
@@ -1215,6 +1225,11 @@ pub struct ComputedStyle {
     pub grid_column_end: Option<i32>,
     /// `grid-column: span N` item span.
     pub grid_column_span: Option<i32>,
+    /// Named `grid-column-start` / `grid-column-end` (area refs).
+    pub grid_column_start_name: Option<String>,
+    pub grid_column_end_name: Option<String>,
+    /// Parsed `grid-template-areas` rectangles.
+    pub grid_template_areas: Vec<GridArea>,
     /// CSS `aspect-ratio` (`width / height`), if explicitly set.
     pub aspect_ratio: Option<f32>,
 }
@@ -1385,6 +1400,9 @@ impl Default for ComputedStyle {
             grid_column_start: None,
             grid_column_end: None,
             grid_column_span: None,
+            grid_column_start_name: None,
+            grid_column_end_name: None,
+            grid_template_areas: Vec::new(),
             aspect_ratio: None,
         }
     }
@@ -4515,6 +4533,57 @@ fn parse_grid_line_token(tok: &str) -> (Option<i32>, Option<i32>) {
     (line, None)
 }
 
+fn parse_grid_areas(value: &str) -> Vec<GridArea> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut i = 0usize;
+    let bytes = value.as_bytes();
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i] != b'"' && bytes[i] != b'\'' {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let quote = bytes[i];
+        i += 1;
+        let start = i;
+        while i < bytes.len() && bytes[i] != quote {
+            i += 1;
+        }
+        let row_str = &value[start..i];
+        if i < bytes.len() {
+            i += 1;
+        }
+        let toks: Vec<String> = row_str.split_whitespace().map(|t| t.to_string()).collect();
+        if !toks.is_empty() {
+            rows.push(toks);
+        }
+    }
+    let mut out: Vec<GridArea> = Vec::new();
+    for (r, cols) in rows.iter().enumerate() {
+        for (c, name) in cols.iter().enumerate() {
+            if name.chars().all(|ch| ch == '.') {
+                continue;
+            }
+            if let Some(area) = out.iter_mut().find(|a| a.name == *name) {
+                area.col_start = area.col_start.min(c);
+                area.col_end = area.col_end.max(c + 1);
+                area.row_start = area.row_start.min(r);
+                area.row_end = area.row_end.max(r + 1);
+            } else {
+                out.push(GridArea {
+                    name: name.clone(),
+                    col_start: c,
+                    col_end: c + 1,
+                    row_start: r,
+                    row_end: r + 1,
+                });
+            }
+        }
+    }
+    out
+}
+
 fn parse_grid_tracks(value: &str) -> Vec<GridTrack> {
     let v = value.trim();
     if v.is_empty() || kw_eq(v, "none") {
@@ -5152,13 +5221,13 @@ fn apply_declaration(
             let v = value.trim();
             let (a, b) = v.split_once('/').map(|(a, b)| (a.trim(), Some(b.trim()))).unwrap_or((v, None));
             let (al, asp) = parse_grid_line_token(a);
-            if let Some(line) = al { style.grid_column_start = Some(line); }
+            if let Some(line) = al { style.grid_column_start = Some(line); style.grid_column_start_name = None; }
             if let Some(span) = asp { style.grid_column_span = Some(span); }
             if let Some(bs) = b {
                 let (bl, bsp) = parse_grid_line_token(bs);
                 if let Some(line) = bl {
-                    if style.grid_column_start.is_some() { style.grid_column_end = Some(line); }
-                    else { style.grid_column_start = Some(line); }
+                    if style.grid_column_start.is_some() { style.grid_column_end = Some(line); style.grid_column_end_name = None; }
+                    else { style.grid_column_start = Some(line); style.grid_column_start_name = None; }
                 }
                 if let Some(span) = bsp { style.grid_column_span = Some(span); }
             }
@@ -5167,15 +5236,39 @@ fn apply_declaration(
             let (line, span) = parse_grid_line_token(value);
             if line.is_some() || span.is_some() {
                 style.grid_column_start = line;
+                style.grid_column_start_name = None;
                 if span.is_some() { style.grid_column_span = span; }
+            } else {
+                let name = value.trim().to_ascii_lowercase();
+                if !name.is_empty() && name != "auto" {
+                    style.grid_column_start_name = Some(name);
+                    style.grid_column_start = None;
+                }
             }
         }
         "grid-column-end" => {
             let (line, span) = parse_grid_line_token(value);
             if line.is_some() || span.is_some() {
                 style.grid_column_end = line;
+                style.grid_column_end_name = None;
                 if span.is_some() { style.grid_column_span = span; }
+            } else {
+                let name = value.trim().to_ascii_lowercase();
+                if !name.is_empty() && name != "auto" {
+                    style.grid_column_end_name = Some(name);
+                    style.grid_column_end = None;
+                }
             }
+        }
+        "grid-area" => {
+            let name = value.split('/').next().unwrap_or("").trim().to_ascii_lowercase();
+            if !name.is_empty() && name != "auto" && !name.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-') {
+                style.grid_column_start_name = Some(name.clone());
+                style.grid_column_end_name = Some(name);
+            }
+        }
+        "grid-template-areas" => {
+            style.grid_template_areas = parse_grid_areas(value);
         }
         "aspect-ratio" => {
             let v = value.trim();
