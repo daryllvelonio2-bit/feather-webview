@@ -6673,6 +6673,18 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             Attribute::CONFIGURABLE,
         )
         .accessor(
+            js_string!("childElementCount"),
+            Some(child_el_count_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
+            js_string!("sheet"),
+            Some(sheet_getter),
+            None,
+            Attribute::CONFIGURABLE,
+        )
+        .accessor(
             js_string!("lastElementChild"),
             Some(last_el_getter),
             None,
