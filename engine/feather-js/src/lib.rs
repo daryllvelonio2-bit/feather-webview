@@ -3103,11 +3103,62 @@ const WEB_API_SHIM: &str = r##"
     try { el.textContent = value; } catch (_) { return false; }
     return true;
   };
+  g.__featherDispatchFocus = function(chainIds, type) {
+    var pathIds = [];
+    for (var fi = 0; fi < chainIds.length; fi++) pathIds.push(chainIds[fi]);
+    if (!pathIds.length) return true;
+    var fstopped = false;
+    var fev = {
+      type: type,
+      bubbles: type === "focusin",
+      cancelable: false,
+      isTrusted: true,
+      target: __featherEnsureWrapper(pathIds[0]),
+      srcElement: null,
+      currentTarget: null,
+      relatedTarget: null,
+      defaultPrevented: false,
+      preventDefault: function() { this.defaultPrevented = true; },
+      stopPropagation: function() { fstopped = true; },
+      stopImmediatePropagation: function() { fstopped = true; this.__featherStopImmediate = true; }
+    };
+    fev.srcElement = fev.target;
+    if (type === "focus" || type === "focusin") g.__featherActiveElement = fev.target;
+    if (type === "focus") {
+      fev.currentTarget = fev.target;
+      __featherInvokeBucket("el:" + pathIds[0], fev);
+      return !fev.defaultPrevented;
+    }
+    for (var fj = 0; fj < pathIds.length; fj++) {
+      if (fstopped) break;
+      fev.currentTarget = __featherEnsureWrapper(pathIds[fj]);
+      __featherInvokeBucket("el:" + pathIds[fj], fev);
+    }
+    if (!fstopped && g.document) {
+      fev.currentTarget = g.document;
+      __featherInvokeBucket("document", fev);
+    }
+    if (!fstopped) {
+      fev.currentTarget = g;
+      __featherInvokeBucket("window", fev);
+    }
+    return !fev.defaultPrevented;
+  };
   g.__featherDispatchInput = function(chainIds, value) {
     var pathIds = [];
     var i;
     for (i = 0; i < chainIds.length; i++) pathIds.push(chainIds[i]);
     var stopped = false;
+    var inputTarget = pathIds.length ? __featherEnsureWrapper(pathIds[0]) : null;
+    if (inputTarget) {
+      try {
+        var inputTag = String(inputTarget.tagName || "").toUpperCase();
+        if (inputTag === "TEXTAREA" || inputTag === "INPUT") {
+          inputTarget.setAttribute("value", value);
+          if (inputTag === "TEXTAREA") inputTarget.textContent = value;
+        }
+      } catch (_) {}
+    }
     var ev = {
       type: "input",
       bubbles: true,
@@ -3137,20 +3188,27 @@ const WEB_API_SHIM: &str = r##"
     try {
       if (g.InputEvent && g.InputEvent.prototype) Object.setPrototypeOf(ev, g.InputEvent.prototype);
     } catch (_) {}
-    for (i = 0; i < pathIds.length; i++) {
-      if (stopped) break;
-      ev.currentTarget = __featherEnsureWrapper(pathIds[i]);
-      __featherInvokeBucket("el:" + pathIds[i], ev);
+    var inputTypes = ["beforeinput", "input", "change"];
+    for (var it = 0; it < inputTypes.length; it++) {
+      ev.type = inputTypes[it];
+      stopped = false;
+      ev.__featherStopImmediate = false;
+      ev.defaultPrevented = false;
+      for (i = 0; i < pathIds.length; i++) {
+        if (stopped) break;
+        ev.currentTarget = __featherEnsureWrapper(pathIds[i]);
+        __featherInvokeBucket("el:" + pathIds[i], ev);
+      }
+      if (!stopped && g.document) {
+        ev.currentTarget = g.document;
+        __featherInvokeBucket("document", ev);
+      }
+      if (!stopped) {
+        ev.currentTarget = g;
+        __featherInvokeBucket("window", ev);
+      }
+      ev.currentTarget = null;
     }
-    if (!stopped && g.document) {
-      ev.currentTarget = g.document;
-      __featherInvokeBucket("document", ev);
-    }
-    if (!stopped) {
-      ev.currentTarget = g;
-      __featherInvokeBucket("window", ev);
-    }
-    ev.currentTarget = null;
     return !ev.defaultPrevented;
   };
   g.addEventListener = function(t, fn) { g.__featherAddListener("window", t, fn); };
@@ -3160,6 +3218,7 @@ const WEB_API_SHIM: &str = r##"
     g.document.addEventListener = function(t, fn) { g.__featherAddListener("document", t, fn); };
     g.document.removeEventListener = function(t, fn) { g.__featherRemoveListener("document", t, fn); };
     g.document.dispatchEvent = function(evt) { return g.__featherDispatchEvent("document", evt); };
+    if (!("oninput" in g.document)) g.document.oninput = null;
     g.document.readyState = "loading";
   }
   g.__featherDispatchLifecycle = function() {
@@ -3846,7 +3905,7 @@ const WEB_API_SHIM: &str = r##"
       if (g.document.activeElement === undefined) {
         try {
           Object.defineProperty(g.document, "activeElement", {
-            get: function() { return g.document.body || null; },
+            get: function() { return g.__featherActiveElement || g.document.body || null; },
             configurable: true
           });
         } catch (_) {}
@@ -8097,9 +8156,6 @@ fn elem_value_get(
                 scan_opts(d, id, &mut first_opt, &mut selected_opt);
                 return selected_opt.or(first_opt).unwrap_or_default();
             }
-            if tag.eq_ignore_ascii_case("textarea") {
-                return d.text_content(id);
-            }
             String::new()
         })
     })
@@ -8116,7 +8172,15 @@ fn elem_value_set(
         return Ok(JsValue::undefined());
     };
     let value = arg_dom_string(args, 0, ctx);
-    let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, "value", &value)));
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            if d.tag_name(id).eq_ignore_ascii_case("textarea") {
+                d.set_text_content(id, &value);
+            } else {
+                d.set_attr(id, "value", &value);
+            }
+        })
+    });
     Ok(JsValue::undefined())
 }
 

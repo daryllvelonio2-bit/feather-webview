@@ -5155,10 +5155,23 @@ impl WebView {
         let scale = self.present_scale();
         let page_x = x / scale;
         let page_y = y / scale + self.scroll_y;
-        let mut target = {
+        let hit = {
             let guard = self.linked_layout.borrow();
             let lay = guard.as_ref()?;
-            hit_test(lay, page_x, page_y, &self.styles)?
+            hit_test(lay, page_x, page_y, &self.styles)
+        };
+        let mut target = match hit {
+            Some(id) => id,
+            None => {
+                let doc_node = self.document.document_node();
+                let html = *self.document.children_of(doc_node).first()?;
+                self.document
+                    .children_of(html)
+                    .iter()
+                    .copied()
+                    .find(|&id| self.document.tag_name(id).eq_ignore_ascii_case("body"))
+                    .unwrap_or(html)
+            }
         };
         // Layout boxes can belong to text nodes; DOM events target the
         // nearest element so React delegation finds its fiber.
@@ -5256,7 +5269,21 @@ impl WebView {
                 tag.to_ascii_lowercase().as_str(),
                 "button" | "a" | "input" | "textarea" | "select"
             );
-            if !skip {
+            let mut in_form = false;
+            let mut anc = self.document.parent_of(target);
+            let mut hops = 0u32;
+            while let Some(id) = anc {
+                if self.document.tag_name(id).eq_ignore_ascii_case("form") {
+                    in_form = true;
+                    break;
+                }
+                hops += 1;
+                if hops > 32 {
+                    break;
+                }
+                anc = self.document.parent_of(id);
+            }
+            if !skip && in_form {
                 fn first_editable(
                     doc: &feather_dom::Document,
                     styles: &std::collections::HashMap<
@@ -5328,7 +5355,12 @@ impl WebView {
                 .or_else(|| self.document.get_attr(id, "name"))
                 .unwrap_or("Text")
                 .to_owned();
-            return Some((label, self.document.text_content(id), false));
+            let value = self
+                .document
+                .get_attr(id, "value")
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.document.text_content(id));
+            return Some((label, value, false));
         }
         if tag.eq_ignore_ascii_case("input") {
             let ty = self.document.get_attr(id, "type").unwrap_or("text");
@@ -5398,13 +5430,28 @@ impl WebView {
             );
             return self.eval(&script).is_ok();
         }
-        let ok = if tag.eq_ignore_ascii_case("textarea") {
-            self.document.set_text_content(id, value)
-        } else if tag.eq_ignore_ascii_case("input") {
-            self.document.set_attr(id, "value", value)
-        } else {
-            false
-        };
+        if !tag.eq_ignore_ascii_case("textarea") && !tag.eq_ignore_ascii_case("input") {
+            return false;
+        }
+        let mut chain: Vec<feather_dom::NodeId> = Vec::new();
+        let mut cur = Some(id);
+        while let Some(nid) = cur {
+            if nid == self.document.document_node() || chain.len() > 64 {
+                break;
+            }
+            chain.push(nid);
+            cur = self.document.parent_of(nid);
+        }
+        let ids = chain
+            .iter()
+            .map(|nid| nid.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let json = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned());
+        let script = format!(
+            "globalThis.__featherDispatchInput && __featherDispatchInput([{ids}], {json});"
+        );
+        let ok = self.eval(&script).is_ok();
         if ok {
             self.linked_layout.get_mut().take();
         }

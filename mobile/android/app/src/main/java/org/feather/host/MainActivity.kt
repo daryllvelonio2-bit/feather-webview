@@ -91,7 +91,8 @@ class MainActivity : Activity() {
     private val pumpHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val postLoadPumpDelaysMs = longArrayOf(
         80L, 180L, 320L, 500L, 750L, 1050L, 1400L, 1850L, 2400L, 3100L, 4000L, 5200L,
-        6800L, 8800L, 11500L, 15000L, 19500L
+        6800L, 8800L, 11500L, 15000L, 19500L, 26000L, 34000L, 45000L, 60000L, 80000L,
+        105000L, 135000L, 170000L
     )
 
     private val postTapPumpDelaysMs = longArrayOf(16L, 48L, 120L, 260L, 500L, 900L, 1400L, 2000L, 2800L, 3800L)
@@ -1793,10 +1794,12 @@ class MainActivity : Activity() {
             .setView(edit)
             .setPositiveButton("Done") { _, _ ->
                 val value = edit.text.toString()
-                synchronized(tab.engineLock) {
-                    if (!tab.destroyed) nativeSetFocusedInput(tab.handle, value)
+                engineExec.execute {
+                    synchronized(tab.engineLock) {
+                        if (!tab.destroyed) nativeSetFocusedInput(tab.handle, value)
+                    }
+                    runOnUiThread { if (!tab.destroyed) render() }
                 }
-                render()
             }
             .setNegativeButton("Cancel", null)
             .show()
