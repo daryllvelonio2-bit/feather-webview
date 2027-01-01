@@ -1750,6 +1750,10 @@ class MainActivity : Activity() {
                             if (tab.destroyed) return@execute
                             url = nativeTapAt(tab.handle, sx, sy)
                             inputInfo = if (url.isNullOrBlank()) nativeFocusedInput(tab.handle) else null
+                            try {
+                                val diag = "URL=" + (nativeCurrentUrl(tab.handle) ?: "") + "\nTAPURL=" + (url ?: "") + "\nINPUT=" + (inputInfo ?: "") + "\nCONSOLE=\n" + (nativeDebugDump(tab.handle, "console") ?: "")
+                                java.io.File(filesDir, "evt.txt").writeText(diag)
+                            } catch (_: Exception) {}
                         }
                         runOnUiThread {
                             if (tab.destroyed) return@runOnUiThread
@@ -1764,6 +1768,16 @@ class MainActivity : Activity() {
                                 if (!inputInfo.isNullOrBlank()) {
                                     showPageInputDialog(tab, inputInfo)
                                 }
+                                pumpHandler.postDelayed({
+                                    engineExec.execute {
+                                        synchronized(tab.engineLock) {
+                                            if (!tab.destroyed) {
+                                                val dom = "\nFORM=\n" + (nativeDebugDump(tab.handle, "tag:form") ?: "") + "\nTEXTAREA=\n" + (nativeDebugDump(tab.handle, "tag:textarea") ?: "") + "\nCE=\n" + (nativeDebugDump(tab.handle, "text:Message") ?: "")
+                                                try { java.io.File(filesDir, "dom.txt").writeText(dom) } catch (_: Exception) {}
+                                            }
+                                        }
+                                    }
+                                }, 2500L)
                             }
                         }
                     }
