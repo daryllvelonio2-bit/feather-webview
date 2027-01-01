@@ -1071,8 +1071,6 @@ impl Display {
     }
 }
 
-/// Computed style for one element (DATA-MODEL §2, P0 subset).
-#[derive(Debug, Clone, PartialEq)]
 /// One named grid area parsed from `grid-template-areas`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridArea {
@@ -1083,6 +1081,8 @@ pub struct GridArea {
     pub row_end: usize,
 }
 
+/// Computed style for one element (DATA-MODEL §2, P0 subset).
+#[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
     /// `display`.
     pub display: Display,
