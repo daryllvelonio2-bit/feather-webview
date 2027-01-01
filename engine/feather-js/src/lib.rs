@@ -3438,6 +3438,10 @@ const WEB_API_SHIM: &str = r##"
   g.__featherDiagPatchModule = function(src) {
     var out = String(src || "");
     try {
+      if (out.indexOf("catch(n){throw t&&M&&e.serverPreserved&&!e.hydrated&&M4(n)?new LO(n.thenable):n}") >= 0) {
+        var jlRepl = "catch(n){try{console.log('[jlCatch] load='+String(e.props&&e.props.__load).slice(0,120)+' ctor='+(n&&n.constructor&&n.constructor.name)+' susp='+M4(n)+' sp='+e.serverPreserved+' hyd='+e.hydrated+' st='+(n&&n.thenable&&n.thenable.status)+' str='+String(n).slice(0,150))}catch(_){}throw t&&M&&e.serverPreserved&&!e.hydrated&&M4(n)?new LO(n.thenable):n}";
+        out = out.split("catch(n){throw t&&M&&e.serverPreserved&&!e.hydrated&&M4(n)?new LO(n.thenable):n}").join(jlRepl);
+      }
       if (out.indexOf("this.name=`DeferredHydrationSuspension`") >= 0) {
         out = out.replace("this.name=`DeferredHydrationSuspension`", "this.name=`DeferredHydrationSuspension`;try{console.log('[LO] type='+Object.prototype.toString.call(e)+' ctor='+(e&&e.constructor&&e.constructor.name)+' status='+(e&&e.status)+' keys='+(e?Object.keys(e).join(','):'')+' str='+String(e).slice(0,120)+' stk='+String((new Error()).stack).slice(0,700))}catch(_){}");
       }
