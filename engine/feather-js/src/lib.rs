@@ -3445,6 +3445,9 @@ const WEB_API_SHIM: &str = r##"
       if (out.indexOf("typeof e.then==`function`&&(e=new j4(e))") >= 0) {
         out = out.replace("typeof e.then==`function`&&(e=new j4(e))", "typeof e.then==`function`&&(console.log('[wrapJ4] stack='+String((new Error()).stack).slice(0,600)+' tick='+Date.now()),e.then(function(v){console.log('[wrapJ4val] st='+e.status+' v='+String(v).slice(0,200))},function(er){console.log('[wrapJ4rej] '+String(er).slice(0,150))}),e=new j4(e))");
       }
+      if (out.indexOf("else try{GT()}catch(e){if(Yw===0)throw e;(Xw??=[]).push(e)}") >= 0) {
+        out = out.replace("else try{GT()}catch(e){if(Yw===0)throw e;(Xw??=[]).push(e)}", "else try{GT()}catch(e){try{console.log('[ATerr] Yw='+Yw+' e='+String(e)+' stk='+String(e&&e.stack).slice(0,500))}catch(_){}if(Yw===0)throw e;(Xw??=[]).push(e)}");
+      }
       if (out.indexOf("this.name=`DeferredHydrationSuspension`") >= 0) {
         out = out.replace("this.name=`DeferredHydrationSuspension`", "this.name=`DeferredHydrationSuspension`;try{console.log('[LO] type='+Object.prototype.toString.call(e)+' ctor='+(e&&e.constructor&&e.constructor.name)+' status='+(e&&e.status)+' keys='+(e?Object.keys(e).join(','):'')+' str='+String(e).slice(0,120)+' stk='+String((new Error()).stack).slice(0,700))}catch(_){}");
       }
