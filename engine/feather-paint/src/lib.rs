@@ -208,9 +208,18 @@ pub fn build_paint_list_with_images(
             })
         }
     }
+    struct Deferred<'a> {
+        z: i32,
+        b: &'a LayoutBox,
+        opacity: f32,
+        tx: f32,
+        ty: f32,
+        composed: feather_css::Affine2,
+        clip: Option<Rect>,
+    }
     #[allow(clippy::too_many_arguments)]
-    fn walk(
-        b: &LayoutBox,
+    fn walk<'a>(
+        b: &'a LayoutBox,
         images: &HashMap<u32, Arc<ImageData>>,
         list: &mut PaintList,
         inherited_opacity: f32,
@@ -219,6 +228,8 @@ pub fn build_paint_list_with_images(
         inherited_affine: feather_css::Affine2,
         clip: Option<Rect>,
         is_root: bool,
+        deferred: &mut Vec<Deferred<'a>>,
+        boundary: bool,
     ) {
         let opacity = inherited_opacity * b.opacity.clamp(0.0, 1.0);
         // Fully transparent subtrees paint nothing (opacity:0 menus,
@@ -479,13 +490,21 @@ pub fn build_paint_list_with_images(
             }
         }
         if b.kind != BoxKind::Text {
-            let needs_z_sort = b.children.iter().any(|c| c.z_index.unwrap_or(0) != 0);
-            if needs_z_sort {
-                let mut order: Vec<usize> = (0..b.children.len()).collect();
-                order.sort_by_key(|&i| b.children[i].z_index.unwrap_or(0));
-                for idx in order {
+            for child in &b.children {
+                let cz = child.z_index.unwrap_or(0);
+                if cz != 0 {
+                    deferred.push(Deferred {
+                        z: cz,
+                        b: child,
+                        opacity,
+                        tx,
+                        ty,
+                        composed,
+                        clip: next_clip,
+                    });
+                } else {
                     walk(
-                        &b.children[idx],
+                        child,
                         images,
                         list,
                         opacity,
@@ -494,17 +513,33 @@ pub fn build_paint_list_with_images(
                         composed,
                         next_clip,
                         false,
-                    );
-                }
-            } else {
-                for child in &b.children {
-                    walk(
-                        child, images, list, opacity, tx, ty, composed, next_clip, false,
+                        deferred,
+                        false,
                     );
                 }
             }
         }
+        if boundary {
+            deferred.sort_by_key(|d| d.z);
+            for d in deferred.drain(..) {
+                let mut inner = Vec::new();
+                walk(
+                    d.b,
+                    images,
+                    list,
+                    d.opacity,
+                    d.tx,
+                    d.ty,
+                    d.composed,
+                    d.clip,
+                    false,
+                    &mut inner,
+                    true,
+                );
+            }
+        }
     }
+    let mut deferred = Vec::new();
     walk(
         root,
         images,
@@ -514,6 +549,8 @@ pub fn build_paint_list_with_images(
         0.0,
         feather_css::Affine2::IDENTITY,
         None,
+        true,
+        &mut deferred,
         true,
     );
     list
@@ -2487,4 +2524,53 @@ mod tests {
         let top_mid = 20 * 4;
         assert!(rgba[top_mid] < 128, "expected border ink at top midpoint");
     }
+    fn stack_test_box(
+        x: f32,
+        w: f32,
+        bg: Color,
+        z_index: Option<i32>,
+        children: Vec<LayoutBox>,
+    ) -> LayoutBox {
+        LayoutBox {
+            kind: BoxKind::Block,
+            rect: Rect { x, y: 0.0, width: w, height: 10.0 },
+            children,
+            node: 1,
+            text: String::new(),
+            margin: (0.0, 0.0, 0.0, 0.0),
+            padding: (0.0, 0.0, 0.0, 0.0),
+            border: (0.0, 0.0, 0.0, 0.0),
+            border_color: (Color::rgb(0, 0, 0), Color::rgb(0, 0, 0), Color::rgb(0, 0, 0), Color::rgb(0, 0, 0)),
+            background: bg,
+            color: Color::rgb(0, 0, 0),
+            font_size: 16.0,
+            bold: false,
+            opacity: 1.0,
+            box_shadow: None,
+            visible: true,
+            text_align: "left".to_string(),
+            transform: feather_css::Affine2::IDENTITY,
+            transform_origin: (0.5, 0.5),
+            direction: feather_css::Direction::Ltr,
+            border_radius: 0.0,
+            overflow_hidden: false,
+            underline: false,
+            line_through: false,
+            z_index,
+        }
+    }
+
+    #[test]
+    fn z_index_descendant_hoists_above_later_siblings() {
+        let red = Color::rgb(255, 0, 0);
+        let blue = Color::rgb(0, 0, 255);
+        let wrapper = stack_test_box(0.0, 10.0, Color::rgb(0, 0, 0), None, vec![stack_test_box(0.0, 10.0, red, Some(31), vec![])]);
+        let sibling = stack_test_box(0.0, 10.0, blue, None, vec![]);
+        let root = stack_test_box(0.0, 20.0, Color::rgb(0, 0, 0), None, vec![wrapper, sibling]);
+        let list = build_paint_list(&root);
+        let red_idx = list.ops.iter().position(|op| matches!(op, PaintOp::FillRect { color, .. } if *color == red));
+        let blue_idx = list.ops.iter().position(|op| matches!(op, PaintOp::FillRect { color, .. } if *color == blue));
+        assert!(red_idx.is_some() && blue_idx.is_some() && red_idx > blue_idx, "z-indexed descendant must paint after later sibling");
+    }
+
 }
