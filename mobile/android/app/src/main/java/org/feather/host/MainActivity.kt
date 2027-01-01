@@ -1764,6 +1764,16 @@ class MainActivity : Activity() {
                                 if (!inputInfo.isNullOrBlank()) {
                                     showPageInputDialog(tab, inputInfo)
                                 }
+                                pumpHandler.postDelayed({
+                                    engineExec.execute {
+                                        synchronized(tab.engineLock) {
+                                            if (!tab.destroyed) {
+                                                val dom = "\nPROMPTTEXT=\n" + (nativeDebugDump(tab.handle, "text:What are you working") ?: "") + "\nTEXTAREA=\n" + (nativeDebugDump(tab.handle, "tag:textarea") ?: "") + "\nFORM=\n" + (nativeDebugDump(tab.handle, "tag:form") ?: "") + "\nCONTENTEDITABLE=\n" + (nativeDebugDump(tab.handle, "text:Send") ?: "")
+                                                try { java.io.File(filesDir, "dom.txt").writeText(dom) } catch (_: Exception) {}
+                                            }
+                                        }
+                                    }
+                                }, 2500L)
                             }
                         }
                     }
