@@ -1,8 +1,0 @@
-<!doctype html><html><body><script>
-fetch('https://daryllvelonio2-bit.github.io/feather-webview/composer-actions.svg?v=5').then(r=>r.text()).then(x=>{
- var a=document.createElement('template');a.innerHTML=x;var c=a.content,o=c.firstElementChild;
- var ids=['lightweight-composer-actions-camera','lightweight-composer-actions-photo','lightweight-composer-actions-file','lightweight-composer-actions-paperclip','lightweight-composer-actions-images','lightweight-composer-actions-deep-research','lightweight-composer-actions-add-files','lightweight-composer-actions-menu-check'];
- var miss=ids.filter(id=>!(o&&o.querySelector('symbol[id="'+id+'"]')));
- console.log('[d] '+JSON.stringify({hasC:!!c,ce:c&&c.childElementCount,local:o&&o.localName,id:o&&o.id,miss:miss,xlen:x.length,html:a.innerHTML.slice(0,40)}));
-}).catch(e=>console.log('[derr] '+e+' '+(e&&e.stack)));
-</script></body></html>
