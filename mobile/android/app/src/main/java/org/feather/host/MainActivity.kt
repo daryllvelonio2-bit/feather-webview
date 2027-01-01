@@ -1747,6 +1747,11 @@ class MainActivity : Activity() {
                                 syncAddressBar()
                                 updateChrome()
                                 render()
+                                // React commits click state on requestAnimationFrame (16ms timer);
+                                // repaint after that frame so the tap result appears immediately.
+                                pumpHandler.postDelayed({
+                                    if (!tab.destroyed && tab === activeTab && !tab.loading && !isHome()) render()
+                                }, 34L)
                                 if (!inputInfo.isNullOrBlank()) {
                                     showPageInputDialog(tab, inputInfo)
                                 }
