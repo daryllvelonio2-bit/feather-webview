@@ -504,16 +504,7 @@ pub fn build_paint_list_with_images(
                     });
                 } else {
                     walk(
-                        child,
-                        images,
-                        list,
-                        opacity,
-                        tx,
-                        ty,
-                        composed,
-                        next_clip,
-                        false,
-                        deferred,
+                        child, images, list, opacity, tx, ty, composed, next_clip, false, deferred,
                         false,
                     );
                 }
@@ -524,17 +515,8 @@ pub fn build_paint_list_with_images(
             for d in deferred.drain(..) {
                 let mut inner = Vec::new();
                 walk(
-                    d.b,
-                    images,
-                    list,
-                    d.opacity,
-                    d.tx,
-                    d.ty,
-                    d.composed,
-                    d.clip,
-                    false,
-                    &mut inner,
-                    true,
+                    d.b, images, list, d.opacity, d.tx, d.ty, d.composed, d.clip, false,
+                    &mut inner, true,
                 );
             }
         }
@@ -2533,14 +2515,24 @@ mod tests {
     ) -> LayoutBox {
         LayoutBox {
             kind: BoxKind::Block,
-            rect: Rect { x, y: 0.0, width: w, height: 10.0 },
+            rect: Rect {
+                x,
+                y: 0.0,
+                width: w,
+                height: 10.0,
+            },
             children,
             node: 1,
             text: String::new(),
             margin: (0.0, 0.0, 0.0, 0.0),
             padding: (0.0, 0.0, 0.0, 0.0),
             border: (0.0, 0.0, 0.0, 0.0),
-            border_color: (Color::rgb(0, 0, 0), Color::rgb(0, 0, 0), Color::rgb(0, 0, 0), Color::rgb(0, 0, 0)),
+            border_color: (
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+                Color::rgb(0, 0, 0),
+            ),
             background: bg,
             color: Color::rgb(0, 0, 0),
             font_size: 16.0,
@@ -2564,13 +2556,27 @@ mod tests {
     fn z_index_descendant_hoists_above_later_siblings() {
         let red = Color::rgb(255, 0, 0);
         let blue = Color::rgb(0, 0, 255);
-        let wrapper = stack_test_box(0.0, 10.0, Color::rgb(0, 0, 0), None, vec![stack_test_box(0.0, 10.0, red, Some(31), vec![])]);
+        let wrapper = stack_test_box(
+            0.0,
+            10.0,
+            Color::rgb(0, 0, 0),
+            None,
+            vec![stack_test_box(0.0, 10.0, red, Some(31), vec![])],
+        );
         let sibling = stack_test_box(0.0, 10.0, blue, None, vec![]);
         let root = stack_test_box(0.0, 20.0, Color::rgb(0, 0, 0), None, vec![wrapper, sibling]);
         let list = build_paint_list(&root);
-        let red_idx = list.ops.iter().position(|op| matches!(op, PaintOp::FillRect { color, .. } if *color == red));
-        let blue_idx = list.ops.iter().position(|op| matches!(op, PaintOp::FillRect { color, .. } if *color == blue));
-        assert!(red_idx.is_some() && blue_idx.is_some() && red_idx > blue_idx, "z-indexed descendant must paint after later sibling");
+        let red_idx = list
+            .ops
+            .iter()
+            .position(|op| matches!(op, PaintOp::FillRect { color, .. } if *color == red));
+        let blue_idx = list
+            .ops
+            .iter()
+            .position(|op| matches!(op, PaintOp::FillRect { color, .. } if *color == blue));
+        assert!(
+            red_idx.is_some() && blue_idx.is_some() && red_idx > blue_idx,
+            "z-indexed descendant must paint after later sibling"
+        );
     }
-
 }
