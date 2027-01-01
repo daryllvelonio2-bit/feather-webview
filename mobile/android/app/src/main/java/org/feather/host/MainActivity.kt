@@ -1756,18 +1756,19 @@ class MainActivity : Activity() {
                                 val hy = sy / sc + nativeScrollOffset(tab.handle)
                                 val diag = "URL=" + (nativeCurrentUrl(tab.handle) ?: "") + "\nTAPURL=" + (url ?: "") + "\nINPUT=" + (inputInfo ?: "") + "\nHITPX=" + hx + "," + hy + "\nCONSOLE=\n" + (nativeDebugDump(tab.handle, "console") ?: "")
                                 java.io.File(filesDir, "evt.txt").writeText(diag)
-                                val hit = nativeDebugDump(tab.handle, "hit:" + hx + "," + hy) ?: ""
-                                val grid = nativeDebugDump(tab.handle, "grid:") ?: ""
-                                val attr = nativeDebugDump(tab.handle, "attr:contenteditable") ?: ""
                                 pumpHandler.postDelayed({
                                     engineExec.execute {
                                         synchronized(tab.engineLock) {
                                             if (!tab.destroyed) {
-                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nGRID=\n" + grid + "\nATTR=\n" + attr) } catch (_: Exception) {}
+                                                val hit = nativeDebugDump(tab.handle, "hit:" + hx + "," + hy) ?: ""
+                                                val grid = nativeDebugDump(tab.handle, "grid:") ?: ""
+                                                val attr = nativeDebugDump(tab.handle, "attr:contenteditable") ?: ""
+                                                val ta = nativeDebugDump(tab.handle, "tag:textarea") ?: ""
+                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nGRID=\n" + grid + "\nATTR=\n" + attr + "\nTA=\n" + ta) } catch (_: Exception) {}
                                             }
                                         }
                                     }
-                                }, 1500L)
+                                }, 2500L)
                             } catch (_: Exception) {}
                         }
                         runOnUiThread {
