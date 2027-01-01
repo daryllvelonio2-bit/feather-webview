@@ -6746,9 +6746,14 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
             1,
         )
         .function(
+            NativeFunction::from_fn_ptr(style_get_property_priority),
+            js_string!("getPropertyPriority"),
+            1,
+        )
+        .function(
             NativeFunction::from_fn_ptr(style_set_property),
             js_string!("setProperty"),
-            2,
+            3,
         )
         .function(
             NativeFunction::from_fn_ptr(style_remove_property),
@@ -8611,6 +8616,35 @@ fn style_get_property(
     Ok(JsValue::from(js_string!(val)))
 }
 
+fn style_get_property_priority(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut boa_engine::Context,
+) -> JsResult<JsValue> {
+    let Some(id) = node_id_of(this, ctx) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let Some(prop) = arg_string(args, 0).map(|s| s.trim().to_ascii_lowercase()) else {
+        return Ok(JsValue::from(js_string!("")));
+    };
+    let css = with_bridge(|bridge| {
+        bridge.with_document(|d| d.get_attr(id, "style").unwrap_or("").to_owned())
+    })
+    .unwrap_or_default();
+    let val = parse_inline_decls(&css)
+        .into_iter()
+        .rev()
+        .find(|(k, _)| k == &prop)
+        .map(|(_, v)| v)
+        .unwrap_or_default();
+    let prio = if val.trim_end().to_ascii_lowercase().ends_with("!important") {
+        "important"
+    } else {
+        ""
+    };
+    Ok(JsValue::from(js_string!(prio)))
+}
+
 fn style_set_property(
     this: &JsValue,
     args: &[JsValue],
@@ -8623,13 +8657,18 @@ fn style_set_property(
         return Ok(JsValue::undefined());
     };
     let value = arg_dom_string(args, 1, ctx);
+    let priority = arg_string(args, 2).unwrap_or_default();
     let _ = with_bridge(|bridge| {
         bridge.with_document(|d| {
             let current = d.get_attr(id, "style").unwrap_or("");
             let mut decls = parse_inline_decls(current);
             decls.retain(|(k, _)| k != &prop);
             if !value.trim().is_empty() {
-                decls.push((prop, value.trim().to_owned()));
+                let mut v = value.trim().to_owned();
+                if priority.trim().eq_ignore_ascii_case("important") {
+                    v.push_str(" !important");
+                }
+                decls.push((prop, v));
             }
             let joined: String = decls
                 .into_iter()
