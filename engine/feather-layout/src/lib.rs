@@ -2521,7 +2521,79 @@ fn layout_grid(
     if items.is_empty() && deferred.is_empty() {
         return 0.0;
     }
-    let cols = parent_style.grid_columns.max(1).min(items.len().max(1));
+    let cols = parent_style.grid_columns.max(1);
+    #[derive(Clone, Copy)]
+    struct GridPlacement {
+        cid: NodeId,
+        col: usize,
+        span: usize,
+        row: usize,
+    }
+    let mut placements: Vec<GridPlacement> = Vec::with_capacity(items.len());
+    let mut cursor_col = 0usize;
+    let mut cursor_row = 0usize;
+    for &cid in &items {
+        let st = styles.get(&cid);
+        let mut span = st.and_then(|s| s.grid_column_span).map(|n| n.max(1) as usize).unwrap_or(1);
+        let mut start_line = st.and_then(|s| s.grid_column_start);
+        if let (Some(s), Some(e)) = (
+            st.and_then(|s| s.grid_column_start),
+            st.and_then(|s| s.grid_column_end),
+        ) {
+            let s_idx = if s > 0 {
+                (s - 1) as usize
+            } else {
+                (cols as i32 + 1 + s).max(0) as usize
+            };
+            let e_idx = if e > 0 {
+                (e - 1) as usize
+            } else {
+                (cols as i32 + 1 + e).max(0) as usize
+            };
+            span = e_idx.saturating_sub(s_idx).max(1);
+            start_line = Some(s_idx as i32 + 1);
+        }
+        span = span.min(cols).max(1);
+        let explicit = start_line.map(|s| {
+            let idx = if s > 0 {
+                (s - 1) as usize
+            } else {
+                (cols as i32 + 1 + s).max(0) as usize
+            };
+            idx.min(cols - 1)
+        });
+        let col;
+        let row;
+        if let Some(s) = explicit {
+            if s + span > cols {
+                span = cols - s;
+            }
+            if s < cursor_col {
+                cursor_row += 1;
+                cursor_col = 0;
+            }
+            col = s;
+            row = cursor_row;
+            cursor_col = col + span;
+            if cursor_col >= cols {
+                cursor_col = 0;
+                cursor_row += 1;
+            }
+        } else {
+            if cursor_col + span > cols {
+                cursor_row += 1;
+                cursor_col = 0;
+            }
+            col = cursor_col;
+            row = cursor_row;
+            cursor_col += span;
+            if cursor_col >= cols {
+                cursor_col = 0;
+                cursor_row += 1;
+            }
+        }
+        placements.push(GridPlacement { cid, col, span, row });
+    }
     let col_gap = len_px(
         parent_style.column_gap,
         parent_style.font_size,
@@ -2565,22 +2637,24 @@ fn layout_grid(
                 }
                 feather_css::GridTrack::Auto => {
                     let mut max_intr = 0.0f32;
-                    for chunk in items.chunks(cols) {
-                        if let Some(&cid) = chunk.get(j) {
-                            let default_style = ComputedStyle::default();
-                            let cstyle = styles.get(&cid).unwrap_or(&default_style);
-                            let cw = if let Some(ew) =
-                                explicit_content_width(cstyle, content_w, viewport_h, viewport_w)
-                            {
-                                ew
-                            } else {
-                                intrinsic_content_width(doc, styles, cid, cstyle)
-                            };
-                            let cp = paddings(cstyle, content_w, viewport_h, viewport_w);
-                            let cb = border_widths(cstyle, content_w, viewport_h, viewport_w);
-                            let cm = margins(cstyle, content_w, viewport_h, viewport_w);
-                            max_intr = max_intr.max(cw + cp.3 + cp.1 + cb.3 + cb.1 + cm.3 + cm.1);
+                    for pl in &placements {
+                        if pl.span != 1 || pl.col != j {
+                            continue;
                         }
+                        let cid = pl.cid;
+                        let default_style = ComputedStyle::default();
+                        let cstyle = styles.get(&cid).unwrap_or(&default_style);
+                        let cw = if let Some(ew) =
+                            explicit_content_width(cstyle, content_w, viewport_h, viewport_w)
+                        {
+                            ew
+                        } else {
+                            intrinsic_content_width(doc, styles, cid, cstyle)
+                        };
+                        let cp = paddings(cstyle, content_w, viewport_h, viewport_w);
+                        let cb = border_widths(cstyle, content_w, viewport_h, viewport_w);
+                        let cm = margins(cstyle, content_w, viewport_h, viewport_w);
+                        max_intr = max_intr.max(cw + cp.3 + cp.1 + cb.3 + cb.1 + cm.3 + cm.1);
                     }
                     let w = max_intr.clamp(0.0, content_w);
                     widths[j] = w;
@@ -2663,12 +2737,21 @@ fn layout_grid(
     } else {
         0.0
     };
-    for chunk in items.chunks(cols) {
+    let mut rows: Vec<Vec<GridPlacement>> = Vec::new();
+    for pl in &placements {
+        if rows.len() <= pl.row {
+            rows.resize_with(pl.row + 1, Vec::new);
+        }
+        rows[pl.row].push(*pl);
+    }
+    for row_items in &rows {
         let mut row_h = 0.0f32;
         let row_start = children.len();
-        for (idx, &cid) in chunk.iter().enumerate() {
+        for pl in row_items {
+            let idx = pl.col;
+            let cid = pl.cid;
             let x = col_x[idx];
-            let col_w = col_widths[idx].max(1.0);
+            let col_w = (col_x[idx + pl.span - 1] + col_widths[idx + pl.span - 1] - x).max(1.0);
             if let Ok(node) = doc.node(cid) {
                 if let NodeData::Text(raw) = &node.data {
                     // Hidden-context lift: bare grid text under an
@@ -4523,6 +4606,20 @@ mod tests {
             lay.root.rect.width < 10_000.0,
             "percent padding/margin must not inflate intrinsic width to 1e6, got {}",
             lay.root.rect.width
+        );
+    }
+
+    #[test]
+    fn grid_column_span_all_columns_stretches_single_item() {
+        let (doc, lay) = build(
+            "<form class=f><div class=w><textarea></textarea></div></form>",
+            "body { margin: 0; } .f { display: grid; grid-template-columns: auto 1fr auto; width: 393px; padding: 8px; } .w { grid-column: 1 / -1; display: flex; } textarea { width: 100%; height: 22px; }",
+        );
+        let w = find(&lay.root, "div", &doc).expect("wrapper");
+        assert!(
+            w.rect.width > 300.0,
+            "grid-column: 1 / -1 wrapper should span all columns, got {}",
+            w.rect.width
         );
     }
 
