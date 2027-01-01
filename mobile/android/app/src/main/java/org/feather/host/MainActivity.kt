@@ -94,7 +94,7 @@ class MainActivity : Activity() {
         6800L, 8800L, 11500L, 15000L, 19500L
     )
 
-    private val postTapPumpDelaysMs = longArrayOf(16L, 48L, 120L, 260L, 600L)
+    private val postTapPumpDelaysMs = longArrayOf(16L, 48L, 120L, 260L, 500L, 900L, 1400L, 2000L, 2800L, 3800L)
 
     private fun schedulePostTapPumps(tab: Tab) {
         for (delay in postTapPumpDelaysMs) {
