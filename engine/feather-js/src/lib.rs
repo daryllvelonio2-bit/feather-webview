@@ -2673,6 +2673,34 @@ const WEB_API_SHIM: &str = r##"
       }
     } catch (_) {}
   }
+  // Node prototype accessors: Octane's helper locates `nextSibling`/`parentNode`
+  // own properties on a DOM prototype, then reads the descriptor getter; our
+  // wrappers carry those as own accessors, so mirror them on Node.prototype.
+  if (g.Node && g.Node.prototype) {
+    var _nodeProtoProps = ["nextSibling", "previousSibling", "parentNode", "parentElement"];
+    var _mkNodeProtoGetter = function(name) {
+      var getter = function() {
+        try {
+          var d = Object.getOwnPropertyDescriptor(this, name);
+          if (d && typeof d.get === "function" && d.get !== getter) return d.get.call(this);
+        } catch (_) {}
+        return null;
+      };
+      return getter;
+    };
+    for (var _np = 0; _np < _nodeProtoProps.length; _np++) {
+      try {
+        var _npn = _nodeProtoProps[_np];
+        if (!Object.prototype.hasOwnProperty.call(g.Node.prototype, _npn)) {
+          Object.defineProperty(g.Node.prototype, _npn, {
+            configurable: true,
+            enumerable: false,
+            get: _mkNodeProtoGetter(_npn)
+          });
+        }
+      } catch (_) {}
+    }
+  }
   var _htmlProtoMap = {
     input: "HTMLInputElement", button: "HTMLButtonElement",
     a: "HTMLAnchorElement", img: "HTMLImageElement", div: "HTMLDivElement",
