@@ -395,9 +395,7 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativePumpTurn(
         // displays (scrcpy --new-display with physical screen off)
         // still host-drive turns; pausing is host CPU policy, not an
         // engine correctness gate. run_event_loop_turn is bounded.
-        let before = webview.document().version();
-        let _ = webview.run_event_loop_turn();
-        if webview.document().version() != before { 1 } else { 0 }
+        webview.run_event_loop_turn() as jint
     })
 }
 

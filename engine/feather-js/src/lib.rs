@@ -2990,62 +2990,77 @@ const WEB_API_SHIM: &str = r##"
   // chainIds: [targetId, parentId, ..., htmlId] (document excluded).
   // Returns false only when a handler called preventDefault().
   g.__featherDispatchClick = function(chainIds, x, y) {
-    var stopped = false;
     var pathIds = [];
-    var i;
-    for (i = 0; i < chainIds.length; i++) pathIds.push(chainIds[i]);
-    var ev = {
-      type: "click",
-      bubbles: true,
-      cancelable: true,
-      bubbles: true,
-      isTrusted: true,
-      button: 0,
-      buttons: 1,
-      detail: 1,
-      target: pathIds.length ? __featherEnsureWrapper(pathIds[0]) : null,
-      srcElement: null,
-      currentTarget: null,
-      relatedTarget: null,
-      view: null,
-      defaultPrevented: false,
-      clientX: x || 0,
-      clientY: y || 0,
-      pageX: x || 0,
-      pageY: y || 0,
-      preventDefault: function() { this.defaultPrevented = true; },
-      stopPropagation: function() { stopped = true; },
-      stopImmediatePropagation: function() { stopped = true; this.__featherStopImmediate = true; },
-      composedPath: function() {
-        var out = [];
-        for (var j = 0; j < pathIds.length; j++) {
-          out.push(__featherEnsureWrapper(pathIds[j]));
+    for (var i = 0; i < chainIds.length; i++) pathIds.push(chainIds[i]);
+    // Browser-like tap sequence: Radix dismissable layers close on
+    // pointerdown outside; click-only dispatch left the drawer stuck.
+    var types = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
+    var clickPrevented = false;
+    for (var ti = 0; ti < types.length; ti++) {
+      var type = types[ti];
+      var stopped = false;
+      var ev = {
+        type: type,
+        bubbles: true,
+        cancelable: true,
+        isTrusted: true,
+        button: 0,
+        buttons: (type === "pointerdown" || type === "mousedown") ? 1 : 0,
+        detail: 1,
+        target: pathIds.length ? __featherEnsureWrapper(pathIds[0]) : null,
+        srcElement: null,
+        currentTarget: null,
+        relatedTarget: null,
+        view: null,
+        defaultPrevented: false,
+        clientX: x || 0,
+        clientY: y || 0,
+        pageX: x || 0,
+        pageY: y || 0,
+        screenX: x || 0,
+        screenY: y || 0,
+        pointerId: 1,
+        pointerType: "touch",
+        isPrimary: true,
+        width: 1,
+        height: 1,
+        pressure: (type === "pointerdown") ? 0.5 : 0,
+        preventDefault: function() { this.defaultPrevented = true; },
+        stopPropagation: function() { stopped = true; },
+        stopImmediatePropagation: function() { stopped = true; this.__featherStopImmediate = true; },
+        composedPath: function() {
+          var out = [];
+          for (var j = 0; j < pathIds.length; j++) {
+            out.push(__featherEnsureWrapper(pathIds[j]));
+          }
+          out.push(g.document);
+          out.push(g);
+          return out;
         }
-        out.push(g.document);
-        out.push(g);
-        return out;
+      };
+      ev.srcElement = ev.target;
+      ev.view = g;
+      try {
+        var ctor = (type.indexOf("pointer") === 0 && g.PointerEvent) ? g.PointerEvent : g.MouseEvent;
+        if (ctor && ctor.prototype) Object.setPrototypeOf(ev, ctor.prototype);
+      } catch (_) {}
+      for (var ei = 0; ei < pathIds.length; ei++) {
+        if (stopped) break;
+        ev.currentTarget = __featherEnsureWrapper(pathIds[ei]);
+        __featherInvokeBucket("el:" + pathIds[ei], ev);
       }
-    };
-    ev.srcElement = ev.target;
-    ev.view = g;
-    try {
-      if (g.MouseEvent && g.MouseEvent.prototype) Object.setPrototypeOf(ev, g.MouseEvent.prototype);
-    } catch (_) {}
-    for (i = 0; i < pathIds.length; i++) {
-      if (stopped) break;
-      ev.currentTarget = __featherEnsureWrapper(pathIds[i]);
-      __featherInvokeBucket("el:" + pathIds[i], ev);
+      if (!stopped && g.document) {
+        ev.currentTarget = g.document;
+        __featherInvokeBucket("document", ev);
+      }
+      if (!stopped) {
+        ev.currentTarget = g;
+        __featherInvokeBucket("window", ev);
+      }
+      ev.currentTarget = null;
+      if (type === "click") clickPrevented = ev.defaultPrevented;
     }
-    if (!stopped && g.document) {
-      ev.currentTarget = g.document;
-      __featherInvokeBucket("document", ev);
-    }
-    if (!stopped) {
-      ev.currentTarget = g;
-      __featherInvokeBucket("window", ev);
-    }
-    ev.currentTarget = null;
-    return !ev.defaultPrevented;
+    return !clickPrevented;
   };
   g.addEventListener = function(t, fn) { g.__featherAddListener("window", t, fn); };
   g.removeEventListener = function(t, fn) { g.__featherRemoveListener("window", t, fn); };

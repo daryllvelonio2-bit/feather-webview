@@ -97,26 +97,12 @@ class MainActivity : Activity() {
     private val postTapPumpDelaysMs = longArrayOf(16L, 48L, 120L, 260L, 500L, 900L, 1400L, 2000L, 2800L, 3800L)
 
     private fun schedulePostTapPumps(tab: Tab) {
-        for ((index, delay) in postTapPumpDelaysMs.withIndex()) {
+        for (delay in postTapPumpDelaysMs) {
             pumpHandler.postDelayed({
                 if (tab.destroyed || tab !== activeTab || tab.loading || isHome()) {
                     return@postDelayed
                 }
-                engineExec.execute {
-                    if (tab.destroyed || tab !== activeTab || tab.loading || isHome()) {
-                        return@execute
-                    }
-                    val mutated = synchronized(tab.engineLock) {
-                        if (tab.destroyed) 0 else nativePumpTurn(tab.handle)
-                    }
-                    if (index == 0 || mutated != 0) {
-                        runOnUiThread {
-                            if (!tab.destroyed && tab === activeTab && !tab.loading && !isHome()) {
-                                render()
-                            }
-                        }
-                    }
-                }
+                render()
             }, delay)
         }
     }
@@ -1773,6 +1759,7 @@ class MainActivity : Activity() {
                                 syncTab(tab)
                                 syncAddressBar()
                                 updateChrome()
+                                render()
                                 schedulePostTapPumps(tab)
                                 if (!inputInfo.isNullOrBlank()) {
                                     showPageInputDialog(tab, inputInfo)
