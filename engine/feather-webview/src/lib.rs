@@ -5241,6 +5241,55 @@ impl WebView {
                 None => break,
             }
         }
+        if self.focused_node_id.is_none() && !js_prevented_default {
+            let tag = self.document.tag_name(target);
+            let skip = matches!(
+                tag.to_ascii_lowercase().as_str(),
+                "button" | "a" | "input" | "textarea" | "select"
+            );
+            if !skip {
+                fn first_editable(
+                    doc: &feather_dom::Document,
+                    styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+                    id: feather_dom::NodeId,
+                    depth: u32,
+                ) -> Option<feather_dom::NodeId> {
+                    if depth > 24 {
+                        return None;
+                    }
+                    for &ch in doc.children_of(id) {
+                        let tag = doc.tag_name(ch);
+                        if doc.get_attr(ch, "contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")) {
+                            return Some(ch);
+                        }
+                        if tag.eq_ignore_ascii_case("textarea") {
+                            return Some(ch);
+                        }
+                        if tag.eq_ignore_ascii_case("input") {
+                            let ty = doc.get_attr(ch, "type").unwrap_or("text");
+                            if !ty.eq_ignore_ascii_case("hidden")
+                                && !ty.eq_ignore_ascii_case("submit")
+                                && !ty.eq_ignore_ascii_case("button")
+                                && !ty.eq_ignore_ascii_case("reset")
+                                && !ty.eq_ignore_ascii_case("checkbox")
+                                && !ty.eq_ignore_ascii_case("radio")
+                                && !ty.eq_ignore_ascii_case("file")
+                            {
+                                return Some(ch);
+                            }
+                        }
+                        if styles.get(&ch).is_some_and(|st| st.display == feather_css::Display::None) {
+                            continue;
+                        }
+                        if let Some(found) = first_editable(doc, styles, ch, depth + 1) {
+                            return Some(found);
+                        }
+                    }
+                    None
+                }
+                self.focused_node_id = first_editable(&self.document, &self.styles, target, 0);
+            }
+        }
         if js_prevented_default {
             None
         } else {
