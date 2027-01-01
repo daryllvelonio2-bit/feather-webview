@@ -5134,11 +5134,19 @@ impl WebView {
         let scale = self.present_scale();
         let page_x = x / scale;
         let page_y = y / scale + self.scroll_y;
-        let target = {
+        let mut target = {
             let guard = self.linked_layout.borrow();
             let lay = guard.as_ref()?;
             hit_test(lay, page_x, page_y)?
         };
+        // Layout boxes can belong to text nodes; DOM events target the
+        // nearest element so React delegation finds its fiber.
+        while self.document.tag_name(target).is_empty() {
+            match self.document.parent_of(target) {
+                Some(parent) => target = parent,
+                None => break,
+            }
+        }
         #[cfg(feature = "js")]
         let mut js_prevented_default = false;
         #[cfg(feature = "js")]
