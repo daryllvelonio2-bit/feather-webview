@@ -701,9 +701,11 @@ fn layout_out_of_flow(
     viewport_h: f32,
     viewport_w: f32,
 ) -> LayoutBox {
-    // Width: explicit, else intrinsic shrink-to-fit.
-    let mut eff_style;
-    let eff = if matches!(
+    let cm = margins(style, cb_w, viewport_h, viewport_w);
+    let cp = paddings(style, cb_w, viewport_h, viewport_w);
+    let cb = border_widths(style, cb_w, viewport_h, viewport_w);
+    let mut eff_style = style.clone();
+    if matches!(
         style.width,
         feather_css::Length::Auto | feather_css::Length::NoneKw
     ) {
@@ -714,26 +716,14 @@ fn layout_out_of_flow(
         // fixed ancestor to its full text width and every in-flow
         // percentage descendant (for example width:100% with auto
         // margins) inherits that off-viewport width.
-        let bounded = intrinsic.min(
-            (cb_w - {
-                let cm = margins(style, cb_w, viewport_h, viewport_w);
-                let cp = paddings(style, cb_w, viewport_h, viewport_w);
-                let cb = border_widths(style, cb_w, viewport_h, viewport_w);
-                cm.3 + cm.1 + cp.3 + cp.1 + cb.3 + cb.1
-            })
-            .max(0.0),
-        );
-        eff_style = style.clone();
+        let bounded = intrinsic.min((cb_w - (cm.3 + cm.1 + cp.3 + cp.1 + cb.3 + cb.1)).max(0.0));
         eff_style.width = feather_css::Length::Px(bounded);
-        &eff_style
-    } else {
-        style
-    };
+    }
     let probe = layout_block(
         doc,
         styles,
         id,
-        eff,
+        &eff_style,
         0.0,
         0.0,
         cb_w.max(1.0),
@@ -742,11 +732,28 @@ fn layout_out_of_flow(
     );
     let bw = probe.rect.width;
     let bh = probe.rect.height;
-    let cm = margins(eff, cb_w, viewport_h, viewport_w);
     let left_v = opt_len_px(style.left, style.font_size, cb_w, viewport_h, viewport_w);
     let right_v = opt_len_px(style.right, style.font_size, cb_w, viewport_h, viewport_w);
     let top_v = opt_len_px(style.top, style.font_size, cb_h, viewport_h, viewport_w);
     let bottom_v = opt_len_px(style.bottom, style.font_size, cb_h, viewport_h, viewport_w);
+    // CSS 2.1 §10.6.4/§10.3.7: a fixed/absolute box with auto height
+    // (or width) and both edges pinned stretches between the offsets.
+    if matches!(
+        style.height,
+        feather_css::Length::Auto | feather_css::Length::NoneKw
+    ) && top_v.is_some()
+        && bottom_v.is_some()
+    {
+        let raw = (cb_h - top_v.unwrap_or(0.0) - bottom_v.unwrap_or(0.0) - cm.0 - cm.2).max(0.0);
+        let content = if style.box_sizing == feather_css::BoxSizing::BorderBox {
+            (raw - cp.0 - cp.2 - cb.0 - cb.2).max(0.0)
+        } else {
+            raw
+        };
+        eff_style.box_sizing = feather_css::BoxSizing::ContentBox;
+        eff_style.height = feather_css::Length::Px(content);
+    }
+    let eff = &eff_style;
     let bx = match (left_v, right_v) {
         (Some(l), _) => cb_x + l + cm.3,
         (None, Some(r)) => cb_x + cb_w - r - cm.1 - bw,
