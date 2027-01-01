@@ -3051,6 +3051,32 @@ const WEB_API_SHIM: &str = r##"
           if (g.console && g.console.log) g.console.log("[winfn" + wi + "@" + woff + "] " + wsrc.slice(woff, woff + 1000));
         }
       }
+      try {
+        var sb = g.document.getElementById("ds-sidebar");
+        if (sb) {
+          var sbattrs = [];
+          try { for (var sai = 0; sai < sb.attributes.length; sai++) sbattrs.push(sb.attributes[sai].name + "=" + String(sb.attributes[sai].value).slice(0, 120)); } catch (_) {}
+          var sbprops = ["position","display","transform","translate","opacity","visibility","z-index","left","top","width","height","pointer-events","overflow","transition"];
+          var sbcs = [];
+          for (var spi = 0; spi < sbprops.length; spi++) {
+            var sv = "";
+            try { sv = g.__featherComputedStyle ? String(g.__featherComputedStyle(sb, sbprops[spi]) || "") : ""; } catch (_) {}
+            if (!sv) { try { sv = String(sb.style.getPropertyValue(sbprops[spi]) || ""); } catch (_) {} }
+            if (sv) sbcs.push(sbprops[spi] + "=" + sv.slice(0, 80));
+          }
+          var sbr = {};
+          try { var rr = sb.getBoundingClientRect(); sbr = {x:rr.x,y:rr.y,w:rr.width,h:rr.height}; } catch (_) {}
+          var sbpar = [];
+          var sp = sb.parentElement;
+          for (var si = 0; si < 4 && sp; si++) {
+            var spattrs = [];
+            try { for (var pai = 0; pai < sp.attributes.length; pai++) if (sp.attributes[pai].name === "style" || sp.attributes[pai].name === "class" || sp.attributes[pai].name === "inert" || sp.attributes[pai].name === "aria-hidden") spattrs.push(sp.attributes[pai].name + "=" + String(sp.attributes[pai].value).slice(0, 100)); } catch (_) {}
+            sbpar.push(sp.tagName + "[" + spattrs.join(";") + "]");
+            sp = sp.parentElement;
+          }
+          if (g.console && g.console.log) g.console.log("[sb-tap] attrs=" + sbattrs.join(";") + " style=" + String(sb.getAttribute("style") || "").slice(0,200) + " rect=" + JSON.stringify(sbr) + " cs=" + sbcs.join(";") + " parents=" + sbpar.join(" < "));
+        } else if (g.console && g.console.log) g.console.log("[sb-tap] none");
+      } catch (sbe) { if (g.console && g.console.log) g.console.log("[sb-tap] err=" + sbe); }
       if (g.console && g.console.log) g.console.log("[tapdbg] tgt=" + pathIds[0] + " chain=" + pathIds.join(",") + " tag=" + (tw && tw.tagName) + " :: " + dfns.join(" ||| "));
       try {
         var btn = tw && tw.closest ? tw.closest("button") : null;
