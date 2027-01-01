@@ -4806,13 +4806,13 @@ impl WebView {
                 if n >= 10 { break; }
             }
             fn dump_desc(doc: &feather_dom::Document, styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>, lay: &feather_layout::Layout, id: feather_dom::NodeId, depth: usize, out: &mut String, count: &mut usize) {
-                if *count > 60 || depth > 4 { return; }
+                if *count > 300 || depth > 9 { return; }
                 for &ch in doc.children_of(id) {
-                    if *count > 60 { return; }
+                    if *count > 300 { return; }
                     if !doc.tag_name(ch).is_empty() {
                         let st = styles.get(&ch);
                         let rect = find_rect(&lay.root, ch).map(|(rx, ry, rw, rh, v)| format!("({rx:.0},{ry:.0},{rw:.0}x{rh:.0},v={})", usize::from(v))).unwrap_or_else(|| "none".into());
-                        out.push_str(&format!("  {}node={ch} tag={} class={:?} display={:?} pos={:?} ce={:?} grid={:?} rect={rect}\n", "  ".repeat(depth), doc.tag_name(ch), doc.get_attr(ch, "class"), st.map(|s| format!("{:?}", s.display)), st.map(|s| format!("{:?}", s.position)), doc.get_attr(ch, "contenteditable"), st.map(|s| s.grid_columns)));
+                        out.push_str(&format!("  {}node={ch} tag={} class={:?} role={:?} id={:?} ce={:?} display={:?} pos={:?} grid={:?} grow={:?} w={:?} rect={rect}\n", "  ".repeat(depth), doc.tag_name(ch), doc.get_attr(ch, "class"), doc.get_attr(ch, "role"), doc.get_attr(ch, "id"), doc.get_attr(ch, "contenteditable"), st.map(|s| format!("{:?}", s.display)), st.map(|s| format!("{:?}", s.position)), st.map(|s| s.grid_columns), st.map(|s| s.flex_grow), st.map(|s| format!("{:?}", s.width))));
                         *count += 1;
                         dump_desc(doc, styles, lay, ch, depth + 1, out, count);
                     }
