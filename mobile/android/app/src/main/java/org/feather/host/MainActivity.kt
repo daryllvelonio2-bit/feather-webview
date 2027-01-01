@@ -1753,7 +1753,7 @@ class MainActivity : Activity() {
                         }
                         runOnUiThread {
                             if (tab.destroyed) return@runOnUiThread
-                            if (!url.isNullOrBlank()) {
+                            if (!url.isNullOrBlank() && url != tab.url) {
                                 navigateLink(url)
                             } else {
                                 syncTab(tab)
