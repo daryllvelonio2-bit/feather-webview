@@ -410,15 +410,21 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeDebugDump(
         if handle == 0 {
             return String::new();
         }
-        // SAFETY: pointer originates from native_create's Box::into_raw.
-        let state = unsafe { &*(handle as *const HostState) };
-        let Some(webview) = state.webview.as_ref() else {
-            return String::new();
-        };
         let needle_str: String = env
             .get_string(&needle)
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // SAFETY: pointer originates from native_create's Box::into_raw.
+        let state = unsafe { &mut *(handle as *mut HostState) };
+        let Some(webview) = state.webview.as_mut() else {
+            return String::new();
+        };
+        if let Some(script) = needle_str.strip_prefix("eval:") {
+            return match webview.eval(script) {
+                Ok(v) => format!("{v:?}"),
+                Err(e) => format!("EVALERR {e:?}"),
+            };
+        }
         if needle_str == "console" {
             let guard = state.console_log.lock().unwrap_or_else(|e| e.into_inner());
             let mut out = String::new();

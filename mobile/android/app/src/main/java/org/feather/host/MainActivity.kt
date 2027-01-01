@@ -1766,9 +1766,9 @@ class MainActivity : Activity() {
                                                 val ta = nativeDebugDump(tab.handle, "tag:textarea") ?: ""
                                                 val inp = nativeDebugDump(tab.handle, "tag:input") ?: ""
                                                 val role = nativeDebugDump(tab.handle, "attr:role") ?: ""
-                                                val css = nativeDebugDump(tab.handle, "css:xua3uq3") ?: ""
-                                                val css2 = nativeDebugDump(tab.handle, "css:grid-column") ?: ""
-                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nTA=\n" + ta + "\nCSS=\n" + css + "\nCSS2=\n" + css2) } catch (_: Exception) {}
+                                                val ev = nativeDebugDump(tab.handle, "eval:(function(){var all=document.querySelectorAll('*');var fib=0,props=0,cont=0,buttons=0;for(var i=0;i<all.length;i++){var el=all[i];for(var k in el){if(k.indexOf('__reactFiber$')===0)fib++;if(k.indexOf('__reactProps$')===0)props++;if(k.indexOf('__reactContainer$')===0)cont++;}if(el.tagName==='BUTTON')buttons++;}return JSON.stringify({ready:document.readyState,n:all.length,fib:fib,props:props,cont:cont,buttons:buttons,url:location.href,hasClick:typeof globalThis.__featherDispatchClick,title:document.title});})()") ?: ""
+                                                val ev2 = nativeDebugDump(tab.handle, "eval:JSON.stringify((function(){var out=[];for(var k in window){if(k.indexOf('__reactContainer')>=0||k.indexOf('__feather')===0)out.push(k);}return out;})())") ?: ""
+                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nTA=\n" + ta + "\nEV=\n" + ev + "\nEV2=\n" + ev2) } catch (_: Exception) {}
                                             }
                                         }
                                     }
