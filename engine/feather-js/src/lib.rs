@@ -3058,6 +3058,14 @@ const WEB_API_SHIM: &str = r##"
         __featherInvokeBucket("window", ev);
       }
       ev.currentTarget = null;
+      var _cnt = 0;
+      for (var _ci = 0; _ci < pathIds.length; _ci++) {
+        var _k = "el:" + pathIds[_ci];
+        if (listenerMap[_k] && listenerMap[_k][type]) _cnt += listenerMap[_k][type].length;
+      }
+      if (listenerMap["document"] && listenerMap["document"][type]) _cnt += listenerMap["document"][type].length;
+      if (listenerMap["window"] && listenerMap["window"][type]) _cnt += listenerMap["window"][type].length;
+      try { console.log("[TAPEVT] " + type + " tgt=" + (ev.target && ev.target.tagName) + " cls=" + String((ev.target && ev.target.className) || "").slice(0,48) + " listeners=" + _cnt + " stopped=" + stopped + " prevented=" + ev.defaultPrevented + " doc=" + !!(listenerMap["document"] && listenerMap["document"][type])); } catch (_) {}
       if (type === "click") clickPrevented = ev.defaultPrevented;
     }
     return !clickPrevented;
