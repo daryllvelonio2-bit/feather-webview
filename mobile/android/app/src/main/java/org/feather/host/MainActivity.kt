@@ -1750,6 +1750,10 @@ class MainActivity : Activity() {
                             if (tab.destroyed) return@execute
                             url = nativeTapAt(tab.handle, sx, sy)
                             inputInfo = if (url.isNullOrBlank()) nativeFocusedInput(tab.handle) else null
+                            try {
+                                val diag = "URL=" + (nativeCurrentUrl(tab.handle) ?: "") + "\nTAPURL=" + (url ?: "") + "\nCONSOLE=\n" + (nativeDebugDump(tab.handle, "console") ?: "") + "\nPROMPT=\n" + (nativeDebugDump(tab.handle, "prompt-textarea") ?: "") + "\nTEXTAREA=\n" + (nativeDebugDump(tab.handle, "tag:textarea") ?: "") + "\nINPUT=\n" + (nativeDebugDump(tab.handle, "tag:input") ?: "") + "\nASIDE=\n" + (nativeDebugDump(tab.handle, "tag:aside") ?: "")
+                                java.io.File(filesDir, "evt.txt").writeText(diag)
+                            } catch (_: Exception) {}
                         }
                         runOnUiThread {
                             if (tab.destroyed) return@runOnUiThread
