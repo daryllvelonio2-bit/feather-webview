@@ -3093,10 +3093,6 @@ const WEB_API_SHIM: &str = r##"
               cur = cur.parentElement;
             }
             if (g.console && g.console.log) g.console.log("[sb-open] doclayoutStyle=" + String(dlo && dlo.getAttribute && dlo.getAttribute("style") || "").slice(0, 700) + " chain=" + chain.join(" < "));
-            if (String(sbo.getAttribute && sbo.getAttribute("role") || "") === "dialog") {
-              try { sbo.style.setProperty("transform", "none", "important"); sbo.style.setProperty("background-color", "#ff0000", "important"); sbo.style.setProperty("z-index", "99999", "important"); } catch (_) {}
-              if (g.console && g.console.log) g.console.log("[sb-force] applied sbStyle=" + String(sbo.getAttribute("style") || ""));
-            }
           } catch (eo) { if (g.console && g.console.log) g.console.log("[sb-open] err=" + eo); }
         }, 600);
       } catch (_) {}
