@@ -1751,31 +1751,6 @@ class MainActivity : Activity() {
                             if (tab.destroyed) return@execute
                             url = nativeTapAt(tab.handle, sx, sy)
                             inputInfo = if (url.isNullOrBlank()) nativeFocusedInput(tab.handle) else null
-                            try {
-                                val sc = nativePresentScale(tab.handle)
-                                val hx = sx / sc
-                                val hy = sy / sc + nativeScrollOffset(tab.handle)
-                                val diag = "URL=" + (nativeCurrentUrl(tab.handle) ?: "") + "\nTAPURL=" + (url ?: "") + "\nINPUT=" + (inputInfo ?: "") + "\nHITPX=" + hx + "," + hy + "\nCONSOLE=\n" + (nativeDebugDump(tab.handle, "console") ?: "")
-                                java.io.File(filesDir, "evt.txt").writeText(diag)
-                                pumpHandler.postDelayed({
-                                    engineExec.execute {
-                                        synchronized(tab.engineLock) {
-                                            if (!tab.destroyed) {
-                                                val hit = nativeDebugDump(tab.handle, "hit:" + hx + "," + hy) ?: ""
-                                                val grid = nativeDebugDump(tab.handle, "grid:") ?: ""
-                                                val attr = nativeDebugDump(tab.handle, "attr:contenteditable") ?: ""
-                                                val ta = nativeDebugDump(tab.handle, "tag:textarea") ?: ""
-                                                val inp = nativeDebugDump(tab.handle, "tag:input") ?: ""
-                                                val role = nativeDebugDump(tab.handle, "attr:role") ?: ""
-                                                val ev = nativeDebugDump(tab.handle, "eval:(function(){var all=document.querySelectorAll('*');var fib=0,props=0,cont=0,buttons=0;for(var i=0;i<all.length;i++){var el=all[i];for(var k in el){if(k.indexOf('__reactFiber$')===0)fib++;if(k.indexOf('__reactProps$')===0)props++;if(k.indexOf('__reactContainer$')===0)cont++;}if(el.tagName==='BUTTON')buttons++;}return JSON.stringify({ready:document.readyState,n:all.length,fib:fib,props:props,cont:cont,buttons:buttons,url:location.href,hasClick:typeof globalThis.__featherDispatchClick,title:document.title});})()") ?: ""
-                                                val ev2 = nativeDebugDump(tab.handle, "eval:JSON.stringify((function(){var out=[];for(var k in window){if(k.indexOf('__reactContainer')>=0||k.indexOf('__feather')===0)out.push(k);}return out;})())") ?: ""
-                                                val ev3 = nativeDebugDump(tab.handle, "eval:(function(){var out=[];var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var el=all[i];var r=el.getBoundingClientRect();if(r.width>=370&&r.height>=430){var cs=getComputedStyle(el);out.push({tag:el.tagName,cls:String(el.className).slice(0,70),x:r.x,y:r.y,w:r.width,h:r.height,pos:cs.getPropertyValue('position'),bg:cs.getPropertyValue('background-color'),pe:cs.getPropertyValue('pointer-events')});}}return JSON.stringify(out.slice(0,12));})()") ?: ""
-                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nTA=\n" + ta + "\nEV=\n" + ev + "\nEV2=\n" + ev2 + "\nEV3=\n" + ev3) } catch (_: Exception) {}
-                                            }
-                                        }
-                                    }
-                                }, 2500L)
-                            } catch (_: Exception) {}
                         }
                         runOnUiThread {
                             if (tab.destroyed) return@runOnUiThread
@@ -1787,6 +1762,25 @@ class MainActivity : Activity() {
                                 updateChrome()
                                 render()
                                 schedulePostTapPumps(tab)
+                                try {
+                                    val sc2 = nativePresentScale(tab.handle)
+                                    val hx2 = sx / sc2
+                                    val hy2 = sy / sc2 + nativeScrollOffset(tab.handle)
+                                    val diag2 = "URL=" + (nativeCurrentUrl(tab.handle) ?: "") + "\nHITPX=" + hx2 + "," + hy2 + "\nCONSOLE=\n" + (nativeDebugDump(tab.handle, "console") ?: "")
+                                    java.io.File(filesDir, "evt.txt").writeText(diag2)
+                                    pumpHandler.postDelayed({
+                                        engineExec.execute {
+                                            synchronized(tab.engineLock) {
+                                                if (!tab.destroyed) {
+                                                    val hit2 = nativeDebugDump(tab.handle, "hit:" + hx2 + "," + hy2) ?: ""
+                                                    val evA = nativeDebugDump(tab.handle, "eval:(function(){var all=document.querySelectorAll('*');var fib=0,props=0,cont=0,buttons=0;for(var i=0;i<all.length;i++){var el=all[i];for(var k in el){if(k.indexOf('__reactFiber$')===0)fib++;if(k.indexOf('__reactProps$')===0)props++;if(k.indexOf('__reactContainer$')===0)cont++;}if(el.tagName==='BUTTON')buttons++;}return JSON.stringify({ready:document.readyState,n:all.length,fib:fib,props:props,cont:cont,buttons:buttons,url:location.href,title:document.title});})()") ?: ""
+                                                    val evB = nativeDebugDump(tab.handle, "eval:(function(){var out={};try{var a=document.createElement('a');out.created=!!a;try{a.href='https://m.youtube.com/watch?v=x';out.hrefSet=a.href;}catch(e2){out.hrefErr=String(e2).slice(0,200);}try{out.pathname=a.pathname;}catch(e3){out.pnErr=String(e3).slice(0,200);}try{out.protocol=a.protocol;}catch(e4){out.protoErr=String(e4).slice(0,150);}try{out.host=a.host;}catch(e5){out.hostErr=String(e5).slice(0,150);}try{out.hostname=a.hostname;}catch(e6){out.hostnErr=String(e6).slice(0,150);}try{out.search=a.search;}catch(e7){out.searchErr=String(e7).slice(0,150);}out.errs=window.__featherErrors?window.__featherErrors.length:-1;}catch(e){out.err=String(e).slice(0,250);}return JSON.stringify(out);})()") ?: ""
+                                                    try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit2 + "\nEV=\n" + evA + "\nEV2=\n" + evB) } catch (_: Exception) {}
+                                                }
+                                            }
+                                        }
+                                    }, 2500L)
+                                } catch (_: Exception) {}
                                 if (!inputInfo.isNullOrBlank()) {
                                     showPageInputDialog(tab, inputInfo)
                                 }

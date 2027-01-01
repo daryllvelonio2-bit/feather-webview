@@ -2196,6 +2196,67 @@ fn wrap_node_list(values: Vec<JsValue>, ctx: &mut boa_engine::Context) -> JsResu
 
 const WEB_API_SHIM: &str = r##"
 (function(g) {
+  // DIAG-ONLY (do not merge): surface unhandled rejections + window errors
+  // to console so silent bootstrap failures become visible in dumps.
+  try {
+    g.addEventListener("unhandledrejection", function(e) {
+      try { g.console.error("[feather-diag unhandledrejection] " + String((e && e.reason && (e.reason.stack || e.reason.message)) || (e && e.reason)).slice(0, 800)); } catch (_) {}
+    });
+    g.addEventListener("error", function(e) {
+      try { g.console.error("[feather-diag window.onerror] " + String((e && e.error && (e.error.stack || e.error.message)) || (e && e.message)).slice(0, 800)); } catch (_) {}
+    });
+  } catch (_) {}
+  // DIAG-ONLY (do not merge): trap `_.Bm` assignment on the YT bundle
+  // namespace so we can wrap `Bm.prototype.transition` before any
+  // load-time transition fires (app state machine trace).
+  try {
+    if (!g.default_c3_base) {
+      var __trap = {};
+      Object.defineProperty(__trap, "Bm", {
+        configurable: true,
+        set: function(v) {
+          Object.defineProperty(this, "Bm", { value: v, writable: true, configurable: true, enumerable: true });
+          try {
+            if (v && v.prototype && typeof v.prototype.transition === "function") {
+              var __orig = v.prototype.transition;
+              v.prototype.transition = function(a, b) {
+                try {
+                  (g.__featherTransitions = g.__featherTransitions || []).push("from=" + this.state + " to=" + a);
+                } catch (_) {}
+                return __orig.call(this, a, b);
+              };
+            }
+          } catch (_) {}
+        }
+      });
+      g.default_c3_base = __trap;
+    }
+    try {
+      var __trapX = g.default_c3_base;
+      if (__trapX && !Object.getOwnPropertyDescriptor(__trapX, "Xpa")) {
+        Object.defineProperty(__trapX, "Xpa", {
+          configurable: true,
+          set: function(p) {
+            Object.defineProperty(this, "Xpa", { value: p, writable: true, configurable: true, enumerable: true });
+            try {
+              if (p && typeof p.then === "function") {
+                var __ot = p.then.bind(p);
+                p.then = function(onF, onR) {
+                  var q = __ot(onF, onR);
+                  try {
+                    return q.then(undefined, function(e) {
+                      try { (g.__featherErrors = g.__featherErrors || []).push("XPA-REJ: " + String((e && (e.stack || e.message)) || e).slice(0, 700)); } catch (_) {}
+                      throw e;
+                    });
+                  } catch (_) { return q; }
+                };
+              }
+            } catch (_) {}
+          }
+        });
+      }
+    } catch (_) {}
+  } catch (_) {}
   // Guard Object.defineProperty / Reflect.defineProperty accessor -> data
   // transitions against Boa 0.21's GetPropertyByName inline-cache bug, where
   // redefining a getter (`{ value: v }` inside `get prop()`) leaves
@@ -3103,11 +3164,62 @@ const WEB_API_SHIM: &str = r##"
     try { el.textContent = value; } catch (_) { return false; }
     return true;
   };
+  g.__featherDispatchFocus = function(chainIds, type) {
+    var pathIds = [];
+    for (var fi = 0; fi < chainIds.length; fi++) pathIds.push(chainIds[fi]);
+    if (!pathIds.length) return true;
+    var fstopped = false;
+    var fev = {
+      type: type,
+      bubbles: type === "focusin",
+      cancelable: false,
+      isTrusted: true,
+      target: __featherEnsureWrapper(pathIds[0]),
+      srcElement: null,
+      currentTarget: null,
+      relatedTarget: null,
+      defaultPrevented: false,
+      preventDefault: function() { this.defaultPrevented = true; },
+      stopPropagation: function() { fstopped = true; },
+      stopImmediatePropagation: function() { fstopped = true; this.__featherStopImmediate = true; }
+    };
+    fev.srcElement = fev.target;
+    if (type === "focus" || type === "focusin") g.__featherActiveElement = fev.target;
+    if (type === "focus") {
+      fev.currentTarget = fev.target;
+      __featherInvokeBucket("el:" + pathIds[0], fev);
+      return !fev.defaultPrevented;
+    }
+    for (var fj = 0; fj < pathIds.length; fj++) {
+      if (fstopped) break;
+      fev.currentTarget = __featherEnsureWrapper(pathIds[fj]);
+      __featherInvokeBucket("el:" + pathIds[fj], fev);
+    }
+    if (!fstopped && g.document) {
+      fev.currentTarget = g.document;
+      __featherInvokeBucket("document", fev);
+    }
+    if (!fstopped) {
+      fev.currentTarget = g;
+      __featherInvokeBucket("window", fev);
+    }
+    return !fev.defaultPrevented;
+  };
   g.__featherDispatchInput = function(chainIds, value) {
     var pathIds = [];
     var i;
     for (i = 0; i < chainIds.length; i++) pathIds.push(chainIds[i]);
     var stopped = false;
+    var inputTarget = pathIds.length ? __featherEnsureWrapper(pathIds[0]) : null;
+    if (inputTarget) {
+      try {
+        var inputTag = String(inputTarget.tagName || "").toUpperCase();
+        if (inputTag === "TEXTAREA" || inputTag === "INPUT") {
+          inputTarget.setAttribute("value", value);
+          if (inputTag === "TEXTAREA") inputTarget.textContent = value;
+        }
+      } catch (_) {}
+    }
     var ev = {
       type: "input",
       bubbles: true,
@@ -3137,20 +3249,27 @@ const WEB_API_SHIM: &str = r##"
     try {
       if (g.InputEvent && g.InputEvent.prototype) Object.setPrototypeOf(ev, g.InputEvent.prototype);
     } catch (_) {}
-    for (i = 0; i < pathIds.length; i++) {
-      if (stopped) break;
-      ev.currentTarget = __featherEnsureWrapper(pathIds[i]);
-      __featherInvokeBucket("el:" + pathIds[i], ev);
+    var inputTypes = ["beforeinput", "input", "change"];
+    for (var it = 0; it < inputTypes.length; it++) {
+      ev.type = inputTypes[it];
+      stopped = false;
+      ev.__featherStopImmediate = false;
+      ev.defaultPrevented = false;
+      for (i = 0; i < pathIds.length; i++) {
+        if (stopped) break;
+        ev.currentTarget = __featherEnsureWrapper(pathIds[i]);
+        __featherInvokeBucket("el:" + pathIds[i], ev);
+      }
+      if (!stopped && g.document) {
+        ev.currentTarget = g.document;
+        __featherInvokeBucket("document", ev);
+      }
+      if (!stopped) {
+        ev.currentTarget = g;
+        __featherInvokeBucket("window", ev);
+      }
+      ev.currentTarget = null;
     }
-    if (!stopped && g.document) {
-      ev.currentTarget = g.document;
-      __featherInvokeBucket("document", ev);
-    }
-    if (!stopped) {
-      ev.currentTarget = g;
-      __featherInvokeBucket("window", ev);
-    }
-    ev.currentTarget = null;
     return !ev.defaultPrevented;
   };
   g.addEventListener = function(t, fn) { g.__featherAddListener("window", t, fn); };
@@ -3160,6 +3279,7 @@ const WEB_API_SHIM: &str = r##"
     g.document.addEventListener = function(t, fn) { g.__featherAddListener("document", t, fn); };
     g.document.removeEventListener = function(t, fn) { g.__featherRemoveListener("document", t, fn); };
     g.document.dispatchEvent = function(evt) { return g.__featherDispatchEvent("document", evt); };
+    if (!("oninput" in g.document)) g.document.oninput = null;
     g.document.readyState = "loading";
   }
   g.__featherDispatchLifecycle = function() {
@@ -3843,10 +3963,11 @@ const WEB_API_SHIM: &str = r##"
           };
         };
       }
-      if (g.document.activeElement === undefined) {
+      try { Object.defineProperty(g.document, "activeElement", { get: function() { return g.__featherActiveElement || g.document.body || null; }, configurable: true }); } catch (_) {}
+      if (false) {
         try {
           Object.defineProperty(g.document, "activeElement", {
-            get: function() { return g.document.body || null; },
+            get: function() { return g.__featherActiveElement || g.document.body || null; },
             configurable: true
           });
         } catch (_) {}
@@ -8060,13 +8181,10 @@ fn elem_value_get(
     };
     let val = with_bridge(|bridge| {
         bridge.with_document(|d| {
-            let tag = d.tag_name(id);
-            if tag.eq_ignore_ascii_case("textarea") {
-                return d.text_content(id);
-            }
             if let Some(v) = d.get_attr(id, "value") {
                 return v.to_owned();
             }
+            let tag = d.tag_name(id);
             if tag.eq_ignore_ascii_case("select") {
                 let mut first_opt: Option<String> = None;
                 let mut selected_opt: Option<String> = None;

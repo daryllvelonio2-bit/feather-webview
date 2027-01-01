@@ -5460,10 +5460,12 @@ impl WebView {
                     && !ty.eq_ignore_ascii_case("radio")
                 {
                     self.focused_node_id = Some(cur);
+                    self.dispatch_focus_events(cur);
                     return None;
                 }
             } else if tag.eq_ignore_ascii_case("textarea") {
                 self.focused_node_id = Some(cur);
+                self.dispatch_focus_events(cur);
                 return None;
             } else if self
                 .document
@@ -5471,6 +5473,7 @@ impl WebView {
                 .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
             {
                 self.focused_node_id = Some(cur);
+                self.dispatch_focus_events(cur);
                 return None;
             } else if is_submit && tag.eq_ignore_ascii_case("form") && !js_prevented_default {
                 return self.submit_form_node(cur);
@@ -5559,6 +5562,31 @@ impl WebView {
         }
     }
 
+    #[cfg(feature = "js")]
+    fn dispatch_focus_events(&mut self, id: feather_dom::NodeId) {
+        let mut chain: Vec<feather_dom::NodeId> = Vec::new();
+        let mut cur = Some(id);
+        while let Some(nid) = cur {
+            if nid == self.document.document_node() || chain.len() > 64 {
+                break;
+            }
+            chain.push(nid);
+            cur = self.document.parent_of(nid);
+        }
+        let ids = chain
+            .iter()
+            .map(|nid| nid.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let script = format!(
+            "globalThis.__featherDispatchFocus && __featherDispatchFocus([{ids}], 'focus'); globalThis.__featherDispatchFocus && __featherDispatchFocus([{ids}], 'focusin');"
+        );
+        let _ = self.eval(&script);
+    }
+
+    #[cfg(not(feature = "js"))]
+    fn dispatch_focus_events(&mut self, _id: feather_dom::NodeId) {}
+
     /// Return `(label, value, is_password)` when the currently focused node
     /// is an editable `<input>` or `<textarea>` (used by mobile shells to
     /// open a native text-entry dialog).
@@ -5572,7 +5600,12 @@ impl WebView {
                 .or_else(|| self.document.get_attr(id, "name"))
                 .unwrap_or("Text")
                 .to_owned();
-            return Some((label, self.document.text_content(id), false));
+            let value = self
+                .document
+                .get_attr(id, "value")
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.document.text_content(id));
+            return Some((label, value, false));
         }
         if tag.eq_ignore_ascii_case("input") {
             let ty = self.document.get_attr(id, "type").unwrap_or("text");
@@ -5642,34 +5675,30 @@ impl WebView {
             );
             return self.eval(&script).is_ok();
         }
-        let ok = if tag.eq_ignore_ascii_case("textarea") {
-            self.document.set_text_content(id, value)
-        } else if tag.eq_ignore_ascii_case("input") {
-            self.document.set_attr(id, "value", value)
-        } else {
-            false
-        };
+        if !tag.eq_ignore_ascii_case("textarea") && !tag.eq_ignore_ascii_case("input") {
+            return false;
+        }
+        let mut chain: Vec<feather_dom::NodeId> = Vec::new();
+        let mut cur = Some(id);
+        while let Some(nid) = cur {
+            if nid == self.document.document_node() || chain.len() > 64 {
+                break;
+            }
+            chain.push(nid);
+            cur = self.document.parent_of(nid);
+        }
+        let ids = chain
+            .iter()
+            .map(|nid| nid.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let json = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned());
+        let script = format!(
+            "globalThis.__featherDispatchInput && __featherDispatchInput([{ids}], {json});"
+        );
+        let ok = self.eval(&script).is_ok();
         if ok {
             self.linked_layout.get_mut().take();
-            let mut chain: Vec<feather_dom::NodeId> = Vec::new();
-            let mut cur = Some(id);
-            while let Some(nid) = cur {
-                if nid == self.document.document_node() || chain.len() > 64 {
-                    break;
-                }
-                chain.push(nid);
-                cur = self.document.parent_of(nid);
-            }
-            let ids = chain
-                .iter()
-                .map(|nid| nid.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-            let json = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned());
-            let script = format!(
-                "globalThis.__featherDispatchInput && __featherDispatchInput([{ids}], {json});"
-            );
-            let _ = self.eval(&script);
         }
         ok
     }
