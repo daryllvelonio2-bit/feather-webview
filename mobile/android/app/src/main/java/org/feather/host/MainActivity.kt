@@ -94,6 +94,19 @@ class MainActivity : Activity() {
         6800L, 8800L, 11500L, 15000L, 19500L
     )
 
+    private val postTapPumpDelaysMs = longArrayOf(16L, 48L, 120L, 260L, 600L)
+
+    private fun schedulePostTapPumps(tab: Tab) {
+        for (delay in postTapPumpDelaysMs) {
+            pumpHandler.postDelayed({
+                if (tab.destroyed || tab !== activeTab || tab.loading || isHome()) {
+                    return@postDelayed
+                }
+                render()
+            }, delay)
+        }
+    }
+
     private fun schedulePostLoadPumps(tab: Tab, gen: Long) {
         for (delay in postLoadPumpDelaysMs) {
             pumpHandler.postDelayed({
@@ -1747,11 +1760,7 @@ class MainActivity : Activity() {
                                 syncAddressBar()
                                 updateChrome()
                                 render()
-                                // React commits click state on requestAnimationFrame (16ms timer);
-                                // repaint after that frame so the tap result appears immediately.
-                                pumpHandler.postDelayed({
-                                    if (!tab.destroyed && tab === activeTab && !tab.loading && !isHome()) render()
-                                }, 34L)
+                                schedulePostTapPumps(tab)
                                 if (!inputInfo.isNullOrBlank()) {
                                     showPageInputDialog(tab, inputInfo)
                                 }
