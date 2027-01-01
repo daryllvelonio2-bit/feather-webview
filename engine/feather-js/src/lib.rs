@@ -3442,6 +3442,9 @@ const WEB_API_SHIM: &str = r##"
         var jlRepl = "catch(n){try{console.log('[jlCatch] load='+String(e.props&&e.props.__load).slice(0,120)+' ctor='+(n&&n.constructor&&n.constructor.name)+' susp='+M4(n)+' sp='+e.serverPreserved+' hyd='+e.hydrated+' st='+(n&&n.thenable&&n.thenable.status)+' str='+String(n).slice(0,150))}catch(_){}throw t&&M&&e.serverPreserved&&!e.hydrated&&M4(n)?new LO(n.thenable):n}";
         out = out.split("catch(n){throw t&&M&&e.serverPreserved&&!e.hydrated&&M4(n)?new LO(n.thenable):n}").join(jlRepl);
       }
+      if (out.indexOf("typeof e.then==`function`&&(e=new j4(e))") >= 0) {
+        out = out.replace("typeof e.then==`function`&&(e=new j4(e))", "typeof e.then==`function`&&(console.log('[wrapJ4] stack='+String((new Error()).stack).slice(0,600)+' tick='+Date.now()),e.then(function(v){console.log('[wrapJ4val] st='+e.status+' v='+String(v).slice(0,200))},function(er){console.log('[wrapJ4rej] '+String(er).slice(0,150))}),e=new j4(e))");
+      }
       if (out.indexOf("this.name=`DeferredHydrationSuspension`") >= 0) {
         out = out.replace("this.name=`DeferredHydrationSuspension`", "this.name=`DeferredHydrationSuspension`;try{console.log('[LO] type='+Object.prototype.toString.call(e)+' ctor='+(e&&e.constructor&&e.constructor.name)+' status='+(e&&e.status)+' keys='+(e?Object.keys(e).join(','):'')+' str='+String(e).slice(0,120)+' stk='+String((new Error()).stack).slice(0,700))}catch(_){}");
       }
@@ -3452,7 +3455,7 @@ const WEB_API_SHIM: &str = r##"
         out = out.replace("let i=Promise.resolve(r).then(t=>{e.loadedBody=ou(t)})", "let i=Promise.resolve(r).then(t=>{try{e.loadedBody=ou(t);console.log('[preloadBodyOK] '+String(e.props.__load).slice(0,120))}catch(er){console.log('[preloadBodyERR] '+String(er)+' '+String(e.props.__load).slice(0,120));throw er}},function(er){console.log('[preloadBodyREJ] '+String(er));throw er})");
       }
       if (out.indexOf("function B4(e,t){let n=z4?.has(e)===!0?()=>void pt(t,0):()=>{(z4??=new WeakSet).add(e),t()};e.then(n,n)}") >= 0) {
-        out = out.replace("function B4(e,t){let n=z4?.has(e)===!0?()=>void pt(t,0):()=>{(z4??=new WeakSet).add(e),t()};e.then(n,n)}", "function B4(e,t){let n=z4?.has(e)===!0?()=>void pt(t,0):()=>{(z4??=new WeakSet).add(e),t()};console.log('[B4call] had='+(z4?.has(e)===!0)+' st='+e.status);e.then(function(v){console.log('[B4yes] had='+(z4?.has(e)===!0)+' st='+e.status);n(v)},function(er){console.log('[B4no] err='+er+' st='+e.status);n(er)})}");
+        out = out.replace("function B4(e,t){let n=z4?.has(e)===!0?()=>void pt(t,0):()=>{(z4??=new WeakSet).add(e),t()};e.then(n,n)}", "function B4(e,t){let n=z4?.has(e)===!0?()=>void pt(t,0):()=>{(z4??=new WeakSet).add(e),t()};console.log('[B4call] had='+(z4?.has(e)===!0)+' st='+e.status);e.then(function(v){console.log('[B4yes] had='+(z4?.has(e)===!0)+' st='+e.status+' v='+String(v).slice(0,200));n(v)},function(er){console.log('[B4no] err='+er+' st='+e.status);n(er)})}");
       }
       if (out.indexOf("throw Error(`Icon asset did not contain its declared sprite.`)") >= 0) {
         out = out.replace("throw Error(`Icon asset did not contain its declared sprite.`)", "{try{console.log('[spriteFail] url='+r.url+' len='+i.length+' ce='+a.content.childElementCount+' local='+(o&&o.localName)+' id='+(o&&o.id)+' want='+r.id+' miss='+r.symbolIds.filter(function(q){return !o||!o.querySelector('symbol[id=\"'+q+'\"]')}).join('|'))}catch(_){}throw Error(`Icon asset did not contain its declared sprite.`)}");
