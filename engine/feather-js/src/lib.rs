@@ -3902,7 +3902,8 @@ const WEB_API_SHIM: &str = r##"
           };
         };
       }
-      if (g.document.activeElement === undefined) {
+      try { Object.defineProperty(g.document, "activeElement", { get: function() { return g.__featherActiveElement || g.document.body || null; }, configurable: true }); } catch (_) {}
+      if (false) {
         try {
           Object.defineProperty(g.document, "activeElement", {
             get: function() { return g.__featherActiveElement || g.document.body || null; },

@@ -5245,6 +5245,7 @@ impl WebView {
                     && !ty.eq_ignore_ascii_case("radio")
                 {
                     self.focused_node_id = Some(cur);
+                    self.dispatch_focus_events(cur);
                     return None;
                 }
             } else if tag.eq_ignore_ascii_case("textarea")
@@ -5254,6 +5255,7 @@ impl WebView {
                     .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
             {
                 self.focused_node_id = Some(cur);
+                self.dispatch_focus_events(cur);
                 return None;
             } else if is_submit && tag.eq_ignore_ascii_case("form") && !js_prevented_default {
                 return self.submit_form_node(cur);
@@ -5341,6 +5343,31 @@ impl WebView {
             link_url
         }
     }
+
+    #[cfg(feature = "js")]
+    fn dispatch_focus_events(&mut self, id: feather_dom::NodeId) {
+        let mut chain: Vec<feather_dom::NodeId> = Vec::new();
+        let mut cur = Some(id);
+        while let Some(nid) = cur {
+            if nid == self.document.document_node() || chain.len() > 64 {
+                break;
+            }
+            chain.push(nid);
+            cur = self.document.parent_of(nid);
+        }
+        let ids = chain
+            .iter()
+            .map(|nid| nid.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let script = format!(
+            "globalThis.__featherDispatchFocus && __featherDispatchFocus([{ids}], 'focus'); globalThis.__featherDispatchFocus && __featherDispatchFocus([{ids}], 'focusin');"
+        );
+        let _ = self.eval(&script);
+    }
+
+    #[cfg(not(feature = "js"))]
+    fn dispatch_focus_events(&mut self, _id: feather_dom::NodeId) {}
 
     /// Return `(label, value, is_password)` when the currently focused node
     /// is an editable `<input>` or `<textarea>` (used by mobile shells to
