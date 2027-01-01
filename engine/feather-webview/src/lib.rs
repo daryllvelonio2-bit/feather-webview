@@ -2557,7 +2557,18 @@ fn hit_test(
             clips.push((inv, r));
         }
         for child in &bx.children {
-            walk(child, px, py, total, z, depth + 1, order, clips, styles, best);
+            walk(
+                child,
+                px,
+                py,
+                total,
+                z,
+                depth + 1,
+                order,
+                clips,
+                styles,
+                best,
+            );
         }
         if clipped {
             clips.pop();
@@ -4781,37 +4792,78 @@ impl WebView {
             let x: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(-1.0);
             let y: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(-1.0);
             let guard = self.linked_layout.borrow();
-            let Some(lay) = guard.as_ref() else { return "hit=<no layout>\n".into() };
-            let Some(mut target) = hit_test(lay, x, y, &self.styles) else { return "hit=<none>\n".into() };
+            let Some(lay) = guard.as_ref() else {
+                return "hit=<no layout>\n".into();
+            };
+            let Some(mut target) = hit_test(lay, x, y, &self.styles) else {
+                return "hit=<none>\n".into();
+            };
             while self.document.tag_name(target).is_empty() {
                 match self.document.parent_of(target) {
                     Some(parent) => target = parent,
                     None => break,
                 }
             }
-            fn find_rect(b: &feather_layout::LayoutBox, node: feather_dom::NodeId) -> Option<(f32, f32, f32, f32, bool)> {
-                if b.node == node { return Some((b.rect.x, b.rect.y, b.rect.width, b.rect.height, b.visible)); }
-                for c in &b.children { if let Some(r) = find_rect(c, node) { return Some(r); } }
+            fn find_rect(
+                b: &feather_layout::LayoutBox,
+                node: feather_dom::NodeId,
+            ) -> Option<(f32, f32, f32, f32, bool)> {
+                if b.node == node {
+                    return Some((b.rect.x, b.rect.y, b.rect.width, b.rect.height, b.visible));
+                }
+                for c in &b.children {
+                    if let Some(r) = find_rect(c, node) {
+                        return Some(r);
+                    }
+                }
                 None
             }
-            let mut out = format!("hit=({x:.1},{y:.1}) target={target} tag={} id={:?} class={:?} ce={:?}\n", self.document.tag_name(target), self.document.get_attr(target, "id"), self.document.get_attr(target, "class"), self.document.get_attr(target, "contenteditable"));
+            let mut out = format!(
+                "hit=({x:.1},{y:.1}) target={target} tag={} id={:?} class={:?} ce={:?}\n",
+                self.document.tag_name(target),
+                self.document.get_attr(target, "id"),
+                self.document.get_attr(target, "class"),
+                self.document.get_attr(target, "contenteditable")
+            );
             let mut cur = Some(target);
             let mut n = 0;
             while let Some(id) = cur {
                 let st = self.styles.get(&id);
-                let rect = find_rect(&lay.root, id).map(|(rx, ry, rw, rh, v)| format!("({rx:.0},{ry:.0},{rw:.0}x{rh:.0},v={})", usize::from(v))).unwrap_or_else(|| "none".into());
+                let rect = find_rect(&lay.root, id)
+                    .map(|(rx, ry, rw, rh, v)| {
+                        format!("({rx:.0},{ry:.0},{rw:.0}x{rh:.0},v={})", usize::from(v))
+                    })
+                    .unwrap_or_else(|| "none".into());
                 out.push_str(&format!("  anc[{n}] node={id} tag={} class={:?} display={:?} pos={:?} ov={:?} rect={rect}\n", self.document.tag_name(id), self.document.get_attr(id, "class"), st.map(|s| format!("{:?}", s.display)), st.map(|s| format!("{:?}", s.position)), st.map(|s| s.overflow_hidden)));
                 cur = self.document.parent_of(id);
                 n += 1;
-                if n >= 10 { break; }
+                if n >= 10 {
+                    break;
+                }
             }
-            fn dump_desc(doc: &feather_dom::Document, styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>, lay: &feather_layout::Layout, id: feather_dom::NodeId, depth: usize, out: &mut String, count: &mut usize) {
-                if *count > 300 || depth > 9 { return; }
+            fn dump_desc(
+                doc: &feather_dom::Document,
+                styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+                lay: &feather_layout::Layout,
+                id: feather_dom::NodeId,
+                depth: usize,
+                out: &mut String,
+                count: &mut usize,
+            ) {
+                if *count > 300 || depth > 9 {
+                    return;
+                }
                 for &ch in doc.children_of(id) {
-                    if *count > 300 { return; }
+                    if *count > 300 {
+                        return;
+                    }
                     if !doc.tag_name(ch).is_empty() {
                         let st = styles.get(&ch);
-                        let rect = find_rect(&lay.root, ch).map(|(rx, ry, rw, rh, v)| format!("({rx:.0},{ry:.0},{rw:.0}x{rh:.0},v={})", usize::from(v))).unwrap_or_else(|| "none".into());
+                        let rect = find_rect(&lay.root, ch)
+                            .map(|(rx, ry, rw, rh, v)| {
+                                format!("({rx:.0},{ry:.0},{rw:.0}x{rh:.0},v={})", usize::from(v))
+                            })
+                            .unwrap_or_else(|| "none".into());
                         out.push_str(&format!("  {}node={ch} tag={} class={:?} role={:?} id={:?} ce={:?} display={:?} pos={:?} grid={:?} grow={:?} w={:?} rect={rect}\n", "  ".repeat(depth), doc.tag_name(ch), doc.get_attr(ch, "class"), doc.get_attr(ch, "role"), doc.get_attr(ch, "id"), doc.get_attr(ch, "contenteditable"), st.map(|s| format!("{:?}", s.display)), st.map(|s| format!("{:?}", s.position)), st.map(|s| s.grid_columns), st.map(|s| s.flex_grow), st.map(|s| format!("{:?}", s.width))));
                         *count += 1;
                         dump_desc(doc, styles, lay, ch, depth + 1, out, count);
@@ -4819,16 +4871,31 @@ impl WebView {
                 }
             }
             let mut count = 0usize;
-            dump_desc(&self.document, &self.styles, lay, target, 0, &mut out, &mut count);
+            dump_desc(
+                &self.document,
+                &self.styles,
+                lay,
+                target,
+                0,
+                &mut out,
+                &mut count,
+            );
             return out;
         }
         if let Some(rest) = needle.strip_prefix("attr:") {
             let mut out = String::new();
             let mut count = 0usize;
             for &id in self.styles.keys() {
-                if count >= 40 { break; }
+                if count >= 40 {
+                    break;
+                }
                 if let Some(v) = self.document.get_attr(id, rest) {
-                    out.push_str(&format!("ATTR node={id} tag={} attr={rest}={v:?} class={:?} ce={:?}\n", self.document.tag_name(id), self.document.get_attr(id, "class"), self.document.get_attr(id, "contenteditable")));
+                    out.push_str(&format!(
+                        "ATTR node={id} tag={} attr={rest}={v:?} class={:?} ce={:?}\n",
+                        self.document.tag_name(id),
+                        self.document.get_attr(id, "class"),
+                        self.document.get_attr(id, "contenteditable")
+                    ));
                     count += 1;
                 }
             }
@@ -4839,19 +4906,46 @@ impl WebView {
             let mut count = 0usize;
             let lay_ref = self.linked_layout.borrow();
             for (&id, st) in &self.styles {
-                if count >= 40 { break; }
-                if matches!(st.display, feather_css::Display::Grid | feather_css::Display::InlineGrid)
-                    && (rest.is_empty() || self.document.get_attr(id, "class").is_some_and(|c| c.contains(rest)))
+                if count >= 40 {
+                    break;
+                }
+                if matches!(
+                    st.display,
+                    feather_css::Display::Grid | feather_css::Display::InlineGrid
+                ) && (rest.is_empty()
+                    || self
+                        .document
+                        .get_attr(id, "class")
+                        .is_some_and(|c| c.contains(rest)))
                 {
-                    let rect = lay_ref.as_ref().and_then(|l| {
-                        fn fr(b: &feather_layout::LayoutBox, node: feather_dom::NodeId) -> Option<(f32,f32,f32,f32)> {
-                            if b.node == node { return Some((b.rect.x,b.rect.y,b.rect.width,b.rect.height)); }
-                            for c in &b.children { if let Some(r) = fr(c,node) { return Some(r); } }
-                            None
-                        }
-                        fr(&l.root, id)
-                    }).map(|(x,y,w,h)| format!("({x:.0},{y:.0},{w:.0}x{h:.0})")).unwrap_or_else(|| "none".into());
-                    out.push_str(&format!("GRID node={id} tag={} class={:?} cols={} tracks={:?} rect={rect}\n", self.document.tag_name(id), self.document.get_attr(id,"class"), st.grid_columns, st.grid_template_columns));
+                    let rect = lay_ref
+                        .as_ref()
+                        .and_then(|l| {
+                            fn fr(
+                                b: &feather_layout::LayoutBox,
+                                node: feather_dom::NodeId,
+                            ) -> Option<(f32, f32, f32, f32)> {
+                                if b.node == node {
+                                    return Some((b.rect.x, b.rect.y, b.rect.width, b.rect.height));
+                                }
+                                for c in &b.children {
+                                    if let Some(r) = fr(c, node) {
+                                        return Some(r);
+                                    }
+                                }
+                                None
+                            }
+                            fr(&l.root, id)
+                        })
+                        .map(|(x, y, w, h)| format!("({x:.0},{y:.0},{w:.0}x{h:.0})"))
+                        .unwrap_or_else(|| "none".into());
+                    out.push_str(&format!(
+                        "GRID node={id} tag={} class={:?} cols={} tracks={:?} rect={rect}\n",
+                        self.document.tag_name(id),
+                        self.document.get_attr(id, "class"),
+                        st.grid_columns,
+                        st.grid_template_columns
+                    ));
                     count += 1;
                 }
             }
@@ -4863,13 +4957,21 @@ impl WebView {
             let mut n = 0usize;
             while let Some(pos) = self.stylesheet_text[start..].find(needle) {
                 let at = start + pos;
-                let lo = self.stylesheet_text[..at].char_indices().rev().nth(120).map(|(i, _)| i).unwrap_or(0);
+                let lo = self.stylesheet_text[..at]
+                    .char_indices()
+                    .rev()
+                    .nth(120)
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
                 let hi = (at + needle.len() + 240).min(self.stylesheet_text.len());
                 let snip = self.stylesheet_text[lo..hi].replace('\n', " ");
-                out.push_str(&snip); out.push('\n');
+                out.push_str(&snip);
+                out.push('\n');
                 start = at + needle.len();
                 n += 1;
-                if n >= 6 { break; }
+                if n >= 6 {
+                    break;
+                }
             }
             return out;
         }
@@ -5116,7 +5218,12 @@ impl WebView {
                     let mut depth = 0usize;
                     while let Some(pid) = cur {
                         let pst = styles.get(&pid);
-                        let prect = lay.and_then(|l| find_rect(&l.root, pid)).map(|(x, y, w, h, v)| format!("({x:.0},{y:.0},{w:.0}x{h:.0},vis={})", usize::from(v))).unwrap_or_else(|| "none".into());
+                        let prect = lay
+                            .and_then(|l| find_rect(&l.root, pid))
+                            .map(|(x, y, w, h, v)| {
+                                format!("({x:.0},{y:.0},{w:.0}x{h:.0},vis={})", usize::from(v))
+                            })
+                            .unwrap_or_else(|| "none".into());
                         out.push_str(&format!(
                             "  PARENT[{depth}] node={pid} tag={} class={:?} disp={:?} pos={:?} w={:?} minw={:?} maxw={:?} grow={:?} shrink={:?} basis={:?} grid={:?} tracks={:?} gcstart={:?} gcend={:?} gcspan={:?} rect={prect}\n",
                             doc.tag_name(pid), doc.get_attr(pid, "class"),
@@ -5128,7 +5235,9 @@ impl WebView {
                         ));
                         cur = doc.parent_of(pid);
                         depth += 1;
-                        if depth >= 8 { break; }
+                        if depth >= 8 {
+                            break;
+                        }
                     }
                 }
             }
@@ -5261,10 +5370,23 @@ impl WebView {
         let scale = self.present_scale();
         let page_x = x / scale;
         let page_y = y / scale + self.scroll_y;
-        let mut target = {
+        let hit = {
             let guard = self.linked_layout.borrow();
             let lay = guard.as_ref()?;
-            hit_test(lay, page_x, page_y, &self.styles)?
+            hit_test(lay, page_x, page_y, &self.styles)
+        };
+        let mut target = match hit {
+            Some(id) => id,
+            None => {
+                let doc_node = self.document.document_node();
+                let html = *self.document.children_of(doc_node).first()?;
+                self.document
+                    .children_of(html)
+                    .iter()
+                    .copied()
+                    .find(|&id| self.document.tag_name(id).eq_ignore_ascii_case("body"))
+                    .unwrap_or(html)
+            }
         };
         // Layout boxes can belong to text nodes; DOM events target the
         // nearest element so React delegation finds its fiber.
@@ -5364,10 +5486,27 @@ impl WebView {
                 tag.to_ascii_lowercase().as_str(),
                 "button" | "a" | "input" | "textarea" | "select"
             );
-            if !skip {
+            let mut in_form = false;
+            let mut anc = self.document.parent_of(target);
+            let mut hops = 0u32;
+            while let Some(id) = anc {
+                if self.document.tag_name(id).eq_ignore_ascii_case("form") {
+                    in_form = true;
+                    break;
+                }
+                hops += 1;
+                if hops > 32 {
+                    break;
+                }
+                anc = self.document.parent_of(id);
+            }
+            if !skip && in_form {
                 fn first_editable(
                     doc: &feather_dom::Document,
-                    styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+                    styles: &std::collections::HashMap<
+                        feather_dom::NodeId,
+                        feather_css::ComputedStyle,
+                    >,
                     id: feather_dom::NodeId,
                     depth: u32,
                 ) -> Option<feather_dom::NodeId> {
@@ -5376,7 +5515,10 @@ impl WebView {
                     }
                     for &ch in doc.children_of(id) {
                         let tag = doc.tag_name(ch);
-                        if doc.get_attr(ch, "contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")) {
+                        if doc
+                            .get_attr(ch, "contenteditable")
+                            .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+                        {
                             return Some(ch);
                         }
                         if tag.eq_ignore_ascii_case("textarea") {
@@ -5395,7 +5537,10 @@ impl WebView {
                                 return Some(ch);
                             }
                         }
-                        if styles.get(&ch).is_some_and(|st| st.display == feather_css::Display::None) {
+                        if styles
+                            .get(&ch)
+                            .is_some_and(|st| st.display == feather_css::Display::None)
+                        {
                             continue;
                         }
                         if let Some(found) = first_editable(doc, styles, ch, depth + 1) {
