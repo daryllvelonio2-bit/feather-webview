@@ -5234,13 +5234,11 @@ impl WebView {
                     self.focused_node_id = Some(cur);
                     return None;
                 }
-            } else if tag.eq_ignore_ascii_case("textarea") {
-                self.focused_node_id = Some(cur);
-                return None;
-            } else if self
-                .document
-                .get_attr(cur, "contenteditable")
-                .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+            } else if tag.eq_ignore_ascii_case("textarea")
+                || self
+                    .document
+                    .get_attr(cur, "contenteditable")
+                    .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
             {
                 self.focused_node_id = Some(cur);
                 return None;
