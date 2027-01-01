@@ -2725,6 +2725,39 @@ const WEB_API_SHIM: &str = r##"
       } catch (_) {}
     }
   }
+  // Boa's Array.prototype.sort uses Rust slice::sort_by, which aborts the
+  // process when a JS comparator is inconsistent (real engines implement an
+  // implementation-defined order instead). Provide a JS merge sort for the
+  // comparator form so page comparators can never panic the engine.
+  if (typeof Array.prototype.sort === "function" && !Array.prototype.sort.__featherSafeSort) {
+    var _featherOrigSort = Array.prototype.sort;
+    var _featherSafeSort = function(comparefn) {
+      if (typeof comparefn !== "function") return _featherOrigSort.call(this, comparefn);
+      var len = this.length >>> 0;
+      var arr = [];
+      for (var i = 0; i < len; i++) arr.push(this[i]);
+      var merge = function(a) {
+        if (a.length <= 1) return a;
+        var mid = a.length >> 1;
+        var left = merge(a.slice(0, mid));
+        var right = merge(a.slice(mid));
+        var out = [], li = 0, ri = 0;
+        while (li < left.length && ri < right.length) {
+          var cmp = comparefn(left[li], right[ri]);
+          if (cmp > 0) out.push(right[ri++]);
+          else out.push(left[li++]);
+        }
+        while (li < left.length) out.push(left[li++]);
+        while (ri < right.length) out.push(right[ri++]);
+        return out;
+      };
+      var sorted = merge(arr);
+      for (var k = 0; k < len; k++) this[k] = sorted[k];
+      return this;
+    };
+    _featherSafeSort.__featherSafeSort = true;
+    Array.prototype.sort = _featherSafeSort;
+  }
   var _htmlProtoMap = {
     input: "HTMLInputElement", button: "HTMLButtonElement",
     a: "HTMLAnchorElement", img: "HTMLImageElement", div: "HTMLDivElement",
@@ -3498,9 +3531,6 @@ const WEB_API_SHIM: &str = r##"
       }
       if (out.indexOf("else try{GT()}catch(e){if(Yw===0)throw e;(Xw??=[]).push(e)}") >= 0) {
         out = out.replace("else try{GT()}catch(e){if(Yw===0)throw e;(Xw??=[]).push(e)}", "else try{GT()}catch(e){try{console.log('[ATerr] Yw='+Yw+' e='+String(e)+' stk='+String(e&&e.stack).slice(0,500))}catch(_){}if(Yw===0)throw e;(Xw??=[]).push(e)}");
-      }
-      if (out.indexOf("function sa(e,t){me&&w&&I(e,w,E),Ot()&&Dt(e.nativeReadSource(t),e.revision)}") >= 0) {
-        out = out.replace("function sa(e,t){me&&w&&I(e,w,E),Ot()&&Dt(e.nativeReadSource(t),e.revision)}", "function sa(e,t){try{console.log('[sigSa] e='+String(e)+' t='+String(t)+' hasNRS='+(e&&typeof e.nativeReadSource)+' keys='+(e&&typeof e==='object'?Object.keys(e).slice(0,8).join(','):'')+' stk='+String((new Error()).stack).slice(0,400))}catch(_){}me&&w&&I(e,w,E),Ot()&&Dt(e.nativeReadSource(t),e.revision)}");
       }
       if (out.indexOf("this.name=`DeferredHydrationSuspension`") >= 0) {
         out = out.replace("this.name=`DeferredHydrationSuspension`", "this.name=`DeferredHydrationSuspension`;try{console.log('[LO] type='+Object.prototype.toString.call(e)+' ctor='+(e&&e.constructor&&e.constructor.name)+' status='+(e&&e.status)+' keys='+(e?Object.keys(e).join(','):'')+' str='+String(e).slice(0,120)+' stk='+String((new Error()).stack).slice(0,700))}catch(_){}");
