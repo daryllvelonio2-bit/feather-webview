@@ -5095,6 +5095,25 @@ impl WebView {
                         rect,
                     ));
                 *count += 1;
+                if tag_needle.as_deref() == Some("textarea") {
+                    let mut cur = doc.parent_of(id);
+                    let mut depth = 0usize;
+                    while let Some(pid) = cur {
+                        let pst = styles.get(&pid);
+                        let prect = lay.and_then(|l| find_rect(&l.root, pid)).map(|(x, y, w, h, v)| format!("({x:.0},{y:.0},{w:.0}x{h:.0},vis={})", usize::from(v))).unwrap_or_else(|| "none".into());
+                        out.push_str(&format!(
+                            "  PARENT[{depth}] node={pid} tag={} class={:?} disp={:?} pos={:?} w={:?} minw={:?} maxw={:?} grow={:?} shrink={:?} basis={:?} grid={:?} tracks={:?} rect={prect}\n",
+                            doc.tag_name(pid), doc.get_attr(pid, "class"),
+                            pst.map(|s| format!("{:?}", s.display)), pst.map(|s| format!("{:?}", s.position)),
+                            pst.map(|s| format!("{:?}", s.width)), pst.map(|s| format!("{:?}", s.min_width)), pst.map(|s| format!("{:?}", s.max_width)),
+                            pst.map(|s| s.flex_grow), pst.map(|s| s.flex_shrink), pst.map(|s| format!("{:?}", s.flex_basis)),
+                            pst.map(|s| s.grid_columns), pst.map(|s| format!("{:?}", s.grid_template_columns)),
+                        ));
+                        cur = doc.parent_of(pid);
+                        depth += 1;
+                        if depth >= 8 { break; }
+                    }
+                }
             }
             for &child in doc.children_of(id) {
                 walk(
