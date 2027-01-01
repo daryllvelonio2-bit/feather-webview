@@ -5219,17 +5219,32 @@ fn apply_declaration(
         }
         "grid-column" => {
             let v = value.trim();
-            let (a, b) = v.split_once('/').map(|(a, b)| (a.trim(), Some(b.trim()))).unwrap_or((v, None));
+            let (a, b) = v
+                .split_once('/')
+                .map(|(a, b)| (a.trim(), Some(b.trim())))
+                .unwrap_or((v, None));
             let (al, asp) = parse_grid_line_token(a);
-            if let Some(line) = al { style.grid_column_start = Some(line); style.grid_column_start_name = None; }
-            if let Some(span) = asp { style.grid_column_span = Some(span); }
+            if let Some(line) = al {
+                style.grid_column_start = Some(line);
+                style.grid_column_start_name = None;
+            }
+            if let Some(span) = asp {
+                style.grid_column_span = Some(span);
+            }
             if let Some(bs) = b {
                 let (bl, bsp) = parse_grid_line_token(bs);
                 if let Some(line) = bl {
-                    if style.grid_column_start.is_some() { style.grid_column_end = Some(line); style.grid_column_end_name = None; }
-                    else { style.grid_column_start = Some(line); style.grid_column_start_name = None; }
+                    if style.grid_column_start.is_some() {
+                        style.grid_column_end = Some(line);
+                        style.grid_column_end_name = None;
+                    } else {
+                        style.grid_column_start = Some(line);
+                        style.grid_column_start_name = None;
+                    }
                 }
-                if let Some(span) = bsp { style.grid_column_span = Some(span); }
+                if let Some(span) = bsp {
+                    style.grid_column_span = Some(span);
+                }
             }
         }
         "grid-column-start" => {
@@ -5237,7 +5252,9 @@ fn apply_declaration(
             if line.is_some() || span.is_some() {
                 style.grid_column_start = line;
                 style.grid_column_start_name = None;
-                if span.is_some() { style.grid_column_span = span; }
+                if span.is_some() {
+                    style.grid_column_span = span;
+                }
             } else {
                 let name = value.trim().to_ascii_lowercase();
                 if !name.is_empty() && name != "auto" {
@@ -5251,7 +5268,9 @@ fn apply_declaration(
             if line.is_some() || span.is_some() {
                 style.grid_column_end = line;
                 style.grid_column_end_name = None;
-                if span.is_some() { style.grid_column_span = span; }
+                if span.is_some() {
+                    style.grid_column_span = span;
+                }
             } else {
                 let name = value.trim().to_ascii_lowercase();
                 if !name.is_empty() && name != "auto" {
@@ -5261,8 +5280,19 @@ fn apply_declaration(
             }
         }
         "grid-area" => {
-            let name = value.split('/').next().unwrap_or("").trim().to_ascii_lowercase();
-            if !name.is_empty() && name != "auto" && !name.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-') {
+            let name = value
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !name.is_empty()
+                && name != "auto"
+                && !name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit() || c == '-')
+            {
                 style.grid_column_start_name = Some(name.clone());
                 style.grid_column_end_name = Some(name);
             }

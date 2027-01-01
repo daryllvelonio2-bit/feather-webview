@@ -2557,7 +2557,18 @@ fn hit_test(
             clips.push((inv, r));
         }
         for child in &bx.children {
-            walk(child, px, py, total, z, depth + 1, order, clips, styles, best);
+            walk(
+                child,
+                px,
+                py,
+                total,
+                z,
+                depth + 1,
+                order,
+                clips,
+                styles,
+                best,
+            );
         }
         if clipped {
             clips.pop();
@@ -5250,7 +5261,10 @@ impl WebView {
             if !skip {
                 fn first_editable(
                     doc: &feather_dom::Document,
-                    styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>,
+                    styles: &std::collections::HashMap<
+                        feather_dom::NodeId,
+                        feather_css::ComputedStyle,
+                    >,
                     id: feather_dom::NodeId,
                     depth: u32,
                 ) -> Option<feather_dom::NodeId> {
@@ -5259,7 +5273,10 @@ impl WebView {
                     }
                     for &ch in doc.children_of(id) {
                         let tag = doc.tag_name(ch);
-                        if doc.get_attr(ch, "contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")) {
+                        if doc
+                            .get_attr(ch, "contenteditable")
+                            .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+                        {
                             return Some(ch);
                         }
                         if tag.eq_ignore_ascii_case("textarea") {
@@ -5278,7 +5295,10 @@ impl WebView {
                                 return Some(ch);
                             }
                         }
-                        if styles.get(&ch).is_some_and(|st| st.display == feather_css::Display::None) {
+                        if styles
+                            .get(&ch)
+                            .is_some_and(|st| st.display == feather_css::Display::None)
+                        {
                             continue;
                         }
                         if let Some(found) = first_editable(doc, styles, ch, depth + 1) {

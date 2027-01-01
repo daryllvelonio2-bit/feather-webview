@@ -2534,11 +2534,21 @@ fn layout_grid(
     let mut cursor_row = 0usize;
     for &cid in &items {
         let st = styles.get(&cid);
-        let mut span = st.and_then(|s| s.grid_column_span).map(|n| n.max(1) as usize).unwrap_or(1);
+        let mut span = st
+            .and_then(|s| s.grid_column_span)
+            .map(|n| n.max(1) as usize)
+            .unwrap_or(1);
         let mut start_line = st.and_then(|s| s.grid_column_start);
-        let area_name = st.and_then(|s| s.grid_column_start_name.as_deref().or(s.grid_column_end_name.as_deref()));
+        let area_name = st.and_then(|s| {
+            s.grid_column_start_name
+                .as_deref()
+                .or(s.grid_column_end_name.as_deref())
+        });
         if let Some(area) = area_name.and_then(|name| {
-            parent_style.grid_template_areas.iter().find(|a| a.name.eq_ignore_ascii_case(name))
+            parent_style
+                .grid_template_areas
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(name))
         }) {
             let s_idx = area.col_start.min(cols - 1);
             let e_idx = area.col_end.max(s_idx + 1).min(cols);
@@ -2578,7 +2588,6 @@ fn layout_grid(
             }
             if s < cursor_col {
                 cursor_row += 1;
-                cursor_col = 0;
             }
             col = s;
             row = cursor_row;
@@ -2600,7 +2609,12 @@ fn layout_grid(
                 cursor_row += 1;
             }
         }
-        placements.push(GridPlacement { cid, col, span, row });
+        placements.push(GridPlacement {
+            cid,
+            col,
+            span,
+            row,
+        });
     }
     let col_gap = len_px(
         parent_style.column_gap,
