@@ -8060,10 +8060,13 @@ fn elem_value_get(
     };
     let val = with_bridge(|bridge| {
         bridge.with_document(|d| {
+            let tag = d.tag_name(id);
+            if tag.eq_ignore_ascii_case("textarea") {
+                return d.text_content(id);
+            }
             if let Some(v) = d.get_attr(id, "value") {
                 return v.to_owned();
             }
-            let tag = d.tag_name(id);
             if tag.eq_ignore_ascii_case("select") {
                 let mut first_opt: Option<String> = None;
                 let mut selected_opt: Option<String> = None;
@@ -8097,9 +8100,6 @@ fn elem_value_get(
                 scan_opts(d, id, &mut first_opt, &mut selected_opt);
                 return selected_opt.or(first_opt).unwrap_or_default();
             }
-            if tag.eq_ignore_ascii_case("textarea") {
-                return d.text_content(id);
-            }
             String::new()
         })
     })
@@ -8116,7 +8116,15 @@ fn elem_value_set(
         return Ok(JsValue::undefined());
     };
     let value = arg_dom_string(args, 0, ctx);
-    let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, "value", &value)));
+    let _ = with_bridge(|bridge| {
+        bridge.with_document(|d| {
+            if d.tag_name(id).eq_ignore_ascii_case("textarea") {
+                d.set_text_content(id, &value);
+            } else {
+                d.set_attr(id, "value", &value);
+            }
+        })
+    });
     Ok(JsValue::undefined())
 }
 

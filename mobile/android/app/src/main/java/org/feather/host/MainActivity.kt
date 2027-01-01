@@ -91,7 +91,8 @@ class MainActivity : Activity() {
     private val pumpHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val postLoadPumpDelaysMs = longArrayOf(
         80L, 180L, 320L, 500L, 750L, 1050L, 1400L, 1850L, 2400L, 3100L, 4000L, 5200L,
-        6800L, 8800L, 11500L, 15000L, 19500L
+        6800L, 8800L, 11500L, 15000L, 19500L, 26000L, 34000L, 45000L, 60000L, 80000L,
+        105000L, 135000L, 170000L
     )
 
     private val postTapPumpDelaysMs = longArrayOf(16L, 48L, 120L, 260L, 500L, 900L, 1400L, 2000L, 2800L, 3800L)
@@ -1768,8 +1769,8 @@ class MainActivity : Activity() {
                                                 val role = nativeDebugDump(tab.handle, "attr:role") ?: ""
                                                 val ev = nativeDebugDump(tab.handle, "eval:(function(){var all=document.querySelectorAll('*');var fib=0,props=0,cont=0,buttons=0;for(var i=0;i<all.length;i++){var el=all[i];for(var k in el){if(k.indexOf('__reactFiber$')===0)fib++;if(k.indexOf('__reactProps$')===0)props++;if(k.indexOf('__reactContainer$')===0)cont++;}if(el.tagName==='BUTTON')buttons++;}return JSON.stringify({ready:document.readyState,n:all.length,fib:fib,props:props,cont:cont,buttons:buttons,url:location.href,hasClick:typeof globalThis.__featherDispatchClick,title:document.title});})()") ?: ""
                                                 val ev2 = nativeDebugDump(tab.handle, "eval:JSON.stringify((function(){var out=[];for(var k in window){if(k.indexOf('__reactContainer')>=0||k.indexOf('__feather')===0)out.push(k);}return out;})())") ?: ""
-                                                val cssw = listOf("xt7dq6l","x131h156","x1tm1myt","xgluvf8","x1br5pga","x8nvkmz").joinToString("\n") { nativeDebugDump(tab.handle, "css:$it") ?: "" }
-                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nTA=\n" + ta + "\nEV=\n" + ev + "\nEV2=\n" + ev2 + "\nCSSW=\n" + cssw) } catch (_: Exception) {}
+                                                val ev3 = nativeDebugDump(tab.handle, "eval:(function(){var out=[];var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var el=all[i];var r=el.getBoundingClientRect();if(r.width>=370&&r.height>=430){var cs=getComputedStyle(el);out.push({tag:el.tagName,cls:String(el.className).slice(0,70),x:r.x,y:r.y,w:r.width,h:r.height,pos:cs.getPropertyValue('position'),bg:cs.getPropertyValue('background-color'),pe:cs.getPropertyValue('pointer-events')});}}return JSON.stringify(out.slice(0,12));})()") ?: ""
+                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nTA=\n" + ta + "\nEV=\n" + ev + "\nEV2=\n" + ev2 + "\nEV3=\n" + ev3) } catch (_: Exception) {}
                                             }
                                         }
                                     }
@@ -1818,10 +1819,12 @@ class MainActivity : Activity() {
             .setView(edit)
             .setPositiveButton("Done") { _, _ ->
                 val value = edit.text.toString()
-                synchronized(tab.engineLock) {
-                    if (!tab.destroyed) nativeSetFocusedInput(tab.handle, value)
+                engineExec.execute {
+                    synchronized(tab.engineLock) {
+                        if (!tab.destroyed) nativeSetFocusedInput(tab.handle, value)
+                    }
+                    runOnUiThread { if (!tab.destroyed) render() }
                 }
-                render()
             }
             .setNegativeButton("Cancel", null)
             .show()
