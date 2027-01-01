@@ -5651,6 +5651,25 @@ impl WebView {
         };
         if ok {
             self.linked_layout.get_mut().take();
+            let mut chain: Vec<feather_dom::NodeId> = Vec::new();
+            let mut cur = Some(id);
+            while let Some(nid) = cur {
+                if nid == self.document.document_node() || chain.len() > 64 {
+                    break;
+                }
+                chain.push(nid);
+                cur = self.document.parent_of(nid);
+            }
+            let ids = chain
+                .iter()
+                .map(|nid| nid.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let json = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned());
+            let script = format!(
+                "globalThis.__featherDispatchInput && __featherDispatchInput([{ids}], {json});"
+            );
+            let _ = self.eval(&script);
         }
         ok
     }

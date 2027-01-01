@@ -1768,7 +1768,8 @@ class MainActivity : Activity() {
                                                 val role = nativeDebugDump(tab.handle, "attr:role") ?: ""
                                                 val ev = nativeDebugDump(tab.handle, "eval:(function(){var all=document.querySelectorAll('*');var fib=0,props=0,cont=0,buttons=0;for(var i=0;i<all.length;i++){var el=all[i];for(var k in el){if(k.indexOf('__reactFiber$')===0)fib++;if(k.indexOf('__reactProps$')===0)props++;if(k.indexOf('__reactContainer$')===0)cont++;}if(el.tagName==='BUTTON')buttons++;}return JSON.stringify({ready:document.readyState,n:all.length,fib:fib,props:props,cont:cont,buttons:buttons,url:location.href,hasClick:typeof globalThis.__featherDispatchClick,title:document.title});})()") ?: ""
                                                 val ev2 = nativeDebugDump(tab.handle, "eval:JSON.stringify((function(){var out=[];for(var k in window){if(k.indexOf('__reactContainer')>=0||k.indexOf('__feather')===0)out.push(k);}return out;})())") ?: ""
-                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nTA=\n" + ta + "\nEV=\n" + ev + "\nEV2=\n" + ev2) } catch (_: Exception) {}
+                                                val cssw = listOf("xt7dq6l","x131h156","x1tm1myt","xgluvf8","x1br5pga","x8nvkmz").joinToString("\n") { nativeDebugDump(tab.handle, "css:$it") ?: "" }
+                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nTA=\n" + ta + "\nEV=\n" + ev + "\nEV2=\n" + ev2 + "\nCSSW=\n" + cssw) } catch (_: Exception) {}
                                             }
                                         }
                                     }
