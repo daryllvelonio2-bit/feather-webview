@@ -2498,6 +2498,78 @@ pub struct WebView {
     last_error: Option<String>,
 }
 
+/// Topmost laid-out box containing the page-space point, honoring
+/// transforms, overflow clips, visibility and z-index paint order.
+fn hit_test(layout: &feather_layout::Layout, px: f32, py: f32) -> Option<feather_dom::NodeId> {
+    fn walk(
+        bx: &feather_layout::LayoutBox,
+        px: f32,
+        py: f32,
+        parent: feather_css::Affine2,
+        inherited_z: i32,
+        depth: u32,
+        order: &mut u32,
+        clips: &mut Vec<(feather_css::Affine2, feather_layout::Rect)>,
+        best: &mut Option<(i32, u32, u32, feather_dom::NodeId)>,
+    ) {
+        let total = parent.mul(bx.transform);
+        let Some(inv) = total.inverted() else {
+            return;
+        };
+        let (lx, ly) = inv.apply(px, py);
+        let z = match bx.z_index {
+            Some(z) if inherited_z == 0 => z,
+            _ => inherited_z,
+        };
+        let r = bx.rect;
+        let this_order = *order;
+        *order += 1;
+        if bx.visible
+            && lx >= r.x
+            && lx < r.x + r.width
+            && ly >= r.y
+            && ly < r.y + r.height
+            && clips.iter().all(|(ci, cr)| {
+                let (cx, cy) = ci.apply(px, py);
+                cx >= cr.x && cx < cr.x + cr.width && cy >= cr.y && cy < cr.y + cr.height
+            })
+        {
+            let better = match best {
+                None => true,
+                Some((bz, bo, _, _)) => (z, this_order) > (*bz, *bo),
+            };
+            if better {
+                *best = Some((z, this_order, depth, bx.node));
+            }
+        }
+        let clipped = bx.overflow_hidden;
+        if clipped {
+            clips.push((inv, r));
+        }
+        for child in &bx.children {
+            walk(child, px, py, total, z, depth + 1, order, clips, best);
+        }
+        if clipped {
+            clips.pop();
+        }
+    }
+    let mut order = 0u32;
+    let mut clips = Vec::new();
+    let mut best = None;
+    walk(
+        &layout.root,
+        px,
+        py,
+        feather_css::Affine2::IDENTITY,
+        0,
+        0,
+        &mut order,
+        &mut clips,
+        &mut best,
+    );
+    best.map(|(_, _, _, node)| node)
+}
+
 impl WebView {
     fn from_builder(builder: WebViewBuilder) -> Self {
         // B7: read persisted local storage BEFORE the struct literal
@@ -3520,9 +3592,7 @@ impl WebView {
                         self.css_viewport_width() as f32,
                         self.css_viewport_height(),
                     ));
-                let engine = self
-                    .js_engine
-                    .get_or_insert_with(feather_js::BoaEngine::new);
+                let engine = self.js_engine.insert(feather_js::BoaEngine::new());
                 // B7: partition storage by the page origin and seed
                 // the bridge before any page script runs (SOP).
                 engine
@@ -5027,30 +5097,10 @@ impl WebView {
         let scale = self.present_scale();
         let page_x = x / scale;
         let page_y = y / scale + self.scroll_y;
-        let mut best: Option<(feather_dom::NodeId, f32)> = None;
-        fn walk(
-            bx: &feather_layout::LayoutBox,
-            px: f32,
-            py: f32,
-            best: &mut Option<(feather_dom::NodeId, f32)>,
-        ) {
-            let r = bx.rect;
-            if px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height {
-                let area = r.width * r.height;
-                let dominated = best.is_none_or(|(_, a)| area <= a);
-                if dominated {
-                    *best = Some((bx.node, area));
-                }
-            }
-            for child in &bx.children {
-                walk(child, px, py, best);
-            }
-        }
         let best_node = {
             let guard = self.linked_layout.borrow();
             let lay = guard.as_ref()?;
-            walk(&lay.root, page_x, page_y, &mut best);
-            best?.0
+            hit_test(lay, page_x, page_y)?
         };
         let mut node = best_node;
         loop {
@@ -5083,29 +5133,10 @@ impl WebView {
         let scale = self.present_scale();
         let page_x = x / scale;
         let page_y = y / scale + self.scroll_y;
-        let mut best: Option<(feather_dom::NodeId, f32)> = None;
-        fn walk_hit(
-            bx: &feather_layout::LayoutBox,
-            px: f32,
-            py: f32,
-            best: &mut Option<(feather_dom::NodeId, f32)>,
-        ) {
-            let r = bx.rect;
-            if px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height {
-                let area = r.width * r.height;
-                if best.is_none_or(|(_, a)| area <= a) {
-                    *best = Some((bx.node, area));
-                }
-            }
-            for child in &bx.children {
-                walk_hit(child, px, py, best);
-            }
-        }
         let target = {
             let guard = self.linked_layout.borrow();
             let lay = guard.as_ref()?;
-            walk_hit(&lay.root, page_x, page_y, &mut best);
-            best?.0
+            hit_test(lay, page_x, page_y)?
         };
         #[cfg(feature = "js")]
         let mut js_prevented_default = false;
