@@ -1750,6 +1750,10 @@ class MainActivity : Activity() {
                             if (tab.destroyed) return@execute
                             url = nativeTapAt(tab.handle, sx, sy)
                             inputInfo = if (url.isNullOrBlank()) nativeFocusedInput(tab.handle) else null
+                            try {
+                                val dbg = nativeDebugDump(tab.handle, "console") ?: ""
+                                java.io.File(filesDir, "tap-log.txt").appendText("TAP $sx,$sy local? down=$downX,$downY url=$url input=$inputInfo\n$dbg\n")
+                            } catch (_: Exception) {}
                         }
                         runOnUiThread {
                             if (tab.destroyed) return@runOnUiThread
@@ -1764,6 +1768,13 @@ class MainActivity : Activity() {
                                 if (!inputInfo.isNullOrBlank()) {
                                     showPageInputDialog(tab, inputInfo)
                                 }
+                                pumpHandler.postDelayed({
+                                    try {
+                                        val d = nativeDebugDump(tab.handle, "ds-sidebar") ?: ""
+                                        val c = nativeDebugDump(tab.handle, "console") ?: ""
+                                        java.io.File(filesDir, "tap-late.txt").appendText("LATE2S $sx,$sy url=$url\nSIDEBAR=$d\nCONSOLE=$c\n")
+                                    } catch (_: Exception) {}
+                                }, 2000L)
                             }
                         }
                     }
