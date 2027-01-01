@@ -4857,6 +4857,22 @@ impl WebView {
             }
             return out;
         }
+        if let Some(needle) = needle.strip_prefix("css:") {
+            let mut out = String::new();
+            let mut start = 0usize;
+            let mut n = 0usize;
+            while let Some(pos) = self.stylesheet_text[start..].find(needle) {
+                let at = start + pos;
+                let lo = self.stylesheet_text[..at].char_indices().rev().nth(120).map(|(i, _)| i).unwrap_or(0);
+                let hi = (at + needle.len() + 240).min(self.stylesheet_text.len());
+                let snip = self.stylesheet_text[lo..hi].replace('\n', " ");
+                out.push_str(&snip); out.push('\n');
+                start = at + needle.len();
+                n += 1;
+                if n >= 6 { break; }
+            }
+            return out;
+        }
         if let Some(want) = needle.strip_prefix("paint:") {
             let lay_ref = self.linked_layout.borrow();
             let Some(lay) = lay_ref.as_ref() else {
@@ -5102,12 +5118,13 @@ impl WebView {
                         let pst = styles.get(&pid);
                         let prect = lay.and_then(|l| find_rect(&l.root, pid)).map(|(x, y, w, h, v)| format!("({x:.0},{y:.0},{w:.0}x{h:.0},vis={})", usize::from(v))).unwrap_or_else(|| "none".into());
                         out.push_str(&format!(
-                            "  PARENT[{depth}] node={pid} tag={} class={:?} disp={:?} pos={:?} w={:?} minw={:?} maxw={:?} grow={:?} shrink={:?} basis={:?} grid={:?} tracks={:?} rect={prect}\n",
+                            "  PARENT[{depth}] node={pid} tag={} class={:?} disp={:?} pos={:?} w={:?} minw={:?} maxw={:?} grow={:?} shrink={:?} basis={:?} grid={:?} tracks={:?} gcstart={:?} gcend={:?} gcspan={:?} rect={prect}\n",
                             doc.tag_name(pid), doc.get_attr(pid, "class"),
                             pst.map(|s| format!("{:?}", s.display)), pst.map(|s| format!("{:?}", s.position)),
                             pst.map(|s| format!("{:?}", s.width)), pst.map(|s| format!("{:?}", s.min_width)), pst.map(|s| format!("{:?}", s.max_width)),
                             pst.map(|s| s.flex_grow), pst.map(|s| s.flex_shrink), pst.map(|s| format!("{:?}", s.flex_basis)),
                             pst.map(|s| s.grid_columns), pst.map(|s| format!("{:?}", s.grid_template_columns)),
+                            pst.and_then(|s| s.grid_column_start), pst.and_then(|s| s.grid_column_end), pst.and_then(|s| s.grid_column_span),
                         ));
                         cur = doc.parent_of(pid);
                         depth += 1;

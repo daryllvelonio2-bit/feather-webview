@@ -1766,7 +1766,9 @@ class MainActivity : Activity() {
                                                 val ta = nativeDebugDump(tab.handle, "tag:textarea") ?: ""
                                                 val inp = nativeDebugDump(tab.handle, "tag:input") ?: ""
                                                 val role = nativeDebugDump(tab.handle, "attr:role") ?: ""
-                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nGRID=\n" + grid + "\nATTR=\n" + attr + "\nTA=\n" + ta + "\nINP=\n" + inp + "\nROLE=\n" + role) } catch (_: Exception) {}
+                                                val css = nativeDebugDump(tab.handle, "css:xua3uq3") ?: ""
+                                                val css2 = nativeDebugDump(tab.handle, "css:grid-column") ?: ""
+                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nTA=\n" + ta + "\nCSS=\n" + css + "\nCSS2=\n" + css2) } catch (_: Exception) {}
                                             }
                                         }
                                     }
