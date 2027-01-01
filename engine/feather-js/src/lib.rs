@@ -3522,6 +3522,38 @@ const WEB_API_SHIM: &str = r##"
   g.__featherDiagPatchModule = function(src) {
     var out = String(src || "");
     try {
+      if (!g.__featherSbHook && g.document && g.document.addEventListener) {
+        g.__featherSbHook = true;
+        g.document.addEventListener("click", function() {
+          setTimeout(function() {
+            try {
+              var el = g.document.getElementById("ds-sidebar");
+              if (!el) { console.log("[sb] none"); return; }
+              var attrs = [];
+              for (var i = 0; i < el.attributes.length; i++) {
+                var a = el.attributes[i];
+                attrs.push(a.name + "=" + String(a.value).slice(0, 80));
+              }
+              var btn = g.document.querySelector('button[aria-label="Open sidebar"]');
+              var batt = "";
+              if (btn) for (var j = 0; j < btn.attributes.length; j++) {
+                var b = btn.attributes[j];
+                if (b.name === "aria-expanded" || b.name === "disabled" || b.name === "aria-label") batt += b.name + "=" + b.value + ";";
+              }
+              var props = ["position","display","transform","translate","opacity","visibility","z-index","left","top","right","bottom","width","height","pointer-events","overflow","transition","animation"];
+              var cs = [];
+              for (var p = 0; p < props.length; p++) {
+                var val = "";
+                try { val = g.__featherComputedStyle ? String(g.__featherComputedStyle(el, props[p]) || "") : ""; } catch (_) {}
+                if (!val) { try { val = String(el.style.getPropertyValue(props[p]) || ""); } catch (_) {} }
+                if (val) cs.push(props[p] + "=" + val.slice(0, 60));
+              }
+              var r = el.getBoundingClientRect();
+              console.log("[sb] elAttrs=" + attrs.join(";") + " btn=" + batt + " rect=" + JSON.stringify(r) + " inl=" + String(el.getAttribute("style") || "").slice(0, 200) + " cs=" + cs.join(";") + " htmlRect=" + JSON.stringify(g.document.documentElement.getBoundingClientRect()) + " bodyRect=" + JSON.stringify(g.document.body.getBoundingClientRect()));
+            } catch (err) { console.log("[sbErr] " + String(err)); }
+          }, 400);
+        }, true);
+      }
       if (out.indexOf("catch(n){throw t&&M&&e.serverPreserved&&!e.hydrated&&M4(n)?new LO(n.thenable):n}") >= 0) {
         var jlRepl = "catch(n){try{console.log('[jlCatch] load='+String(e.props&&e.props.__load).slice(0,120)+' ctor='+(n&&n.constructor&&n.constructor.name)+' susp='+M4(n)+' sp='+e.serverPreserved+' hyd='+e.hydrated+' st='+(n&&n.thenable&&n.thenable.status)+' str='+String(n).slice(0,150))}catch(_){}throw t&&M&&e.serverPreserved&&!e.hydrated&&M4(n)?new LO(n.thenable):n}";
         out = out.split("catch(n){throw t&&M&&e.serverPreserved&&!e.hydrated&&M4(n)?new LO(n.thenable):n}").join(jlRepl);
