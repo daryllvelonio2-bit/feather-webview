@@ -395,7 +395,9 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativePumpTurn(
         // displays (scrcpy --new-display with physical screen off)
         // still host-drive turns; pausing is host CPU policy, not an
         // engine correctness gate. run_event_loop_turn is bounded.
-        webview.run_event_loop_turn() as jint
+        let before = webview.document().version();
+        let _ = webview.run_event_loop_turn();
+        if webview.document().version() != before { 1 } else { 0 }
     })
 }
 
@@ -1039,7 +1041,13 @@ pub extern "system" fn Java_org_feather_host_MainActivity_nativeTouchScroll(
         let Some(webview) = state.webview.as_mut() else {
             return -1;
         };
-        let new_offset = webview.touch_scroll(dy as f32);
+        let scale = webview.present_scale_pub();
+        let css_dy = if scale > 0.0 && scale.is_finite() {
+            dy as f32 / scale
+        } else {
+            dy as f32
+        };
+        let new_offset = webview.touch_scroll(css_dy);
         new_offset as i32
     })
 }
