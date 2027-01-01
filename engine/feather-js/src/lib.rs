@@ -2675,6 +2675,40 @@ const WEB_API_SHIM: &str = r##"
       }
     } catch (_) {}
   }
+  // contentEditable IDL: React/ProseMirror publish the attribute through
+  // the IDL setter; without it the host DOM never gets contenteditable.
+  if (g.HTMLElement && g.HTMLElement.prototype) {
+    try {
+      Object.defineProperty(g.HTMLElement.prototype, "contentEditable", {
+        get: function() {
+          var v = this.getAttribute ? this.getAttribute("contenteditable") : null;
+          if (v === null) return "inherit";
+          if (v === "") return "true";
+          return String(v);
+        },
+        set: function(v) {
+          if (this.setAttribute) this.setAttribute("contenteditable", String(v));
+        },
+        configurable: true
+      });
+      Object.defineProperty(g.HTMLElement.prototype, "isContentEditable", {
+        get: function() {
+          var el = this;
+          while (el) {
+            var v = el.getAttribute ? el.getAttribute("contenteditable") : null;
+            if (v !== null) {
+              var lv = String(v).toLowerCase();
+              if (lv === "" || lv === "true" || lv === "plaintext-only") return true;
+              if (lv === "false") return false;
+            }
+            el = el.parentElement;
+          }
+          return false;
+        },
+        configurable: true
+      });
+    } catch (_) {}
+  }
   // Node prototype accessors: Octane's helper locates `nextSibling`/`parentNode`
   // own properties on a DOM prototype, then reads the descriptor getter; our
   // wrappers carry those as own accessors, so mirror them on Node.prototype.
@@ -3062,6 +3096,62 @@ const WEB_API_SHIM: &str = r##"
       if (type === "click") clickPrevented = ev.defaultPrevented;
     }
     return !clickPrevented;
+  };
+  g.__featherSetEditableText = function(id, value) {
+    var el = __featherEnsureWrapper(id);
+    if (!el) return false;
+    try { el.textContent = value; } catch (_) { return false; }
+    return true;
+  };
+  g.__featherDispatchInput = function(chainIds, value) {
+    var pathIds = [];
+    var i;
+    for (i = 0; i < chainIds.length; i++) pathIds.push(chainIds[i]);
+    var stopped = false;
+    var ev = {
+      type: "input",
+      bubbles: true,
+      cancelable: false,
+      isTrusted: true,
+      target: pathIds.length ? __featherEnsureWrapper(pathIds[0]) : null,
+      srcElement: null,
+      currentTarget: null,
+      defaultPrevented: false,
+      data: value,
+      inputType: "insertText",
+      isComposing: false,
+      preventDefault: function() { this.defaultPrevented = true; },
+      stopPropagation: function() { stopped = true; },
+      stopImmediatePropagation: function() { stopped = true; this.__featherStopImmediate = true; },
+      composedPath: function() {
+        var out = [];
+        for (var j = 0; j < pathIds.length; j++) {
+          out.push(__featherEnsureWrapper(pathIds[j]));
+        }
+        out.push(g.document);
+        out.push(g);
+        return out;
+      }
+    };
+    ev.srcElement = ev.target;
+    try {
+      if (g.InputEvent && g.InputEvent.prototype) Object.setPrototypeOf(ev, g.InputEvent.prototype);
+    } catch (_) {}
+    for (i = 0; i < pathIds.length; i++) {
+      if (stopped) break;
+      ev.currentTarget = __featherEnsureWrapper(pathIds[i]);
+      __featherInvokeBucket("el:" + pathIds[i], ev);
+    }
+    if (!stopped && g.document) {
+      ev.currentTarget = g.document;
+      __featherInvokeBucket("document", ev);
+    }
+    if (!stopped) {
+      ev.currentTarget = g;
+      __featherInvokeBucket("window", ev);
+    }
+    ev.currentTarget = null;
+    return !ev.defaultPrevented;
   };
   g.addEventListener = function(t, fn) { g.__featherAddListener("window", t, fn); };
   g.removeEventListener = function(t, fn) { g.__featherRemoveListener("window", t, fn); };

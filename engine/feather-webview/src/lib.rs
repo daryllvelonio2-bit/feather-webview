@@ -5226,6 +5226,13 @@ impl WebView {
             } else if tag.eq_ignore_ascii_case("textarea") {
                 self.focused_node_id = Some(cur);
                 return None;
+            } else if self
+                .document
+                .get_attr(cur, "contenteditable")
+                .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+            {
+                self.focused_node_id = Some(cur);
+                return None;
             } else if is_submit && tag.eq_ignore_ascii_case("form") && !js_prevented_default {
                 return self.submit_form_node(cur);
             }
@@ -5276,6 +5283,19 @@ impl WebView {
             let value = self.document.get_attr(id, "value").unwrap_or("").to_owned();
             return Some((label, value, ty.eq_ignore_ascii_case("password")));
         }
+        if self
+            .document
+            .get_attr(id, "contenteditable")
+            .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+        {
+            let label = self
+                .document
+                .get_attr(id, "aria-label")
+                .or_else(|| self.document.get_attr(id, "placeholder"))
+                .unwrap_or("Message")
+                .to_owned();
+            return Some((label, self.document.text_content(id), false));
+        }
         None
     }
 
@@ -5286,6 +5306,31 @@ impl WebView {
             return false;
         };
         let tag = self.document.tag_name(id);
+        if self
+            .document
+            .get_attr(id, "contenteditable")
+            .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+        {
+            let mut chain: Vec<feather_dom::NodeId> = Vec::new();
+            let mut cur = Some(id);
+            while let Some(nid) = cur {
+                if nid == self.document.document_node() || chain.len() > 64 {
+                    break;
+                }
+                chain.push(nid);
+                cur = self.document.parent_of(nid);
+            }
+            let ids = chain
+                .iter()
+                .map(|nid| nid.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let json = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned());
+            let script = format!(
+                "globalThis.__featherSetEditableText && __featherSetEditableText({id}, {json}); globalThis.__featherDispatchInput && __featherDispatchInput([{ids}], {json});"
+            );
+            return self.eval(&script).is_ok();
+        }
         let ok = if tag.eq_ignore_ascii_case("textarea") {
             self.document.set_text_content(id, value)
         } else if tag.eq_ignore_ascii_case("input") {
