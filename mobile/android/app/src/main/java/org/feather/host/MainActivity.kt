@@ -106,9 +106,13 @@ class MainActivity : Activity() {
                     if (tab.destroyed || tab !== activeTab || tab.loading || isHome()) {
                         return@execute
                     }
+                    val _pt0 = System.nanoTime()
                     val mutated = synchronized(tab.engineLock) {
                         if (tab.destroyed) 0 else nativePumpTurn(tab.handle)
                     }
+                    try {
+                        java.io.File(filesDir, "timing.txt").appendText("P idx=$index dur=${(System.nanoTime() - _pt0) / 1000000L} mut=$mutated t=${System.currentTimeMillis() % 100000}\n")
+                    } catch (_: Exception) {}
                     if (index == 0 || mutated != 0) {
                         runOnUiThread {
                             if (!tab.destroyed && tab === activeTab && !tab.loading && !isHome()) {
@@ -1762,8 +1766,12 @@ class MainActivity : Activity() {
                         val inputInfo: String?
                         synchronized(tab.engineLock) {
                             if (tab.destroyed) return@execute
+                            val _tt0 = System.nanoTime()
                             url = nativeTapAt(tab.handle, sx, sy)
                             inputInfo = if (url.isNullOrBlank()) nativeFocusedInput(tab.handle) else null
+                            try {
+                                java.io.File(filesDir, "timing.txt").appendText("TAP $sx,$sy dur=${(System.nanoTime() - _tt0) / 1000000L} t=${System.currentTimeMillis() % 100000}\n")
+                            } catch (_: Exception) {}
                         }
                         runOnUiThread {
                             if (tab.destroyed) return@runOnUiThread
@@ -2044,13 +2052,22 @@ class MainActivity : Activity() {
         engineExec.execute {
             if (tab.destroyed || tab.loading || tab.loadGen != gen || tab.handle == 0L) return@execute
             val buffer = ByteArray(needed)
+            var _tp = 0L
+            var _tr = 0L
             val rc = synchronized(tab.engineLock) {
                 if (tab.destroyed) return@execute
-                // Pump deferred JS (timers/rAF/hydration commits) before
-                // painting so async-mounted UI appears without reload.
+                val _t0 = System.nanoTime()
                 nativePumpTurn(tab.handle)
+                val _t1 = System.nanoTime()
                 nativeRenderInto(tab.handle, buffer)
+                val _t2 = System.nanoTime()
+                _tp = (_t1 - _t0) / 1000000L
+                _tr = (_t2 - _t1) / 1000000L
+                0
             }
+            try {
+                java.io.File(filesDir, "timing.txt").appendText("R f=${tab.renderFrames + 1} pump=$_tp render=$_tr total=${_tp + _tr} t=${System.currentTimeMillis() % 100000}\n")
+            } catch (_: Exception) {}
             if (rc != 0) return@execute
             // Closeout debug dump (frames 1 + 12): writes to filesDir
             // (lossless, immune to EMUI Log.i filtering) and emits via
