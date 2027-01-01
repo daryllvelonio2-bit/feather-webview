@@ -1750,6 +1750,25 @@ class MainActivity : Activity() {
                             if (tab.destroyed) return@execute
                             url = nativeTapAt(tab.handle, sx, sy)
                             inputInfo = if (url.isNullOrBlank()) nativeFocusedInput(tab.handle) else null
+                            try {
+                                val sc = nativePresentScale(tab.handle)
+                                val hx = sx / sc
+                                val hy = sy / sc + nativeScrollOffset(tab.handle)
+                                val diag = "URL=" + (nativeCurrentUrl(tab.handle) ?: "") + "\nTAPURL=" + (url ?: "") + "\nINPUT=" + (inputInfo ?: "") + "\nHITPX=" + hx + "," + hy + "\nCONSOLE=\n" + (nativeDebugDump(tab.handle, "console") ?: "")
+                                java.io.File(filesDir, "evt.txt").writeText(diag)
+                                val hit = nativeDebugDump(tab.handle, "hit:" + hx + "," + hy) ?: ""
+                                val grid = nativeDebugDump(tab.handle, "grid:") ?: ""
+                                val attr = nativeDebugDump(tab.handle, "attr:contenteditable") ?: ""
+                                pumpHandler.postDelayed({
+                                    engineExec.execute {
+                                        synchronized(tab.engineLock) {
+                                            if (!tab.destroyed) {
+                                                try { java.io.File(filesDir, "dom.txt").writeText("HIT=\n" + hit + "\nGRID=\n" + grid + "\nATTR=\n" + attr) } catch (_: Exception) {}
+                                            }
+                                        }
+                                    }
+                                }, 1500L)
+                            } catch (_: Exception) {}
                         }
                         runOnUiThread {
                             if (tab.destroyed) return@runOnUiThread

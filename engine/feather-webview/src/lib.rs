@@ -4776,6 +4776,87 @@ impl WebView {
     /// device-side screenshots can be paired with computed proof
     /// instead of guesses. Bounded (first 40 matches).
     pub fn debug_dump_matching(&self, needle: &str) -> String {
+        if let Some(rest) = needle.strip_prefix("hit:") {
+            let mut it = rest.split(',');
+            let x: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(-1.0);
+            let y: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(-1.0);
+            let guard = self.linked_layout.borrow();
+            let Some(lay) = guard.as_ref() else { return "hit=<no layout>\n".into() };
+            let Some(mut target) = hit_test(lay, x, y, &self.styles) else { return "hit=<none>\n".into() };
+            while self.document.tag_name(target).is_empty() {
+                match self.document.parent_of(target) {
+                    Some(parent) => target = parent,
+                    None => break,
+                }
+            }
+            fn find_rect(b: &feather_layout::LayoutBox, node: feather_dom::NodeId) -> Option<(f32, f32, f32, f32, bool)> {
+                if b.node == node { return Some((b.rect.x, b.rect.y, b.rect.width, b.rect.height, b.visible)); }
+                for c in &b.children { if let Some(r) = find_rect(c, node) { return Some(r); } }
+                None
+            }
+            let mut out = format!("hit=({x:.1},{y:.1}) target={target} tag={} id={:?} class={:?} ce={:?}\n", self.document.tag_name(target), self.document.get_attr(target, "id"), self.document.get_attr(target, "class"), self.document.get_attr(target, "contenteditable"));
+            let mut cur = Some(target);
+            let mut n = 0;
+            while let Some(id) = cur {
+                let st = self.styles.get(&id);
+                let rect = find_rect(&lay.root, id).map(|(rx, ry, rw, rh, v)| format!("({rx:.0},{ry:.0},{rw:.0}x{rh:.0},v={})", usize::from(v))).unwrap_or_else(|| "none".into());
+                out.push_str(&format!("  anc[{n}] node={id} tag={} class={:?} display={:?} pos={:?} ov={:?} rect={rect}\n", self.document.tag_name(id), self.document.get_attr(id, "class"), st.map(|s| format!("{:?}", s.display)), st.map(|s| format!("{:?}", s.position)), st.map(|s| s.overflow_hidden)));
+                cur = self.document.parent_of(id);
+                n += 1;
+                if n >= 10 { break; }
+            }
+            fn dump_desc(doc: &feather_dom::Document, styles: &std::collections::HashMap<feather_dom::NodeId, feather_css::ComputedStyle>, lay: &feather_layout::Layout, id: feather_dom::NodeId, depth: usize, out: &mut String, count: &mut usize) {
+                if *count > 60 || depth > 4 { return; }
+                for &ch in doc.children_of(id) {
+                    if *count > 60 { return; }
+                    if !doc.tag_name(ch).is_empty() {
+                        let st = styles.get(&ch);
+                        let rect = find_rect(&lay.root, ch).map(|(rx, ry, rw, rh, v)| format!("({rx:.0},{ry:.0},{rw:.0}x{rh:.0},v={})", usize::from(v))).unwrap_or_else(|| "none".into());
+                        out.push_str(&format!("  {}node={ch} tag={} class={:?} display={:?} pos={:?} ce={:?} grid={:?} rect={rect}\n", "  ".repeat(depth), doc.tag_name(ch), doc.get_attr(ch, "class"), st.map(|s| format!("{:?}", s.display)), st.map(|s| format!("{:?}", s.position)), doc.get_attr(ch, "contenteditable"), st.map(|s| s.grid_columns)));
+                        *count += 1;
+                        dump_desc(doc, styles, lay, ch, depth + 1, out, count);
+                    }
+                }
+            }
+            let mut count = 0usize;
+            dump_desc(&self.document, &self.styles, lay, target, 0, &mut out, &mut count);
+            return out;
+        }
+        if let Some(rest) = needle.strip_prefix("attr:") {
+            let mut out = String::new();
+            let mut count = 0usize;
+            for &id in self.styles.keys() {
+                if count >= 40 { break; }
+                if let Some(v) = self.document.get_attr(id, rest) {
+                    out.push_str(&format!("ATTR node={id} tag={} attr={rest}={v:?} class={:?} ce={:?}\n", self.document.tag_name(id), self.document.get_attr(id, "class"), self.document.get_attr(id, "contenteditable")));
+                    count += 1;
+                }
+            }
+            return out;
+        }
+        if let Some(rest) = needle.strip_prefix("grid:") {
+            let mut out = String::new();
+            let mut count = 0usize;
+            let lay_ref = self.linked_layout.borrow();
+            for (&id, st) in &self.styles {
+                if count >= 40 { break; }
+                if matches!(st.display, feather_css::Display::Grid | feather_css::Display::InlineGrid)
+                    && (rest.is_empty() || self.document.get_attr(id, "class").is_some_and(|c| c.contains(rest)))
+                {
+                    let rect = lay_ref.as_ref().and_then(|l| {
+                        fn fr(b: &feather_layout::LayoutBox, node: feather_dom::NodeId) -> Option<(f32,f32,f32,f32)> {
+                            if b.node == node { return Some((b.rect.x,b.rect.y,b.rect.width,b.rect.height)); }
+                            for c in &b.children { if let Some(r) = fr(c,node) { return Some(r); } }
+                            None
+                        }
+                        fr(&l.root, id)
+                    }).map(|(x,y,w,h)| format!("({x:.0},{y:.0},{w:.0}x{h:.0})")).unwrap_or_else(|| "none".into());
+                    out.push_str(&format!("GRID node={id} tag={} class={:?} cols={} tracks={:?} rect={rect}\n", self.document.tag_name(id), self.document.get_attr(id,"class"), st.grid_columns, st.grid_template_columns));
+                    count += 1;
+                }
+            }
+            return out;
+        }
         if let Some(want) = needle.strip_prefix("paint:") {
             let lay_ref = self.linked_layout.borrow();
             let Some(lay) = lay_ref.as_ref() else {
