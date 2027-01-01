@@ -5173,8 +5173,35 @@ impl WebView {
                 cursor = self.document.parent_of(id);
             }
             let chain_json = serde_json::to_string(&chain).unwrap_or_else(|_| "[]".to_owned());
+            let laydbg = {
+                fn find<'a>(b: &'a feather_layout::LayoutBox, id: feather_dom::NodeId, path: &mut Vec<&'a feather_layout::LayoutBox>) -> bool {
+                    path.push(b);
+                    if b.node == id { return true; }
+                    for c in &b.children { if find(c, id, path) { return true; } }
+                    path.pop();
+                    false
+                }
+                let mut out = String::new();
+                if let Some(lay) = self.linked_layout.borrow().as_ref() {
+                    let mut found = None;
+                    for id in 0..4096u32 {
+                        let nid = feather_dom::NodeId::from(id);
+                        if self.document.get_attr(nid, "id") == Some("ds-sidebar") { found = Some(nid); break; }
+                    }
+                    if let Some(nid) = found {
+                        let mut path = Vec::new();
+                        if find(&lay.root, nid, &mut path) {
+                            for b in path {
+                                out.push_str(&format!("|n{} tag={} rect=({:.0},{:.0},{:.0},{:.0}) z={:?} tr=({:.1},{:.1}) vis={} ovh={}", b.node, self.document.tag_name(b.node), b.rect.x, b.rect.y, b.rect.width, b.rect.height, b.z_index, b.transform.e, b.transform.f, b.visible, b.overflow_hidden));
+                            }
+                        }
+                    }
+                }
+                out
+            };
             let script = format!(
-                "typeof globalThis.__featherDispatchClick === 'function' ? globalThis.__featherDispatchClick({chain}, {x}, {y}) : true",
+                "try{{console.log('[laydbg] {laydbg}');}}catch(_){{}} typeof globalThis.__featherDispatchClick === 'function' ? globalThis.__featherDispatchClick({chain}, {x}, {y}) : true",
+                laydbg = laydbg.replace('\'', "\\'"),
                 chain = chain_json,
                 x = page_x,
                 y = page_y,

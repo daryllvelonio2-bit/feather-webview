@@ -3055,7 +3055,7 @@ const WEB_API_SHIM: &str = r##"
         var sb = g.document.getElementById("ds-sidebar");
         if (sb) {
           var sbattrs = [];
-          try { for (var sai = 0; sai < sb.attributes.length; sai++) sbattrs.push(sb.attributes[sai].name + "=" + String(sb.attributes[sai].value).slice(0, 120)); } catch (_) {}
+          try { for (var sai = 0; sai < sb.attributes.length; sai++) sbattrs.push(sb.attributes[sai].name + "=" + String(sb.attributes[sai].value).slice(0, 500)); } catch (_) {}
           var sbprops = ["position","display","transform","translate","opacity","visibility","z-index","left","top","width","height","pointer-events","overflow","transition"];
           var sbcs = [];
           for (var spi = 0; spi < sbprops.length; spi++) {
@@ -3070,7 +3070,7 @@ const WEB_API_SHIM: &str = r##"
           var sp = sb.parentElement;
           for (var si = 0; si < 4 && sp; si++) {
             var spattrs = [];
-            try { for (var pai = 0; pai < sp.attributes.length; pai++) if (sp.attributes[pai].name === "style" || sp.attributes[pai].name === "class" || sp.attributes[pai].name === "inert" || sp.attributes[pai].name === "aria-hidden") spattrs.push(sp.attributes[pai].name + "=" + String(sp.attributes[pai].value).slice(0, 100)); } catch (_) {}
+            try { for (var pai = 0; pai < sp.attributes.length; pai++) if (sp.attributes[pai].name === "style" || sp.attributes[pai].name === "class" || sp.attributes[pai].name === "inert" || sp.attributes[pai].name === "aria-hidden") spattrs.push(sp.attributes[pai].name + "=" + String(sp.attributes[pai].value).slice(0, 500)); } catch (_) {}
             sbpar.push(sp.tagName + "[" + spattrs.join(";") + "]");
             sp = sp.parentElement;
           }
