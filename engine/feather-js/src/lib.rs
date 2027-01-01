@@ -3059,6 +3059,9 @@ const WEB_API_SHIM: &str = r##"
         __featherInvokeBucket("window", ev);
       }
       ev.currentTarget = null;
+      if (type === "click") {
+        try { console.log("[TAPEVT] tgt=" + (ev.target && ev.target.tagName) + " id=" + String((ev.target && ev.target.id) || "") + " cls=" + String((ev.target && ev.target.className) || "").slice(0,64) + " ce=" + (ev.target && ev.target.isContentEditable) + " prevented=" + ev.defaultPrevented); } catch (_) {}
+      }
       if (type === "click") clickPrevented = ev.defaultPrevented;
     }
     return !clickPrevented;

@@ -1750,6 +1750,10 @@ class MainActivity : Activity() {
                             if (tab.destroyed) return@execute
                             url = nativeTapAt(tab.handle, sx, sy)
                             inputInfo = if (url.isNullOrBlank()) nativeFocusedInput(tab.handle) else null
+                            try {
+                                val diag = "URL=" + (nativeCurrentUrl(tab.handle) ?: "") + "\nTAPURL=" + (url ?: "") + "\nINPUT=" + (inputInfo ?: "") + "\nCONSOLE=\n" + (nativeDebugDump(tab.handle, "console") ?: "")
+                                java.io.File(filesDir, "evt.txt").writeText(diag)
+                            } catch (_: Exception) {}
                         }
                         runOnUiThread {
                             if (tab.destroyed) return@runOnUiThread
