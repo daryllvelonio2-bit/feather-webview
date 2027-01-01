@@ -5191,8 +5191,15 @@ impl WebView {
                     if let Some(nid) = found {
                         let mut path = Vec::new();
                         if find(&lay.root, nid, &mut path) {
-                            for b in path {
+                            for b in &path {
                                 out.push_str(&format!("|n{} tag={} rect=({:.0},{:.0},{:.0},{:.0}) z={:?} tr=({:.1},{:.1}) vis={} ovh={}", b.node, self.document.tag_name(b.node), b.rect.x, b.rect.y, b.rect.width, b.rect.height, b.z_index, b.transform.e, b.transform.f, b.visible, b.overflow_hidden));
+                            }
+                            if path.len() >= 2 {
+                                let parent = path[path.len() - 2];
+                                for c in &parent.children {
+                                    let sib = if c.node == nid { "SELF" } else { "" };
+                                    out.push_str(&format!("||kid{} n{} {} rect=({:.0},{:.0},{:.0},{:.0}) z={:?} tr=({:.1},{:.1}) bgA={:.2}", sib, c.node, self.document.tag_name(c.node), c.rect.x, c.rect.y, c.rect.width, c.rect.height, c.z_index, c.transform.e, c.transform.f, c.background.a));
+                                }
                             }
                         }
                     }
