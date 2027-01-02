@@ -1163,6 +1163,12 @@ pub(crate) fn workaround_boa_ctor_lexical(script: &str) -> std::borrow::Cow<'_, 
     let mut can_start_regex = true;
     let mut prev_dot = false;
     let mut changed = false;
+    // True right after emitting the `(` of a `for (` header: a `let`/`const`
+    // there is a loop init whose per-iteration bindings must survive
+    // (rewriting to `var` breaks capture — YouTube `ula` jobs died on
+    // `this.j[b]` with `b` shared past the loop end).
+    let mut after_for_paren = false;
+    let mut prev_word_for = false;
 
     while i < bytes.len() {
         let b = bytes[i];
@@ -1254,7 +1260,9 @@ pub(crate) fn workaround_boa_ctor_lexical(script: &str) -> std::borrow::Cow<'_, 
                 }
             }
             let in_ctor_body = ctor_depths.last() == Some(&brace_depth);
-            if !prev_dot && in_ctor_body && (word == "const" || word == "let") {
+            let is_for_init = after_for_paren;
+            after_for_paren = false;
+            if !prev_dot && in_ctor_body && !is_for_init && (word == "const" || word == "let") {
                 let next_p = skip_ws_and_comments(bytes, i);
                 let nb = bytes.get(next_p).copied().unwrap_or(0);
                 if nb != b':'
@@ -1276,6 +1284,8 @@ pub(crate) fn workaround_boa_ctor_lexical(script: &str) -> std::borrow::Cow<'_, 
             out.push_str(word);
             can_start_regex = is_regex_preceding_keyword(word);
             prev_dot = false;
+            // `for await (` keeps the loop-init exemption.
+            prev_word_for = word == "for" || (word == "await" && prev_word_for);
             continue;
         }
         match b {
@@ -1289,6 +1299,7 @@ pub(crate) fn workaround_boa_ctor_lexical(script: &str) -> std::borrow::Cow<'_, 
                 i += 1;
                 can_start_regex = true;
                 prev_dot = false;
+                prev_word_for = false;
             }
             b'}' => {
                 if ctor_depths.last() == Some(&brace_depth) {
@@ -1314,25 +1325,37 @@ pub(crate) fn workaround_boa_ctor_lexical(script: &str) -> std::borrow::Cow<'_, 
                     can_start_regex = true;
                 }
                 prev_dot = false;
+                prev_word_for = false;
             }
             b'.' => {
                 out.push('.');
                 i += 1;
                 can_start_regex = false;
                 prev_dot = true;
+                prev_word_for = false;
             }
             b')' | b']' => {
                 out.push(b as char);
                 i += 1;
                 can_start_regex = false;
                 prev_dot = false;
+                prev_word_for = false;
             }
-            b'(' | b'[' | b',' | b':' | b';' | b'?' | b'!' | b'=' | b'&' | b'|' | b'^' | b'~'
+            b'(' => {
+                out.push('(');
+                i += 1;
+                after_for_paren = prev_word_for;
+                prev_word_for = false;
+                can_start_regex = true;
+                prev_dot = false;
+            }
+            b'[' | b',' | b':' | b';' | b'?' | b'!' | b'=' | b'&' | b'|' | b'^' | b'~'
             | b'+' | b'-' | b'*' | b'%' | b'<' | b'>' | b'/' => {
                 out.push(b as char);
                 i += 1;
                 can_start_regex = true;
                 prev_dot = false;
+                prev_word_for = false;
             }
             _ => {
                 let ch_len = script[i..]
@@ -1344,6 +1367,7 @@ pub(crate) fn workaround_boa_ctor_lexical(script: &str) -> std::borrow::Cow<'_, 
                 i += ch_len;
                 can_start_regex = false;
                 prev_dot = false;
+                prev_word_for = false;
             }
         }
     }
@@ -1602,6 +1626,18 @@ mod tests {
         assert!(out.contains("var{getHasher}=c;"));
         assert!(out.contains("var x=1;"));
         assert!(out.contains("obj={let:2}"));
+    }
+
+    #[test]
+    fn ctor_workaround_keeps_for_loop_init_lexical() {
+        // `for(let` init must stay `let`: rewriting to `var` shares the
+        // loop variable across iterations and broke YouTube's `ula`
+        // deferred jobs (`this.j[b]` undefined after the loop).
+        let src = r#"class U{constructor(a){this.j=a;for(let b=0;b<this.j.length;b++){let c=this.j[b];a=()=>{c.Hu();this.j[b].OF=!0;};this.j[b]={...c,Hu:a};}let y=2;}}"#;
+        let out = workaround_boa_ctor_lexical(src);
+        assert!(out.contains("for(let b=0;"), "for-init kept: {out}");
+        assert!(out.contains("var y=2;"), "body-level still rewritten: {out}");
+        assert!(out.contains("let c=this.j[b];"), "inner-body let untouched: {out}");
     }
 
     #[test]
