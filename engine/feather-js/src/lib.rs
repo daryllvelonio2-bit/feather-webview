@@ -2226,6 +2226,29 @@ const WEB_API_SHIM: &str = r##"
                 return __orig.call(this, a, b);
               };
             }
+            if (v && v.prototype && typeof v.prototype.install === "function") {
+              var __oinstall = v.prototype.install;
+              v.prototype.install = function(p) {
+                try {
+                  if (p && typeof p === "object") {
+                    Object.keys(p).forEach(function(k) {
+                      var wrapFn = function(label, fn) {
+                        return function() {
+                          try { return fn.apply(this, arguments); }
+                          catch (e) {
+                            try { (g.__featherErrors = g.__featherErrors || []).push("PLUGIN " + label + ": " + String((e && (e.stack || e.message)) || e).slice(0, 700)); } catch (_) {}
+                            throw e;
+                          }
+                        };
+                      };
+                      if (typeof p[k] === "function") p[k] = wrapFn(k, p[k]);
+                      else if (p[k] && typeof p[k] === "object" && typeof p[k].callback === "function") p[k].callback = wrapFn(k + ".callback", p[k].callback);
+                    });
+                  }
+                } catch (_) {}
+                return __oinstall.call(this, p);
+              };
+            }
           } catch (_) {}
         }
       });
