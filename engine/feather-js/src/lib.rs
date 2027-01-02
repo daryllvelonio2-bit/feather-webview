@@ -2279,6 +2279,42 @@ const WEB_API_SHIM: &str = r##"
         });
       }
     } catch (_) {}
+    try {
+      var __trapD = g.default_c3_base;
+      if (__trapD && !Object.getOwnPropertyDescriptor(__trapD, "dj")) {
+        Object.defineProperty(__trapD, "dj", {
+          configurable: true,
+          set: function(f) {
+            Object.defineProperty(this, "dj", { value: f, writable: true, configurable: true, enumerable: true });
+            try {
+              if (typeof f === "function") {
+                var __odj = f;
+                g.default_c3_base.dj = function(a, b, c, d) {
+                  var __fn = b;
+                  var __wrapped = __fn;
+                  try {
+                    if (typeof __fn === "function") {
+                      __wrapped = function() {
+                        try {
+                          (g.__featherDjLog = g.__featherDjLog || []).push("RUN pri=" + c);
+                          var __r = __fn.apply(this, arguments);
+                          (g.__featherDjLog = g.__featherDjLog || []).push("OK pri=" + c);
+                          return __r;
+                        } catch (e) {
+                          (g.__featherDjLog = g.__featherDjLog || []).push("THROW pri=" + c + ": " + String((e && (e.stack || e.message)) || e).slice(0, 400));
+                          throw e;
+                        }
+                      };
+                    }
+                  } catch (_) {}
+                  return __odj(a, __wrapped, c, d);
+                };
+              }
+            } catch (_) {}
+          }
+        });
+      }
+    } catch (_) {}
   } catch (_) {}
   // Guard Object.defineProperty / Reflect.defineProperty accessor -> data
   // transitions against Boa 0.21's GetPropertyByName inline-cache bug, where
