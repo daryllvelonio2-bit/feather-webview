@@ -6238,7 +6238,8 @@ fn split_path_query_hash(s: &str) -> (&str, String, String) {
 
 fn location_href(ctx: &mut boa_engine::Context) -> Option<String> {
     let loc = ctx.global_object().get(js_string!("location"), ctx).ok()?;
-    let href = loc.get(js_string!("href"), ctx).ok()?;
+    let loc_obj = loc.as_object()?;
+    let href = loc_obj.get(js_string!("href"), ctx).ok()?;
     href.as_string().map(|s| s.to_std_string_escaped())
 }
 
