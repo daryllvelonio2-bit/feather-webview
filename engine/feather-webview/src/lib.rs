@@ -5271,7 +5271,10 @@ impl WebView {
                 tag.to_ascii_lowercase().as_str(),
                 "button" | "a" | "input" | "textarea" | "select"
             );
-            let mut in_form = false;
+            // A tap landing on the <form> itself (ChatGPT composer:
+            // hit-test returns the form, textarea nested inside) must
+            // also resolve to its editable descendant.
+            let mut in_form = tag.eq_ignore_ascii_case("form");
             let mut anc = self.document.parent_of(target);
             let mut hops = 0u32;
             while let Some(id) = anc {
@@ -8629,6 +8632,23 @@ mod tests {
                 Some("feather".to_owned())
             );
         }
+    }
+
+    #[test]
+    fn tap_at_form_target_focuses_nested_textarea() {
+        // ChatGPT composer: hit-test returns the <form> itself (textarea
+        // nested inside); tap must still focus the textarea descendant.
+        let mut wv = WebView::new().expect("build");
+        wv.load_html(
+            "<style>form{position:absolute;left:0;top:0;width:300px;height:80px}textarea{position:absolute;left:20px;top:20px;width:200px;height:24px}</style><form action=\"/c\"><div><textarea id=\"prompt\" placeholder=\"Ask ChatGPT\"></textarea></div></form>",
+            Some("https://example.com/"),
+        )
+        .expect("load");
+        // Tap form padding (outside the textarea box).
+        let _ = wv.tap_at(280.0, 70.0);
+        let info = wv.focused_input_info();
+        assert!(info.is_some(), "form-target tap must focus nested textarea");
+        assert_eq!(info.map(|t| t.0), Some("Ask ChatGPT".to_owned()));
     }
 
     #[test]
