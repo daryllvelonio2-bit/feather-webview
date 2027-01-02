@@ -2196,6 +2196,21 @@ fn wrap_node_list(values: Vec<JsValue>, ctx: &mut boa_engine::Context) -> JsResu
 
 const WEB_API_SHIM: &str = r##"
 (function(g) {
+  // DIAG-ONLY (do not merge): wrap global Error ctor to record stacks of
+  // constructed errors (captures React error-boundary throws silently
+  // swallowed otherwise), capped to keep startup cheap.
+  try {
+    var __OrigError = g.Error;
+    g.Error = function(m) {
+      var e = new __OrigError(m);
+      try {
+        (g.__featherErrStacks = g.__featherErrStacks || []).push(String((e && e.stack) || e).slice(0, 1200));
+        if (g.__featherErrStacks.length > 40) g.__featherErrStacks.splice(0, g.__featherErrStacks.length - 40);
+      } catch (_) {}
+      return e;
+    };
+    g.Error.prototype = __OrigError.prototype;
+  } catch (_) {}
   // DIAG-ONLY (do not merge): surface unhandled rejections + window errors
   // to console so silent bootstrap failures become visible in dumps.
   try {

@@ -2101,7 +2101,7 @@ class MainActivity : Activity() {
                         "\n=== $label INTRO ===\n" + (nativeDebugDump(tab.handle, "Intro__content") ?: "") +
                         "\n=== $label BUTTON ===\n" + (nativeDebugDump(tab.handle, "tag:button") ?: "") +
                         "\n=== $label FEEDNUDGE ===\n" + (nativeDebugDump(tab.handle, "feed-nudge") ?: "") +
-                        "\n=== $label PROBE ===\n" + (nativeDebugDump(tab.handle, """eval:(function(){var o={};try{var ra=document.querySelector('react-app');o.raText=ra?String(ra.textContent||'').slice(0,220):'none';o.ready=document.readyState;o.errs=(window.__featherErrors||[]).slice(0,6);}catch(e){o.err=String(e).slice(0,200);}return JSON.stringify(o);})()""") ?: "")
+                        "\n=== $label PROBE ===\n" + (nativeDebugDump(tab.handle, """eval:(function(){var o={};try{var ra=document.querySelector('react-app');o.raText=ra?String(ra.textContent||'').slice(0,220):'none';o.ready=document.readyState;o.errs=(window.__featherErrors||[]).slice(0,6);o.stacks=(window.__featherErrStacks||[]).slice(-8);}catch(e){o.err=String(e).slice(0,200);}return JSON.stringify(o);})()""") ?: "")
                 }
             }
             runOnUiThread {
