@@ -6269,6 +6269,16 @@ fn compute_styles_inner(
             },
             ..ComputedStyle::default()
         };
+        // Presentational hints: <img width="100%" height="100%">
+        // (YT's player-thumbnail-overlay). Author CSS below overrides.
+        if tag.eq_ignore_ascii_case("img") {
+            if let Some(w) = doc.get_attr(id, "width").and_then(parse_length) {
+                style.width = w;
+            }
+            if let Some(h) = doc.get_attr(id, "height").and_then(parse_length) {
+                style.height = h;
+            }
+        }
 
         // Inheritance base: borrow parent computed (no full clone of
         // its strings/transitions/transform per element). Values are
