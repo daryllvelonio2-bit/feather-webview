@@ -1349,8 +1349,8 @@ pub(crate) fn workaround_boa_ctor_lexical(script: &str) -> std::borrow::Cow<'_, 
                 can_start_regex = true;
                 prev_dot = false;
             }
-            b'[' | b',' | b':' | b';' | b'?' | b'!' | b'=' | b'&' | b'|' | b'^' | b'~'
-            | b'+' | b'-' | b'*' | b'%' | b'<' | b'>' | b'/' => {
+            b'[' | b',' | b':' | b';' | b'?' | b'!' | b'=' | b'&' | b'|' | b'^' | b'~' | b'+'
+            | b'-' | b'*' | b'%' | b'<' | b'>' | b'/' => {
                 out.push(b as char);
                 i += 1;
                 can_start_regex = true;
@@ -1636,8 +1636,14 @@ mod tests {
         let src = r#"class U{constructor(a){this.j=a;for(let b=0;b<this.j.length;b++){let c=this.j[b];a=()=>{c.Hu();this.j[b].OF=!0;};this.j[b]={...c,Hu:a};}let y=2;}}"#;
         let out = workaround_boa_ctor_lexical(src);
         assert!(out.contains("for(let b=0;"), "for-init kept: {out}");
-        assert!(out.contains("var y=2;"), "body-level still rewritten: {out}");
-        assert!(out.contains("let c=this.j[b];"), "inner-body let untouched: {out}");
+        assert!(
+            out.contains("var y=2;"),
+            "body-level still rewritten: {out}"
+        );
+        assert!(
+            out.contains("let c=this.j[b];"),
+            "inner-body let untouched: {out}"
+        );
     }
 
     #[test]
