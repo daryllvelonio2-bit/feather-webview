@@ -6190,14 +6190,18 @@ fn parse_url_parts(raw: &str, base: Option<&str>) -> Option<ParsedUrlParts> {
             && s[..i]
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-            && s[..i].chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && s[..i]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
     });
     let mut scheme = String::new();
     let mut rest = s;
     if has_scheme {
-        let i = scheme_end.unwrap();
-        scheme = s[..i].to_ascii_lowercase();
-        rest = &s[i + 1..];
+        if let Some(i) = scheme_end {
+            scheme = s[..i].to_ascii_lowercase();
+            rest = &s[i + 1..];
+        }
     } else if let Some(b) = base {
         let bp = parse_url_parts(b, None)?;
         if rest.starts_with("//") {
@@ -6251,9 +6255,7 @@ fn parse_url_parts(raw: &str, base: Option<&str>) -> Option<ParsedUrlParts> {
         return None;
     }
     let (host, hostname, port, tail) = if let Some(after) = rest.strip_prefix("//") {
-        let end = after
-            .find(|c| c == '/' || c == '?' || c == '#')
-            .unwrap_or(after.len());
+        let end = after.find(['/', '?', '#']).unwrap_or(after.len());
         let authority = &after[..end];
         let hostname = match authority.rfind('@') {
             Some(at) => &authority[at + 1..],
@@ -6265,7 +6267,12 @@ fn parse_url_parts(raw: &str, base: Option<&str>) -> Option<ParsedUrlParts> {
             }
             _ => (hostname, ""),
         };
-        (authority.to_owned(), hostname.to_owned(), port.to_owned(), &after[end..])
+        (
+            authority.to_owned(),
+            hostname.to_owned(),
+            port.to_owned(),
+            &after[end..],
+        )
     } else {
         (String::new(), String::new(), String::new(), rest)
     };
@@ -6315,8 +6322,12 @@ fn url_parts_of(this: &JsValue, ctx: &mut boa_engine::Context) -> Option<ParsedU
 }
 
 fn set_url_part(this: &JsValue, ctx: &mut boa_engine::Context, part: &str, value: &str) {
-    let Some(id) = node_id_of(this, ctx) else { return };
-    let Some(mut p) = url_parts_of(this, ctx) else { return };
+    let Some(id) = node_id_of(this, ctx) else {
+        return;
+    };
+    let Some(mut p) = url_parts_of(this, ctx) else {
+        return;
+    };
     match part {
         "protocol" => {
             p.scheme = value.trim_end_matches(':').to_ascii_lowercase();
@@ -6325,7 +6336,10 @@ fn set_url_part(this: &JsValue, ctx: &mut boa_engine::Context, part: &str, value
             p.host = value.to_owned();
             p.hostname = value.split(':').next().unwrap_or("").to_owned();
             p.port = match value.rfind(':') {
-                Some(i) if value[i + 1..].chars().all(|c| c.is_ascii_digit()) && !value[i + 1..].is_empty() => {
+                Some(i)
+                    if value[i + 1..].chars().all(|c| c.is_ascii_digit())
+                        && !value[i + 1..].is_empty() =>
+                {
                     value[i + 1..].to_owned()
                 }
                 _ => String::new(),
@@ -6379,7 +6393,10 @@ fn set_url_part(this: &JsValue, ctx: &mut boa_engine::Context, part: &str, value
     let rebuilt = if p.host.is_empty() {
         format!("{}:{}{}{}", p.scheme, p.pathname, p.search, p.hash)
     } else {
-        format!("{}://{}{}{}{}", p.scheme, p.host, p.pathname, p.search, p.hash)
+        format!(
+            "{}://{}{}{}{}",
+            p.scheme, p.host, p.pathname, p.search, p.hash
+        )
     };
     let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, "href", &rebuilt)));
 }
@@ -6432,23 +6449,21 @@ define_url_component!("hash", elem_hash_get, elem_hash_set, "hash");
 define_url_component!("origin", elem_origin_get, elem_origin_set, "origin");
 
 macro_rules! install_url_component {
-    ($obj:expr, $ctx:expr, $prop:literal, $get_fn:ident, $set_fn:ident) => {
-        {
-            let g = FunctionObjectBuilder::new($ctx.realm(), NativeFunction::from_fn_ptr($get_fn))
-                .name(js_string!(concat!("get ", $prop)))
-                .build();
-            let s = FunctionObjectBuilder::new($ctx.realm(), NativeFunction::from_fn_ptr($set_fn))
-                .name(js_string!(concat!("set ", $prop)))
-                .build();
-            let desc = boa_engine::property::PropertyDescriptor::builder()
-                .get(g)
-                .set(s)
-                .enumerable(true)
-                .configurable(true)
-                .build();
-            let _ = $obj.define_property_or_throw(js_string!($prop), desc, $ctx);
-        }
-    };
+    ($obj:expr, $ctx:expr, $prop:literal, $get_fn:ident, $set_fn:ident) => {{
+        let g = FunctionObjectBuilder::new($ctx.realm(), NativeFunction::from_fn_ptr($get_fn))
+            .name(js_string!(concat!("get ", $prop)))
+            .build();
+        let s = FunctionObjectBuilder::new($ctx.realm(), NativeFunction::from_fn_ptr($set_fn))
+            .name(js_string!(concat!("set ", $prop)))
+            .build();
+        let desc = boa_engine::property::PropertyDescriptor::builder()
+            .get(g)
+            .set(s)
+            .enumerable(true)
+            .configurable(true)
+            .build();
+        let _ = $obj.define_property_or_throw(js_string!($prop), desc, $ctx);
+    }};
 }
 
 fn elem_get_root_node(
@@ -10933,13 +10948,12 @@ mod tests {
         // YouTube bootstrap reads `anchor.pathname` (device-proven);
         // missing accessors killed its page-type detection silently.
         let mut engine = BoaEngine::new();
+        let doc = Document::new();
         engine
-            .eval(
-                "var a = document.createElement('a');\
-                 a.href = 'https://m.youtube.com/watch?v=abc#t=1';\
-                 [a.protocol, a.host, a.hostname, a.port, a.pathname, a.search, a.hash, a.origin].join('|')",
-            )
-            .expect("anchor url eval");
+            .bridge()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_document(doc);
         assert_eq!(
             engine
                 .eval(
