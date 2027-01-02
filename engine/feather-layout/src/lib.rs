@@ -507,6 +507,9 @@ fn intrinsic_content_width_inner(
                 let parent_is_row_flex = matches!(
                     style.display,
                     Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+                ) && matches!(
+                    style.flex_direction,
+                    FlexDirection::Row | FlexDirection::RowReverse
                 );
                 if child_inline || parent_is_row_flex {
                     max_w += outer;
