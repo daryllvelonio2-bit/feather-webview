@@ -45,7 +45,7 @@ where
     out.push_str(&id_json);
     out.push_str("]=true;\n");
     out.push_str(
-        "const __featherMod=function(u){const m=globalThis.__featherModules;return(m&&m[u])||{};};\n",
+        "const __featherMod=function(u){const m=globalThis.__featherModules||(globalThis.__featherModules=Object.create(null));return m[u]||(m[u]={});};\n",
     );
     out.push_str(
         "const __featherStar=function(r){for(const k in r){if(k!==\"default\"&&!Object.prototype.hasOwnProperty.call(__exports,k)){__exports[k]=r[k];}}};\n",
