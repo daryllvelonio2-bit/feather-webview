@@ -2204,7 +2204,7 @@ const WEB_API_SHIM: &str = r##"
     g.Error = function(m) {
       var e = new __OrigError(m);
       try {
-        (g.__featherErrStacks = g.__featherErrStacks || []).push(String((e && e.stack) || e).slice(0, 1200));
+        (g.__featherErrStacks = g.__featherErrStacks || []).push("MSG=" + String((e && e.message) || e).slice(0, 300) + " STACK=" + String((e && e.stack) || e).slice(0, 900));
         if (g.__featherErrStacks.length > 40) g.__featherErrStacks.splice(0, g.__featherErrStacks.length - 40);
       } catch (_) {}
       return e;
