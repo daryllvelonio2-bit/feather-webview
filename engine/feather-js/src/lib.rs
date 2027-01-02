@@ -2206,6 +2206,26 @@ const WEB_API_SHIM: &str = r##"
       try { g.console.error("[feather-diag window.onerror] " + String((e && e.error && (e.error.stack || e.error.message)) || (e && e.message)).slice(0, 800)); } catch (_) {}
     });
   } catch (_) {}
+  // DIAG-ONLY (do not merge): wrap window.onerror setter so YT's own
+  // handler (which sla() calls) logs its argument + its own throws.
+  try {
+    var __onerr = null;
+    Object.defineProperty(g, "onerror", {
+      configurable: true,
+      get: function() { return __onerr; },
+      set: function(v) {
+        if (typeof v === "function") {
+          __onerr = function(m, s, l, c, e) {
+            try { (g.__featherErrors = g.__featherErrors || []).push("ONERROR-ARG: " + String((e && (e.stack || e.message)) || m).slice(0, 700)); } catch (_) {}
+            try { return v.apply(this, arguments); }
+            catch (e2) {
+              try { (g.__featherErrors = g.__featherErrors || []).push("ONERROR-HANDLER-THREW: " + String((e2 && (e2.stack || e2.message)) || e2).slice(0, 700)); } catch (_) {}
+            }
+          };
+        } else { __onerr = v; }
+      }
+    });
+  } catch (_) {}
   // DIAG-ONLY (do not merge): trap `_.Bm` assignment on the YT bundle
   // namespace so we can wrap `Bm.prototype.transition` before any
   // load-time transition fires (app state machine trace).
