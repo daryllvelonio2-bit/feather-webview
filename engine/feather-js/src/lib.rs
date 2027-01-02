@@ -2301,8 +2301,7 @@ const WEB_API_SHIM: &str = r##"
     } catch (_) {}
     try {
       var __trapD = g.default_c3_base;
-      if (__trapD && !Object.getOwnPropertyDescriptor(__trapD, "dj")) {
-        Object.defineProperty(__trapD, "dj", {
+      if (__trapD && !Object.getOwnPropertyDescriptor(__trapD, "dj")) {        Object.defineProperty(__trapD, "dj", {
           configurable: true,
           set: function(f) {
             Object.defineProperty(this, "dj", { value: f, writable: true, configurable: true, enumerable: true });
@@ -2328,6 +2327,33 @@ const WEB_API_SHIM: &str = r##"
                     }
                   } catch (_) {}
                   return __odj(a, __wrapped, c, d);
+                };
+              }
+            } catch (_) {}
+          }
+        });
+      }
+    } catch (_) {}
+    try {
+      var __trapT = g.default_c3_base;
+      if (__trapT && !Object.getOwnPropertyDescriptor(__trapT, "tla")) {
+        Object.defineProperty(__trapT, "tla", {
+          configurable: true,
+          set: function(f) {
+            Object.defineProperty(this, "tla", { value: f, writable: true, configurable: true, enumerable: true });
+            try {
+              if (typeof f === "function") {
+                var __otla = f;
+                g.default_c3_base.tla = function(a) {
+                  var __args = Array.prototype.slice.call(arguments, 1);
+                  var __hu = __otla.apply(this, [a].concat(__args));
+                  return function() {
+                    try { return __hu.apply(this, arguments); }
+                    catch (e) {
+                      try { (g.__featherErrors = g.__featherErrors || []).push("TLA-THROW cb=" + String(a && a.callback && String(a.callback).slice(0, 80)).replace(/\s+/g, " ") + " msg=" + String((e && e.message) || e).slice(0, 200) + " stack=" + String((e && (e.stack || e.message)) || e).slice(0, 600)); } catch (_) {}
+                      throw e;
+                    }
+                  };
                 };
               }
             } catch (_) {}
