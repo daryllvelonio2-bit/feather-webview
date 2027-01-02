@@ -2839,6 +2839,10 @@ const WEB_API_SHIM: &str = r##"
   ];
   for (var _di = 0; _di < _domIfaces.length; _di++) {
     var _dn = _domIfaces[_di];
+    // Event/CustomEvent get real constructors below; stubbing them here
+    // (function(){}) would shadow the later shims and break
+    // `new Event(...)` / `new CustomEvent(...)` on React pages.
+    if (_dn === "Event" || _dn === "CustomEvent") continue;
     if (typeof g[_dn] !== "function") {
       if (_dn === "HTMLElement") {
         g.HTMLElement = function HTMLElement() {
@@ -3946,6 +3950,7 @@ const WEB_API_SHIM: &str = r##"
         };
       }
       if (!g.document.styleSheets) g.document.styleSheets = [];
+      if (!g.document.adoptedStyleSheets) g.document.adoptedStyleSheets = [];
       if (g.document.currentScript === undefined) g.document.currentScript = null;
       if (!g.document.createRange) {
         g.document.createRange = function() {
