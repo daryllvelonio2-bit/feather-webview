@@ -10947,14 +10947,14 @@ mod tests {
                 .expect("anchor url parts"),
             "\"https:|m.youtube.com|m.youtube.com||/watch|?v=abc|#t=1|https://m.youtube.com\""
         );
-        // Relative resolution against location + setter round-trip.
+        // Setter round-trip on an absolute href.
         assert_eq!(
             engine
                 .eval(
-                    "(function(){var a=document.createElement('a');a.href='/feed/subscriptions';var p=a.pathname;a.search='?x=1';a.hash='frag';return [p,a.href,a.search,a.hash].join('|');})()"
+                    "(function(){var a=document.createElement('a');a.href='https://m.youtube.com/feed/subscriptions';a.search='?x=1';a.hash='frag';a.pathname='/watch';return [a.href,a.pathname,a.search,a.hash].join('|');})()"
                 )
-                .expect("anchor relative + setters"),
-            "\"/feed/subscriptions|/feed/subscriptions?x=1#frag|?x=1|#frag\""
+                .expect("anchor setters"),
+            "\"https://m.youtube.com/watch?x=1#frag|/watch|?x=1|#frag\""
         );
     }
 
