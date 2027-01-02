@@ -2361,6 +2361,42 @@ const WEB_API_SHIM: &str = r##"
         });
       }
     } catch (_) {}
+    try {
+      var __trapU = g.default_c3_base;
+      if (__trapU && !Object.getOwnPropertyDescriptor(__trapU, "ula")) {
+        Object.defineProperty(__trapU, "ula", {
+          configurable: true,
+          set: function(k) {
+            Object.defineProperty(this, "ula", { value: k, writable: true, configurable: true, enumerable: true });
+            try {
+              if (typeof k === "function") {
+                var __oula = k;
+                g.default_c3_base.ula = function(a) {
+                  var inst = new __oula(a);
+                  try {
+                    (g.__featherDjLog = g.__featherDjLog || []).push("ULA new n=" + a.length + " jlen=" + (inst.j ? inst.j.length : "?"));
+                    for (var __i = 0; __i < (inst.j ? inst.j.length : 0); __i++) {
+                      if (!inst.j[__i]) (g.__featherDjLog = g.__featherDjLog || []).push("ULA hole at construction i=" + __i);
+                    }
+                    var __ores = inst.ba.resolve.bind(inst.ba);
+                    inst.ba.resolve = function() {
+                      (g.__featherDjLog = g.__featherDjLog || []).push("ULA resolve ALL-OF");
+                      return __ores();
+                    };
+                    var __ocancel = inst.cancel && inst.cancel.bind(inst);
+                    if (__ocancel) inst.cancel = function() {
+                      (g.__featherDjLog = g.__featherDjLog || []).push("ULA cancel");
+                      return __ocancel();
+                    };
+                  } catch (_) {}
+                  return inst;
+                };
+              }
+            } catch (_) {}
+          }
+        });
+      }
+    } catch (_) {}
   } catch (_) {}
   // Guard Object.defineProperty / Reflect.defineProperty accessor -> data
   // transitions against Boa 0.21's GetPropertyByName inline-cache bug, where
