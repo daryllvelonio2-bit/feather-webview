@@ -5001,9 +5001,24 @@ impl WebView {
             let list = feather_paint::build_paint_list_with_images(&lay.root, &self.images);
             let mut out = format!("ops={}\n", list.ops.len());
             let mut shown = 0usize;
-            for op in &list.ops {
+            for (oi, op) in list.ops.iter().enumerate() {
                 if shown >= 40 {
                     break;
+                }
+                // DIAG-ONLY (do not merge): large fills (likely culprit
+                // of full-area black) with op index so paint order vs
+                // the text runs above is visible.
+                if let feather_paint::PaintOp::FillRect { rect, color } = op {
+                    let area = rect.width * rect.height;
+                    if area > 20000.0 {
+                        out.push_str(&format!(
+                            "FILL[{oi}] ({:.0},{:.0},{:.0}x{:.0}) rgba=({},{},{},{})\n",
+                            rect.x, rect.y, rect.width, rect.height,
+                            color.r, color.g, color.b, color.a
+                        ));
+                        shown += 1;
+                    }
+                    continue;
                 }
                 if let feather_paint::PaintOp::TextRun {
                     x,
@@ -5016,7 +5031,7 @@ impl WebView {
                 {
                     if want.is_empty() || text.contains(want) {
                         out.push_str(&format!(
-                            "RUN ({x:.0},{y:.0}) fs={font_size:.1} rgba=({},{},{},{}) text={text:?}\n",
+                            "RUN[{oi}] ({x:.0},{y:.0}) fs={font_size:.1} rgba=({},{},{},{}) text={text:?}\n",
                             color.r, color.g, color.b, color.a
                         ));
                         shown += 1;
