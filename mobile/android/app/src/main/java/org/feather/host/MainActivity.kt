@@ -2087,7 +2087,8 @@ class MainActivity : Activity() {
                         "\n=== $label SVG ===\n" + (nativeDebugDump(tab.handle, "tag:svg") ?: "") +
                         "\n=== $label IMG ===\n" + (nativeDebugDump(tab.handle, "tag:img") ?: "") +
                         "\n=== $label INTRO ===\n" + (nativeDebugDump(tab.handle, "Intro__content") ?: "") +
-                        "\n=== $label BUTTON ===\n" + (nativeDebugDump(tab.handle, "tag:button") ?: "")
+                        "\n=== $label BUTTON ===\n" + (nativeDebugDump(tab.handle, "tag:button") ?: "") +
+                        "\n=== $label FEEDNUDGE ===\n" + (nativeDebugDump(tab.handle, "feed-nudge") ?: "")
                 }
             }
             runOnUiThread {
