@@ -2063,10 +2063,15 @@ class MainActivity : Activity() {
             if (rc != 0) return@execute
             // DIAG-ONLY (do not merge): render geometry + nonzero tail.
             try {
+                fun pxAt(b: ByteArray, bw: Int, x: Int, y: Int): String {
+                    val o = (y * bw + x) * 4
+                    if (o + 3 >= b.size) return "OOB"
+                    return "${b[o].toInt() and 0xFF},${b[o + 1].toInt() and 0xFF},${b[o + 2].toInt() and 0xFF},${b[o + 3].toInt() and 0xFF}"
+                }
                 var nz = 0
                 var i3 = buffer.size - 4
                 while (i3 >= 0) { if (buffer[i3] != 0.toByte() || buffer[i3 + 1] != 0.toByte() || buffer[i3 + 2] != 0.toByte()) { nz = i3 / 4; break }; i3 -= 4 }
-                java.io.File(filesDir, "render.txt").appendText("w=$w h=$h surfW=$surfaceWidthPx surfH=$surfaceHeightPx ivW=${imageView?.width} ivH=${imageView?.height} lastNzRow=${nz / w.coerceAtLeast(1)} bytes=${buffer.size}\n")
+                java.io.File(filesDir, "render.txt").appendText("w=$w h=$h surfW=$surfaceWidthPx surfH=$surfaceHeightPx ivW=${imageView?.width} ivH=${imageView?.height} lastNzRow=${nz / w.coerceAtLeast(1)} bytes=${buffer.size} px100=${pxAt(buffer, w, 540, 100)} px600=${pxAt(buffer, w, 540, 600)} px1200=${pxAt(buffer, w, 540, 1200)}\n")
             } catch (e: Exception) {}
             // Closeout debug dump (frames 1 + 12): writes to filesDir
             // (lossless, immune to EMUI Log.i filtering) and emits via
