@@ -2527,7 +2527,7 @@ const WEB_API_SHIM: &str = r##"
         self._emit("error");
         return;
       }
-      g.fetch(self._url, { method: self._method, body: body }).then(function(res) {
+      g.fetch(self._url, { method: self._method, body: body, headers: self._headers }).then(function(res) {
         if (self._aborted) return;
         self.status = (res && res.status) || 200;
         self.readyState = 2;
