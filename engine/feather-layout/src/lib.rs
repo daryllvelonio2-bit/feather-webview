@@ -3104,7 +3104,11 @@ fn layout_flex(
             } else if align == AlignItems::Stretch {
                 (content_w - cm.3 - cm.1 - cp.3 - cp.1 - cb.3 - cb.1).max(0.0)
             } else {
-                intrinsic_content_width(doc, styles, child_id, child_ref)
+                // fit-content: max-content clamped to the available
+                // cross size (else an over-wide item centers its
+                // overflow offscreen instead of wrapping inside).
+                let avail_cross = (content_w - cm.3 - cm.1 - cp.3 - cp.1 - cb.3 - cb.1).max(0.0);
+                intrinsic_content_width(doc, styles, child_id, child_ref).min(avail_cross)
             };
         let explicit_h = explicit_content_height(child_ref, content_w, viewport_h, viewport_w);
         let mut probe_box: Option<(LayoutBox, f32, f32, f32, f32)> = None;
