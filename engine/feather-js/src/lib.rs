@@ -5411,7 +5411,34 @@ const WEB_API_SHIM: &str = r##"
       var hdrJson = "[]";
       try { if (hdrList.length > 0) hdrJson = JSON.stringify(hdrList); } catch (_) {}
       var rawBody = opts.body !== undefined ? opts.body : (isReq ? input.body : undefined);
-      var body = (rawBody !== undefined && rawBody !== null) ? String(rawBody) : "";
+      var body = "";
+      if (rawBody !== undefined && rawBody !== null) {
+        // Binary bodies (YT gzips Innertube POSTs into Uint8Array):
+        // String(Uint8Array) comma-joins byte numbers — corrupt.
+        // Encode as a latin1 binary string (charCode == byte); the host
+        // maps chars <= U+00FF back to raw bytes.
+        try {
+          if (typeof ArrayBuffer !== "undefined" && ArrayBuffer.isView && ArrayBuffer.isView(rawBody)) {
+            var _bytes = new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
+            var _chunks = [];
+            for (var _bi = 0; _bi < _bytes.length; _bi += 8192) {
+              _chunks.push(String.fromCharCode.apply(null, _bytes.subarray(_bi, Math.min(_bi + 8192, _bytes.length))));
+            }
+            body = _chunks.join("");
+          } else if (typeof ArrayBuffer !== "undefined" && rawBody instanceof ArrayBuffer) {
+            var _b2 = new Uint8Array(rawBody);
+            var _c2 = [];
+            for (var _bj = 0; _bj < _b2.length; _bj += 8192) {
+              _c2.push(String.fromCharCode.apply(null, _b2.subarray(_bj, Math.min(_bj + 8192, _b2.length))));
+            }
+            body = _c2.join("");
+          } else {
+            body = String(rawBody);
+          }
+        } catch (_) {
+          body = String(rawBody);
+        }
+      }
       return new Promise(function(resolve, reject) {
         var id = g.__featherRawFetch(url, method, ct, body, hdrJson);
         if (!id) { reject(new Error("fetch unavailable")); return; }
@@ -6135,7 +6162,14 @@ fn global_raw_fetch(
     let content_type = arg_string(args, 2)
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    let body = arg_string(args, 3).unwrap_or_default().into_bytes();
+    // Latin1 binary-string transport: chars <= U+00FF are raw bytes
+    // (gzip bodies); anything above falls back to UTF-8 bytes.
+    let body_str = arg_string(args, 3).unwrap_or_default();
+    let body: Vec<u8> = if body_str.chars().all(|c| (c as u32) <= 0xFF) {
+        body_str.chars().map(|c| c as u8).collect()
+    } else {
+        body_str.into_bytes()
+    };
     let headers: Vec<(String, String)> = arg_string(args, 4)
         .and_then(|s| serde_json::from_str::<Vec<(String, String)>>(&s).ok())
         .unwrap_or_default()
