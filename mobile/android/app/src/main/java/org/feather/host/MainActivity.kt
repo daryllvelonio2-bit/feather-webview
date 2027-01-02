@@ -2101,7 +2101,7 @@ class MainActivity : Activity() {
                         "\n=== $label INTRO ===\n" + (nativeDebugDump(tab.handle, "Intro__content") ?: "") +
                         "\n=== $label BUTTON ===\n" + (nativeDebugDump(tab.handle, "tag:button") ?: "") +
                         "\n=== $label FEEDNUDGE ===\n" + (nativeDebugDump(tab.handle, "feed-nudge") ?: "") +
-                        "\n=== $label PROBE ===\n" + (nativeDebugDump(tab.handle, """eval:(function(){var o={};try{o.scripts=document.querySelectorAll('script').length;var ss=[];var sl=document.querySelectorAll('script');for(var i=0;i<sl.length&&i<40;i++){ss.push((sl[i].src||'inline').slice(-60));}o.scriptsList=ss;}catch(e){o.err=String(e).slice(0,200);}return JSON.stringify(o);})()""") ?: "")
+                        "\n=== $label PROBE ===\n" + (nativeDebugDump(tab.handle, """eval:(function(){var o={};try{var m=globalThis.__featherModules||{};var keys=Object.keys(m);var react=Object.keys(m).filter(function(k){return k.indexOf('react-')>=0||k.indexOf('/react')>=0;});o.modCount=keys.length;o.reactKeys=react.slice(0,12);var rk=react.find(function(k){return k.indexOf('react-')>=0&&k.indexOf('react-dom')<0;});var ro=rk?m[rk]:null;o.reactInternals=ro&&ro.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?('shared:'+String(ro.H)):String(ro?typeof ro:'nofind');var dk=Object.keys(m).find(function(k){return k.indexOf('react-dom-')>=0});var dvo=dk?m[dk]:null;o.domKeys=dvo?Object.keys(dvo).slice(0,8):[];}catch(e){o.err=String(e).slice(0,250);}return JSON.stringify(o);})()""") ?: "")
                 }
             }
             runOnUiThread {
