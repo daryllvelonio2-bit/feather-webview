@@ -6100,6 +6100,295 @@ define_reflected_bool_attr!("disabled", elem_disabled_get, elem_disabled_set);
 define_reflected_bool_attr!("checked", elem_checked_get, elem_checked_set);
 define_reflected_bool_attr!("open", elem_open_get, elem_open_set);
 
+/// URL components of an `<a>`/`<area>` element (WHATWG URL-to-element
+/// reflection): parsed from the `href` attribute resolved against
+/// `location.href`. YouTube's bootstrap dies without `a.pathname`
+/// (`_.up(a).pathname.startsWith(...)` in its page-type detection).
+/// shortcut: setters skip spec validation (invalid port/host), upgrade
+/// only if a page depends on validation errors.
+#[derive(Clone, Default)]
+struct ParsedUrlParts {
+    scheme: String,
+    host: String,
+    hostname: String,
+    port: String,
+    pathname: String,
+    search: String,
+    hash: String,
+}
+
+fn parse_url_parts(raw: &str, base: Option<&str>) -> Option<ParsedUrlParts> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        s = base?;
+    }
+    // Scheme?
+    let scheme_end = s.find(':');
+    let has_scheme = scheme_end.is_some_and(|i| {
+        i > 0
+            && s[..i]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            && s[..i].chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+    });
+    let mut scheme = String::new();
+    let mut rest = s;
+    if has_scheme {
+        let i = scheme_end.unwrap();
+        scheme = s[..i].to_ascii_lowercase();
+        rest = &s[i + 1..];
+    } else if let Some(b) = base {
+        let bp = parse_url_parts(b, None)?;
+        if rest.starts_with("//") {
+            scheme = bp.scheme.clone();
+        } else if rest.starts_with('/') {
+            return Some(ParsedUrlParts {
+                pathname: split_path_query_hash(rest).0.to_owned(),
+                search: split_path_query_hash(rest).1.to_owned(),
+                hash: split_path_query_hash(rest).2.to_owned(),
+                scheme: bp.scheme,
+                host: bp.host,
+                hostname: bp.hostname,
+                port: bp.port,
+            });
+        } else if rest.starts_with('?') || rest.starts_with('#') || rest.is_empty() {
+            return Some(ParsedUrlParts {
+                scheme: bp.scheme,
+                host: bp.host,
+                hostname: bp.hostname,
+                port: bp.port,
+                pathname: bp.pathname,
+                search: if rest.starts_with('?') {
+                    split_path_query_hash(rest).1.to_owned()
+                } else if rest.is_empty() {
+                    // Empty href against base: inherits base path+query.
+                    bp.search.clone()
+                } else {
+                    bp.search.clone()
+                },
+                hash: split_path_query_hash(rest).2.to_owned(),
+            });
+        } else {
+            // Relative path: merge with base directory.
+            let dir = match bp.pathname.rfind('/') {
+                Some(idx) => &bp.pathname[..=idx],
+                None => "/",
+            };
+            let merged = format!("{dir}{rest}");
+            let (p, q, h) = split_path_query_hash(&merged);
+            return Some(ParsedUrlParts {
+                scheme: bp.scheme,
+                host: bp.host,
+                hostname: bp.hostname,
+                port: bp.port,
+                pathname: p.to_owned(),
+                search: q.to_owned(),
+                hash: h.to_owned(),
+            });
+        }
+    } else if !has_scheme {
+        return None;
+    }
+    let (host, hostname, port, tail) = if let Some(after) = rest.strip_prefix("//") {
+        let end = after
+            .find(|c| c == '/' || c == '?' || c == '#')
+            .unwrap_or(after.len());
+        let authority = &after[..end];
+        let hostname = match authority.rfind('@') {
+            Some(at) => &authority[at + 1..],
+            None => authority,
+        };
+        let (hostname, port) = match hostname.rfind(':') {
+            Some(ci) if hostname[ci + 1..].chars().all(|c| c.is_ascii_digit()) => {
+                (&hostname[..ci], &hostname[ci + 1..])
+            }
+            _ => (hostname, ""),
+        };
+        (authority.to_owned(), hostname.to_owned(), port.to_owned(), &after[end..])
+    } else {
+        (String::new(), String::new(), String::new(), rest)
+    };
+    let (path, search, hash) = split_path_query_hash(tail);
+    let pathname = if !host.is_empty() && path.is_empty() {
+        "/".to_owned()
+    } else {
+        path.to_owned()
+    };
+    Some(ParsedUrlParts {
+        scheme,
+        host,
+        hostname,
+        port,
+        pathname,
+        search: search.to_owned(),
+        hash: hash.to_owned(),
+    })
+}
+
+fn split_path_query_hash(s: &str) -> (&str, String, String) {
+    let (before_hash, hash) = match s.find('#') {
+        Some(i) => (&s[..i], s[i..].to_owned()),
+        None => (s, String::new()),
+    };
+    match before_hash.find('?') {
+        Some(i) => (&before_hash[..i], before_hash[i..].to_owned(), hash),
+        None => (before_hash, String::new(), hash),
+    }
+}
+
+fn location_href(ctx: &mut boa_engine::Context) -> Option<String> {
+    let loc = ctx.global_object().get(js_string!("location"), ctx).ok()?;
+    let href = loc.get(js_string!("href"), ctx).ok()?;
+    href.as_string().map(|s| s.to_std_string_escaped())
+}
+
+fn url_parts_of(this: &JsValue, ctx: &mut boa_engine::Context) -> Option<ParsedUrlParts> {
+    let id = node_id_of(this, ctx)?;
+    let href = with_bridge(|bridge| {
+        bridge.with_document(|d| d.get_attr(id, "href").unwrap_or("").to_owned())
+    })
+    .unwrap_or_default();
+    let base = location_href(ctx);
+    parse_url_parts(&href, base.as_deref())
+}
+
+fn set_url_part(this: &JsValue, ctx: &mut boa_engine::Context, part: &str, value: &str) {
+    let Some(id) = node_id_of(this, ctx) else { return };
+    let Some(mut p) = url_parts_of(this, ctx) else { return };
+    match part {
+        "protocol" => {
+            p.scheme = value.trim_end_matches(':').to_ascii_lowercase();
+        }
+        "host" => {
+            p.host = value.to_owned();
+            p.hostname = value.split(':').next().unwrap_or("").to_owned();
+            p.port = match value.rfind(':') {
+                Some(i) if value[i + 1..].chars().all(|c| c.is_ascii_digit()) && !value[i + 1..].is_empty() => {
+                    value[i + 1..].to_owned()
+                }
+                _ => String::new(),
+            };
+        }
+        "hostname" => {
+            p.hostname = value.to_owned();
+            p.host = if p.port.is_empty() {
+                value.to_owned()
+            } else {
+                format!("{value}:{}", p.port)
+            };
+        }
+        "port" => {
+            p.port = value.to_owned();
+            p.host = if value.is_empty() {
+                p.hostname.clone()
+            } else {
+                format!("{}:{value}", p.hostname)
+            };
+        }
+        "pathname" => {
+            p.pathname = if value.is_empty() {
+                String::new()
+            } else if !p.host.is_empty() && !value.starts_with('/') {
+                format!("/{value}")
+            } else {
+                value.to_owned()
+            };
+        }
+        "search" => {
+            p.search = if value.is_empty() {
+                String::new()
+            } else if let Some(v) = value.strip_prefix('?') {
+                format!("?{v}")
+            } else {
+                format!("?{value}")
+            };
+        }
+        "hash" => {
+            p.hash = if value.is_empty() {
+                String::new()
+            } else if let Some(v) = value.strip_prefix('#') {
+                format!("#{v}")
+            } else {
+                format!("#{value}")
+            };
+        }
+        _ => {}
+    }
+    let rebuilt = if p.host.is_empty() {
+        format!("{}:{}{}{}", p.scheme, p.pathname, p.search, p.hash)
+    } else {
+        format!("{}://{}{}{}{}", p.scheme, p.host, p.pathname, p.search, p.hash)
+    };
+    let _ = with_bridge(|bridge| bridge.with_document(|d| d.set_attr(id, "href", &rebuilt)));
+}
+
+macro_rules! define_url_component {
+    ($prop:literal, $get_fn:ident, $set_fn:ident, $part:expr) => {
+        fn $get_fn(
+            this: &JsValue,
+            _args: &[JsValue],
+            ctx: &mut boa_engine::Context,
+        ) -> JsResult<JsValue> {
+            let v = url_parts_of(this, ctx).map(|p| match $part {
+                "protocol" => format!("{}:", p.scheme),
+                "host" => p.host,
+                "hostname" => p.hostname,
+                "port" => p.port,
+                "pathname" => p.pathname,
+                "search" => p.search,
+                "hash" => p.hash,
+                "origin" => {
+                    if p.host.is_empty() {
+                        "null".to_owned()
+                    } else {
+                        format!("{}://{}", p.scheme, p.host)
+                    }
+                }
+                _ => String::new(),
+            });
+            Ok(JsValue::from(js_string!(v.unwrap_or_default())))
+        }
+        fn $set_fn(
+            this: &JsValue,
+            args: &[JsValue],
+            ctx: &mut boa_engine::Context,
+        ) -> JsResult<JsValue> {
+            let val = arg_dom_string(args, 0, ctx);
+            set_url_part(this, ctx, $part, &val);
+            Ok(JsValue::undefined())
+        }
+    };
+}
+
+define_url_component!("protocol", elem_protocol_get, elem_protocol_set, "protocol");
+define_url_component!("host", elem_host_get, elem_host_set, "host");
+define_url_component!("hostname", elem_hostname_get, elem_hostname_set, "hostname");
+define_url_component!("port", elem_port_get, elem_port_set, "port");
+define_url_component!("pathname", elem_pathname_get, elem_pathname_set, "pathname");
+define_url_component!("search", elem_search_get, elem_search_set, "search");
+define_url_component!("hash", elem_hash_get, elem_hash_set, "hash");
+define_url_component!("origin", elem_origin_get, elem_origin_set, "origin");
+
+macro_rules! install_url_component {
+    ($obj:expr, $ctx:expr, $prop:literal, $get_fn:ident, $set_fn:ident) => {
+        {
+            let g = FunctionObjectBuilder::new($ctx.realm(), NativeFunction::from_fn_ptr($get_fn))
+                .name(js_string!(concat!("get ", $prop)))
+                .build();
+            let s = FunctionObjectBuilder::new($ctx.realm(), NativeFunction::from_fn_ptr($set_fn))
+                .name(js_string!(concat!("set ", $prop)))
+                .build();
+            let desc = boa_engine::property::PropertyDescriptor::builder()
+                .get(g)
+                .set(s)
+                .enumerable(true)
+                .configurable(true)
+                .build();
+            let _ = $obj.define_property_or_throw(js_string!($prop), desc, $ctx);
+        }
+    };
+}
+
 fn elem_get_root_node(
     this: &JsValue,
     _args: &[JsValue],
@@ -6986,6 +7275,18 @@ fn element_value(ctx: &mut boa_engine::Context, id: NodeId) -> JsResult<JsValue>
     if is_element && !tag.contains('-') {
         install_reflected_str_attr!(obj, ctx, "src", "src", elem_src_get, elem_src_set);
         install_reflected_str_attr!(obj, ctx, "href", "href", elem_href_get, elem_href_set);
+        // WHATWG URL reflection for hyperlinks (YouTube bootstrap reads
+        // `anchor.pathname` — device-proven blocker).
+        if tag == "a" || tag == "area" {
+            install_url_component!(obj, ctx, "protocol", elem_protocol_get, elem_protocol_set);
+            install_url_component!(obj, ctx, "host", elem_host_get, elem_host_set);
+            install_url_component!(obj, ctx, "hostname", elem_hostname_get, elem_hostname_set);
+            install_url_component!(obj, ctx, "port", elem_port_get, elem_port_set);
+            install_url_component!(obj, ctx, "pathname", elem_pathname_get, elem_pathname_set);
+            install_url_component!(obj, ctx, "search", elem_search_get, elem_search_set);
+            install_url_component!(obj, ctx, "hash", elem_hash_get, elem_hash_set);
+            install_url_component!(obj, ctx, "origin", elem_origin_get, elem_origin_set);
+        }
         install_reflected_str_attr!(obj, ctx, "type", "type", elem_type_get, elem_type_set);
         install_reflected_str_attr!(obj, ctx, "lang", "lang", elem_lang_get, elem_lang_set);
         install_reflected_str_attr!(obj, ctx, "dir", "dir", elem_dir_get, elem_dir_set);
@@ -10564,6 +10865,37 @@ fn query_selector_all_scoped(doc: &Document, root: NodeId, selector: &str) -> Ve
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn anchor_url_components_reflect_href() {
+        // YouTube bootstrap reads `anchor.pathname` (device-proven);
+        // missing accessors killed its page-type detection silently.
+        let mut engine = BoaEngine::new();
+        engine
+            .eval(
+                "var a = document.createElement('a');\
+                 a.href = 'https://m.youtube.com/watch?v=abc#t=1';\
+                 [a.protocol, a.host, a.hostname, a.port, a.pathname, a.search, a.hash, a.origin].join('|')",
+            )
+            .expect("anchor url eval");
+        assert_eq!(
+            engine
+                .eval(
+                    "(function(){var a=document.createElement('a');a.href='https://m.youtube.com/watch?v=abc#t=1';return [a.protocol,a.host,a.hostname,a.port,a.pathname,a.search,a.hash,a.origin].join('|');})()"
+                )
+                .expect("anchor url parts"),
+            "\"https:|m.youtube.com|m.youtube.com||/watch|?v=abc|#t=1|https://m.youtube.com\""
+        );
+        // Relative resolution against location + setter round-trip.
+        assert_eq!(
+            engine
+                .eval(
+                    "(function(){var a=document.createElement('a');a.href='/feed/subscriptions';var p=a.pathname;a.search='?x=1';a.hash='frag';return [p,a.href,a.search,a.hash].join('|');})()"
+                )
+                .expect("anchor relative + setters"),
+            "\"/feed/subscriptions|/feed/subscriptions?x=1#frag|?x=1|#frag\""
+        );
+    }
 
     #[test]
     fn module_syntax_stripped_for_classic_fallback() {
