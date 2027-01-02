@@ -4551,6 +4551,24 @@ impl WebView {
                                     String::from_utf8_lossy(&r.body[..body_len]).into_owned();
                                 if let Some(engine) = self.js_engine.as_mut() {
                                     if r.status >= 400 {
+                                        // DIAG-ONLY (do not merge): dump request
+                                        // headers/body head + response head.
+                                        engine
+                                            .bridge()
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .push_console(
+                                                "warn",
+                                                &format!(
+                                                    "[fetch dbg] {} {} hdrs={:?} ct={:?} body0={:?} resp0={:?}",
+                                                    r.status,
+                                                    req.method,
+                                                    req.headers,
+                                                    req.content_type,
+                                                    String::from_utf8_lossy(&req.body[..req.body.len().min(160)]),
+                                                    String::from_utf8_lossy(&r.body[..r.body.len().min(300)]),
+                                                ),
+                                            );
                                         engine
                                             .bridge()
                                             .lock()
