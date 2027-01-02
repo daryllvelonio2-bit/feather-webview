@@ -2316,12 +2316,12 @@ const WEB_API_SHIM: &str = r##"
                     if (typeof __fn === "function") {
                       __wrapped = function() {
                         try {
-                          (g.__featherDjLog = g.__featherDjLog || []).push("RUN pri=" + c);
+                          (g.__featherDjLog = g.__featherDjLog || []).push("RUN pri=" + c + " fn=" + String(__fn).slice(0, 100).replace(/\s+/g, " "));
                           var __r = __fn.apply(this, arguments);
                           (g.__featherDjLog = g.__featherDjLog || []).push("OK pri=" + c);
                           return __r;
                         } catch (e) {
-                          (g.__featherDjLog = g.__featherDjLog || []).push("THROW pri=" + c + ": " + String((e && (e.stack || e.message)) || e).slice(0, 400));
+                          (g.__featherDjLog = g.__featherDjLog || []).push("THROW pri=" + c + " msg=" + String((e && e.message) || e).slice(0, 200) + " stack=" + String((e && (e.stack || e.message)) || e).slice(0, 350));
                           throw e;
                         }
                       };
